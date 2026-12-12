@@ -1231,7 +1231,7 @@ describe('MessageInput optimistic send flow', () => {
     try {
       renderMessageInput();
       const input = screen.getByTestId('image-upload-input') as HTMLInputElement;
-      expect(input.accept).toContain('image/*');
+      expect(input.accept).toBe('image/*,video/*');
       fireEvent.change(input, { target: { files: [new File(['svg'], 'test.svg', { type: 'image/svg+xml' })] } });
       expect((await screen.findByRole('alert')).textContent).toContain('unsupportedMediaType');
       expect(screen.queryByTestId('attachment-draft')).toBeNull();
@@ -1240,7 +1240,7 @@ describe('MessageInput optimistic send flow', () => {
     }
   });
 
-  it('requires a choice before sending an iPhone still with a Live Photo index', async () => {
+  it('sends an iPhone still immediately and keeps a same-name video separate', async () => {
     renderMessageInput();
     const header = new Uint8Array(32);
     header.set(new TextEncoder().encode('Apple iOS'));
@@ -1249,59 +1249,15 @@ describe('MessageInput optimistic send flow', () => {
     view.setUint16(14, 1);
     view.setUint16(16, 0x17);
     const file = new File([header], 'IMG_01.jpg', { type: 'image/jpeg' });
-    fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [file] } });
-    await screen.findByText('livePhotoStillOnly');
+    const video = new File(['motion'], 'IMG_01.MOV', { type: 'video/quicktime' });
+    const input = screen.getByTestId('image-upload-input');
+    fireEvent.change(input, { target: { files: [file, video] } });
+    expect(screen.getAllByTestId('attachment-draft')).toHaveLength(2);
     fireEvent.click(screen.getByText('send-message'));
-    await act(async () => {});
-    expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('stillPhoto'));
-    fireEvent.click(screen.getByText('send-message'));
-    await waitFor(() => expect(socketMocks.prepareMediaUpload).toHaveBeenCalledTimes(1));
-  });
-
-  it('opens one picker and sends each Live Photo in its selected mode', async () => {
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
-    const module = await import('../utils/livePhoto');
-    const first = new File(['archive'], 'A.livp', { type: 'image/x-livp' });
-    const second = new File(['archive2'], 'B.livp', { type: 'image/x-livp' });
-    const cover = new File(['cover'], 'A.jpg', { type: 'image/jpeg' });
-    const mov = new File(['motion'], 'A.MOV', { type: 'video/quicktime' });
-    const ordinary = new File(['ordinary'], 'C.jpg', { type: 'image/jpeg' });
-    const importer = vi.spyOn(module, 'importLivePhoto')
-      .mockResolvedValueOnce({ original: first, still: cover })
-      .mockResolvedValueOnce({ original: second, still: new File(['cover2'], 'B.jpg', { type: 'image/jpeg' }) });
-    try {
-      renderMessageInput();
-      const input = screen.getByTestId('image-upload-input');
-      const open = vi.spyOn(input, 'click');
-      fireEvent.click(screen.getByLabelText('uploadMedia'));
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(screen.queryByTestId('live-photo-input')).toBeNull();
-      fireEvent.change(input, { target: { files: [mov, ordinary, cover, second] } });
-      const toggle = await screen.findByLabelText('livePhotoBadge · A.livp');
-      const other = await screen.findByLabelText('livePhotoBadge · B.livp');
-      expect(importer).toHaveBeenCalledWith([mov, cover]);
-      expect(screen.getAllByTestId('attachment-draft')).toHaveLength(3);
-      expect(toggle.getAttribute('aria-pressed')).toBe('true');
-      fireEvent.click(toggle);
-      expect(toggle.textContent).toContain('stillPhoto');
-      expect(other.getAttribute('aria-pressed')).toBe('true');
-      fireEvent.click(other);
-      fireEvent.click(other);
-      expect(other.getAttribute('aria-pressed')).toBe('true');
-      expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByText('send-message'));
-      await waitFor(() => expect(socketMocks.prepareMediaUpload).toHaveBeenCalledTimes(3));
-      const uploads = socketMocks.prepareMediaUpload.mock.calls.map(call => call[0]);
-      expect(uploads[0].file).toBe(cover);
-      expect(uploads[0].mimeType).toBe('image/jpeg');
-      expect(uploads[1].file).toBe(ordinary);
-      expect(uploads[2].file).toBe(second);
-      expect(uploads[2].mimeType).toBe('image/x-livp');
-    } finally {
-      importer.mockRestore();
-    }
+    await waitFor(() => expect(socketMocks.prepareMediaUpload).toHaveBeenCalledTimes(2));
+    const uploads = socketMocks.prepareMediaUpload.mock.calls.map(call => call[0]);
+    expect(uploads[0].file).toBe(file);
+    expect(uploads[1].file).toBe(video);
   });
 
   it('stages extension-only MOV selections from the media picker as videos', async () => {

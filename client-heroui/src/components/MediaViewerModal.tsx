@@ -7,9 +7,9 @@ import { Icon } from "@iconify/react";
 import { useTranslation } from "react-i18next";
 import { useCachedMedia } from "../hooks/useCachedMedia";
 import { getMediaDownloadUrl, getMediaThumbnailUrl, getRoomMediaHistory } from "../utils/socket";
-import { getCachedMediaBlob } from "../utils/mediaCache";
+import { queuePoster, queueThumbnail } from "../utils/mediaThumbnailQueue";
+import { getCachedMediaBlob, getCachedVideoPosterUrl } from "../utils/mediaCache";
 import { RoomMediaHistoryItem, RoomMediaHistoryKindFilter } from "../utils/types";
-import { getVideoPreviewUrl } from "../utils/videoPreview";
 import {
   HORIZONTAL_TRACK_MIN_TRANSITION_MS,
   getHorizontalBoundaryResistedOffset,
@@ -101,6 +101,7 @@ interface MediaHistoryGridItemProps {
   item: RoomMediaHistoryItem;
   roomId: string;
   isActive: boolean;
+  paused: boolean;
   sharedImageLabel: string;
   openMediaLabel: string;
   onSelect: (item: RoomMediaHistoryItem, thumbnailUrl: string | null) => void;
@@ -120,7 +121,7 @@ const DEFAULT_ZOOMED_IMAGE_SCALE = 2;
 const ZERO_IMAGE_PAN: ImagePan = { x: 0, y: 0 };
 const MEDIA_HISTORY_FILTERS: MediaHistoryFilter[] = ["all", "image", "video"];
 const MEDIA_CAROUSEL_RENDER_RADIUS = 1;
-const MEDIA_HISTORY_LOAD_MORE_ROOT_MARGIN = "240px 0px 0px 0px";
+const MEDIA_HISTORY_PREFETCH_PX = 240;
 
 const getMediaHistoryFilterLabelKey = (filter: MediaHistoryFilter) => (
   filter === "all"
@@ -285,7 +286,7 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
       ref={videoRef}
       key={displayUrl}
       src={displayUrl}
-      poster={posterUrl || undefined}
+      poster={posterUrl || item.thumbnailUrl || undefined}
       crossOrigin="anonymous"
       className="max-h-full w-full max-w-5xl bg-black object-contain sm:rounded-lg"
       controls={isActive}
@@ -299,47 +300,53 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
   );
 };
 
-const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
+const MediaHistoryGridItem = React.memo(function MediaHistoryGridItem({
   item,
   roomId,
   isActive,
+  paused,
   sharedImageLabel,
   openMediaLabel,
   onSelect,
-}) => {
+}: MediaHistoryGridItemProps) {
   const { t } = useTranslation();
   const cellRef = React.useRef<HTMLButtonElement>(null);
   const [nearby, setNearby] = React.useState(() => typeof IntersectionObserver === "undefined");
-  const [videoPreviewError, setVideoPreviewError] = React.useState(false);
   const [thumbnailUrl, setThumbnailUrl] = React.useState<string | null>(null);
   const [thumbnailError, setThumbnailError] = React.useState(false);
 
   React.useEffect(() => {
     const cell = cellRef.current;
-    if (!cell || typeof IntersectionObserver === "undefined" || item.mimeType === LIVE_PHOTO_MIME) return;
+    if (!cell || thumbnailUrl || typeof IntersectionObserver === "undefined" || item.mimeType === LIVE_PHOTO_MIME) return;
     const observer = new IntersectionObserver(([entry]) => {
       setNearby(entry.isIntersecting);
-      // Keep loaded images, but release video decoders as cells leave the viewport.
-      if (entry.isIntersecting && item.kind === "image") observer.disconnect();
+      if (!entry.isIntersecting) setThumbnailError(false);
     }, { root: cell.closest("[data-media-grid]"), rootMargin: "120px 0px" });
     observer.observe(cell);
     return () => observer.disconnect();
-  }, [item.kind, item.mimeType]);
+  }, [item.mimeType, thumbnailUrl]);
 
   React.useEffect(() => {
-    if (!nearby || item.mimeType === LIVE_PHOTO_MIME || item.kind !== "image") return;
+    if (!nearby || paused || thumbnailUrl || thumbnailError || item.mimeType === LIVE_PHOTO_MIME) return;
     let cancelled = false;
-    void getMediaThumbnailUrl({ roomId, assetId: item.assetId })
-      .then(result => {
-        if (!cancelled) setThumbnailUrl(result.url);
-      })
-      .catch(error => {
+    const enqueue = item.kind === "video" ? queuePoster : queueThumbnail;
+    const remove = enqueue(async () => {
+      try {
+        const url = item.kind === "video"
+          ? await getCachedVideoPosterUrl({ roomId, assetId: item.assetId, videoUrl: item.url })
+          : (await getMediaThumbnailUrl({ roomId, assetId: item.assetId })).url;
         if (cancelled) return;
-        console.warn("Failed to load media thumbnail:", error);
-        setThumbnailError(true);
-      });
-    return () => { cancelled = true; };
-  }, [nearby, item.assetId, item.kind, item.mimeType, roomId]);
+        if (url) setThumbnailUrl(url);
+        else setThumbnailError(true);
+      } catch {
+        if (!cancelled) setThumbnailError(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+      remove();
+    };
+  }, [nearby, paused, thumbnailUrl, thumbnailError, item, roomId]);
 
   return (
     <button
@@ -348,15 +355,15 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
       style={{ aspectRatio: "1 / 1" }}
       aria-current={isActive ? "true" : undefined}
       aria-label={openMediaLabel}
-      className={`relative block w-full min-w-0 cursor-pointer overflow-hidden bg-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757]" : ""}`}
+      className={`relative block w-full min-w-0 cursor-pointer overflow-hidden bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757]" : ""}`}
       onClick={() => onSelect(item, thumbnailUrl)}
     >
       {item.mimeType === LIVE_PHOTO_MIME ? (
         <span className="text-xs text-white">◎ {t("livePhotoBadge")}</span>
-      ) : !nearby ? null : item.kind === "image" && thumbnailUrl ? (
+      ) : thumbnailUrl ? (
         <img
           src={thumbnailUrl}
-          alt={sharedImageLabel}
+          alt={item.kind === "image" ? sharedImageLabel : ""}
           crossOrigin="anonymous"
           className="absolute inset-0 h-full w-full object-cover"
           decoding="async"
@@ -365,35 +372,19 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
             setThumbnailError(true);
           }}
         />
-      ) : item.kind === "image" ? (
-        <div className="flex h-full w-full items-center justify-center bg-white/[0.04] text-white/45">
-          <Icon icon={thumbnailError ? "lucide:image-off" : "lucide:loader-circle"} className={`h-6 w-6 ${thumbnailError ? "" : "animate-spin"}`} />
-        </div>
-      ) : videoPreviewError ? (
-        <div className="flex h-full w-full items-center justify-center bg-black/50 text-white/80">
-          <Icon icon="lucide:video-off" className="h-7 w-7" />
-        </div>
-      ) : (
-        <>
-          <video
-            src={getVideoPreviewUrl(item.url)}
-            crossOrigin="anonymous"
-            className="absolute inset-0 h-full w-full object-cover"
-            preload="metadata"
-            muted
-            playsInline
-            onError={() => setVideoPreviewError(true)}
-          />
-          <span className="absolute inset-0 flex items-center justify-center bg-black/20">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-white">
-              <Icon icon="lucide:play" className="ml-0.5 h-4 w-4" />
-            </span>
+      ) : nearby && item.kind === "image" && thumbnailError ? (
+        <Icon icon="lucide:image-off" className="mx-auto h-6 w-6 text-white/45" />
+      ) : null}
+      {item.kind === "video" && (
+        <span className="absolute inset-0 flex items-center justify-center bg-black/20">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-white">
+            <Icon icon="lucide:play" className="ml-0.5 h-4 w-4" />
           </span>
-        </>
+        </span>
       )}
     </button>
   );
-};
+});
 
 const getMediaKey = (media: ActiveMedia) => media.assetId || media.src;
 
@@ -1533,11 +1524,15 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     if (!scrollContainer || !sentinel || typeof IntersectionObserver === "undefined") return undefined;
 
     const extent = scrollContainer.scrollHeight - scrollContainer.clientHeight;
+    // Leave room for the sentinel and top padding on short, scrollable grids.
+    const lead = extent > 0
+      ? Math.min(MEDIA_HISTORY_PREFETCH_PX, Math.max(0, Math.floor((extent - sentinel.offsetHeight - 16) / 2)))
+      : MEDIA_HISTORY_PREFETCH_PX;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry?.isIntersecting) requestMoreHistory();
     }, {
       root: scrollContainer,
-      rootMargin: extent > 0 && extent < 500 ? "0px" : MEDIA_HISTORY_LOAD_MORE_ROOT_MARGIN,
+      rootMargin: `${lead}px 0px 0px 0px`,
       threshold: 0,
     });
     observer.observe(sentinel);
@@ -1546,7 +1541,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
   const handleHistoryScroll = React.useCallback((event: React.UIEvent<HTMLDivElement>) => {
     if (typeof IntersectionObserver !== "undefined") return;
-    if (event.currentTarget.scrollTop <= 240) requestMoreHistory();
+    if (event.currentTarget.scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory();
   }, [requestMoreHistory]);
 
   const openingAssetRef = React.useRef<string>();
@@ -1839,7 +1834,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     positionHistoryRef.current = true;
     setIsHistoryOpen(true);
     setHasViewedHistoryItem(false);
-    if ((historyItems.length === 0 || historyError) && !isHistoryLoading) {
+    if (historyItems.length === 0 && !isHistoryLoading) {
       void loadHistory("reset");
     }
   };
@@ -1860,11 +1855,11 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     }
   };
 
-  const handleSelectHistoryItem = (item: RoomMediaHistoryItem, thumbnailUrl: string | null) => {
+  const handleSelectHistoryItem = React.useCallback((item: RoomMediaHistoryItem, thumbnailUrl: string | null) => {
     setActiveMedia({ ...historyItemToActiveMedia(item), thumbnailUrl: thumbnailUrl || undefined });
     setIsHistoryPreviewOpen(true);
     setHasViewedHistoryItem(true);
-  };
+  }, []);
 
   const handleDownload = async () => {
     if (!activeMedia) return;
@@ -2145,7 +2140,14 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-5 pt-4"
                 onScroll={handleHistoryScroll}
               >
-                {(hasMoreHistory || isHistoryLoading) && (
+                {historyError ? (
+                  <div className="flex h-8 items-center justify-center gap-3 text-sm text-white/80">
+                    <span>{t("mediaHistoryLoadFailed")}</span>
+                    <Button size="sm" onPress={() => void loadHistory(historyItems.length ? "more" : "reset")}>
+                      {t("retry")}
+                    </Button>
+                  </div>
+                ) : (hasMoreHistory || isHistoryLoading) && (
                   <div
                     ref={historyLoadMoreSentinelRef}
                     data-testid="media-history-load-more-sentinel"
@@ -2169,6 +2171,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                           item={item}
                           roomId={roomId}
                           isActive={item.assetId === activeMedia.assetId}
+                          paused={isHistoryPreviewOpen}
                           sharedImageLabel={t("sharedImage")}
                           openMediaLabel={t("openMediaItem")}
                           onSelect={handleSelectHistoryItem}
@@ -2184,14 +2187,6 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                     <p className="text-sm font-medium">{t("noMediaHistory")}</p>
                   </div>
                 )}
-
-                {historyError && (
-                  <div className="flex min-h-[180px] flex-col items-center justify-center text-center text-white/70">
-                    <Icon icon="lucide:alert-circle" className="mb-3 h-8 w-8 text-[#d97757]" />
-                    <p className="text-sm font-medium">{t("mediaHistoryLoadFailed")}</p>
-                  </div>
-                )}
-
               </div>
           </div>
         </section>

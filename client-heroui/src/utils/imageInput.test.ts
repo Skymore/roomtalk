@@ -4,7 +4,6 @@ import {
   getFirstClipboardImageFile,
   getPasteThrottleMs,
   hasClipboardImageItem,
-  hasLivePhotoIndex,
   INITIAL_PASTE_THROTTLE_MS,
   isAllowedImageMediaMimeType,
   MAX_IMAGE_FILE_BYTES,
@@ -17,17 +16,12 @@ import {
 } from "./imageInput";
 
 describe("imageInput", () => {
-  it("detects the Apple Live Photo index without mistaking ordinary iPhone JPEGs for Live Photos", () => {
-    const header = new Uint8Array(48);
-    header.set(new TextEncoder().encode("Apple iOS"), 4);
-    const view = new DataView(header.buffer);
-    view.setUint16(16, 0x4d4d);
-    view.setUint16(18, 2);
-    view.setUint16(20, 0x11);
-    expect(hasLivePhotoIndex(header.buffer)).toBe(false);
-    view.setUint16(32, 0x17);
-    expect(hasLivePhotoIndex(header.buffer)).toBe(true);
-    expect(hasLivePhotoIndex(header.buffer.slice(0, 33))).toBe(false);
+  it("excludes Live Photo archives from the web media picker and paste path", () => {
+    expect(MEDIA_PICKER_ACCEPT).not.toContain(".livp");
+    expect(validateImageFile({ type: "image/x-livp", size: 1024 }, 0)).toEqual({
+      ok: false,
+      error: { errorKey: "unsupportedMediaType" },
+    });
   });
 
   it("calculates available image slots without going negative", () => {

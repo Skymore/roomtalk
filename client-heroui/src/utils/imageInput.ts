@@ -23,55 +23,12 @@ export const MEDIA_PICKER_ACCEPT = [
   "image/webp",
   "image/x-icon",
   "video/*",
-  ".livp",
   ".m4v",
   ".mov",
   ".mp4",
   ".qt",
   ".webm",
 ].join(",");
-
-// Apple MakerNote tag 0x17 is the Live Photo video index. The JPEG may
-// retain this marker even when the iOS picker omits the paired MOV.
-export function hasLivePhotoIndex(header: ArrayBuffer) {
-  const data = new DataView(header);
-  const marker = new TextDecoder('latin1').decode(header).indexOf('Apple iOS\0');
-  if (marker < 0 || marker + 16 > data.byteLength) return false;
-  const order = data.getUint16(marker + 12);
-  if (order !== 0x4d4d && order !== 0x4949) return false;
-  const littleEndian = order === 0x4949;
-  const count = data.getUint16(marker + 14, littleEndian);
-  for (let i = 0; i < count; i++) {
-    const offset = marker + 16 + 12 * i;
-    if (offset + 12 > data.byteLength) return false;
-    if (data.getUint16(offset, littleEndian) === 0x17) return true;
-  }
-  return false;
-}
-
-// Only combine unambiguous pairs selected together. Keep the first item's position.
-export function groupMediaSelection(files: File[]): File[][] {
-  const groups = new Map<string, File[]>();
-  const stem = (file: File) => file.name.replace(/\.[^.]+$/, '').toLowerCase();
-  for (const file of files) {
-    if (!/\.(heic|heif|jpe?g|png|mov|mp4)$/i.test(file.name)) continue;
-    const key = stem(file);
-    const group = groups.get(key) || [];
-    group.push(file);
-    groups.set(key, group);
-  }
-  const selection: File[][] = [];
-  for (const file of files) {
-    const group = groups.get(stem(file));
-    if (group?.length === 2 && group.includes(file)
-      && group.filter(item => /\.(mov|mp4)$/i.test(item.name)).length === 1) {
-      if (group[0] === file) selection.push(group);
-    } else {
-      selection.push([file]);
-    }
-  }
-  return selection;
-}
 
 export type ImageInputValidationError = {
   errorKey: "onlyImagesAllowed" | "unsupportedMediaType" | "imageTooLarge" | "maxImagesReached";
@@ -100,7 +57,8 @@ export const isAllowedImageMediaMimeType = (mimeType: string) => {
 
   const baseMimeType = normalized.split(";", 1)[0].trim();
   return baseMimeType.startsWith("image/")
-    && baseMimeType !== "image/svg+xml";
+    && baseMimeType !== "image/svg+xml"
+    && baseMimeType !== LIVE_PHOTO_MIME;
 };
 
 export const validateImageFile = (

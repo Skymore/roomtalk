@@ -24,14 +24,9 @@ import {
 } from '../utils/messageInputState';
 import {
   getFirstClipboardImageFile,
-  groupMediaSelection,
-  hasLivePhotoIndex,
   hasClipboardImageItem,
   ImageInputValidationError,
   isAllowedImageMediaMimeType,
-  LIVE_PHOTO_MIME,
-  MAX_LIVE_PHOTO_BYTES,
-  MAX_IMAGE_FILE_BYTES,
   MAX_MESSAGE_IMAGES,
   MEDIA_PICKER_ACCEPT,
   PASTE_RESET_IDLE_MS,
@@ -196,53 +191,6 @@ interface AttachmentDraft {
   mimeType: string;
   filename: string;
   previewUrl?: string;
-  livePhoto?: { original: File; still: File };
-  motionStatus?: 'checking' | 'missing';
-}
-
-function LivePhotoDraft({ draft, disabled, onToggle, onRemove }: {
-  draft: AttachmentDraft;
-  disabled: boolean;
-  onToggle: () => void;
-  onRemove: () => void;
-}) {
-  const { t } = useTranslation();
-  const [cover, setCover] = useState<string>();
-  const still = draft.livePhoto!.still;
-  const live = draft.mimeType === LIVE_PHOTO_MIME;
-  useEffect(() => {
-    const url = URL.createObjectURL(still);
-    setCover(url);
-    return () => URL.revokeObjectURL(url);
-  }, [still]);
-
-  return (
-    <div role="listitem" data-testid="attachment-draft" className="relative h-24 w-32 shrink-0 overflow-hidden rounded-xl bg-default-100">
-      <img src={cover} alt={draft.filename} className="h-full w-full object-cover" />
-      <button
-        type="button"
-        disabled={disabled}
-        aria-label={t('livePhotoBadge') + ' · ' + draft.livePhoto!.original.name}
-        aria-pressed={live}
-        onClick={onToggle}
-        className="absolute left-0 top-0 flex h-11 items-center px-1.5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-secondary"
-      >
-        <span className={`flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold ${live ? 'bg-[#ffda65] text-[#30250c]' : 'bg-black/75 text-white'}`}>
-          <Icon icon={live ? 'lucide:circle-dot' : 'lucide:image'} className="h-4 w-4" />
-          {t(live ? 'livePhotoBadge' : 'stillPhoto')}
-        </span>
-      </button>
-      <button
-        type="button"
-        disabled={disabled}
-        aria-label={t('removeAttachment', { name: draft.filename })}
-        onClick={onRemove}
-        className="absolute right-0 top-0 grid h-11 w-11 place-items-center focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-secondary"
-      >
-        <Icon icon="lucide:x" className="h-6 w-6 rounded-full bg-black/70 p-1 text-white" />
-      </button>
-    </div>
-  );
 }
 
 export const MessageInput: React.FC<MessageInputProps> = ({
@@ -275,9 +223,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
 }) => {
   const { t } = useTranslation();
   const [_contentItems, setContentItems] = useState<MessageContentItem[]>(emptyMessageContent());
-  const [sending, setIsSending] = useState(false);
-  const [readingLivePhoto, setReadingLivePhoto] = useState(false);
-  const isSending = sending || readingLivePhoto;
+  const [isSending, setIsSending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isErrorPersistent, setIsErrorPersistent] = useState(false);
   const [shouldAnnounceError, setShouldAnnounceError] = useState(true);
@@ -456,7 +402,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   React.useLayoutEffect(() => {
     if (attachmentRoomIdRef.current === roomId) return;
     attachmentRoomGenerationRef.current += 1;
-    setReadingLivePhoto(false);
     attachmentRoomIdRef.current = roomId;
     roomSessionRecoveryPromiseRef.current = null;
     setIsRecoveringRoomSessionForOperation(false);
@@ -957,9 +902,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   };
 
   // 发送AI消息的新方法
-  const hasUnresolvedMotion = attachmentDrafts.some(draft => draft.motionStatus);
   const handleAskAI = async (requestedAction?: MessageInputAIAction) => {
-    if (hasUnresolvedMotion) return;
     if (!canUseRetainedRoomAccess) return;
     if (!(await ensureRoomOperationReady())) return;
     const latestContentItems = parseEditorContent();
@@ -1141,7 +1084,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     // that wait are included instead of being cleared without being sent.
     latestContentItems = parseEditorContent();
     currentAttachmentDrafts = attachmentDraftsRef.current;
-    if (currentAttachmentDrafts.some(draft => draft.motionStatus)) return;
     if (!hasMessageContent(latestContentItems) && currentAttachmentDrafts.length === 0) return;
 
     const avatar = { text: avatarText, color: avatarColor };
@@ -1647,34 +1589,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     });
   }, [currentInputText, isRecording, resetVoiceDraft, restoreEditorSnapshot, stopVoiceRecording]);
 
-  const toggleLivePhoto = (draft: AttachmentDraft) => {
-    if (!draft.livePhoto) return;
-    const { original, still } = draft.livePhoto;
-    const file = draft.file === original ? still : original;
-    if (file === still && file.size > MAX_IMAGE_FILE_BYTES) {
-      setImageInputError({ errorKey: 'imageTooLarge' });
-      return;
-    }
-    const previewUrl = URL.createObjectURL(file);
-    if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
-    setAttachmentDrafts(current => current.map(item => item.id === draft.id
-      ? { ...item, file, filename: file.name, mimeType: file.type, previewUrl }
-      : item));
-  };
-
-  const enqueueAttachmentDraft = (file: File, kind: AttachmentDraft['kind'], livePhoto?: AttachmentDraft['livePhoto']) => {
-    const id = createClientMessageId();
-    const checkMotion = kind === 'image' && /\.(jpe?g|heic|heif)$/i.test(file.name);
-    if (checkMotion) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (!componentMountedRef.current) return;
-        const missing = reader.result instanceof ArrayBuffer && hasLivePhotoIndex(reader.result);
-        setAttachmentDrafts(current => current.map(draft => draft.id === id
-          ? { ...draft, motionStatus: missing ? 'missing' : undefined } : draft));
-      };
-      reader.readAsArrayBuffer(file.slice(0, 256 * 1024));
-    }
+  const enqueueAttachmentDraft = (file: File, kind: AttachmentDraft['kind']) => {
     const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
     const mimeType = kind === 'video'
       ? getVideoMimeType(file) || 'video/mp4'
@@ -1682,9 +1597,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     setAttachmentDrafts(current => [
       ...current,
       {
-        id,
-        livePhoto,
-        motionStatus: checkMotion ? 'checking' : undefined,
+        id: createClientMessageId(),
         file,
         kind,
         mimeType,
@@ -1719,54 +1632,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
   };
 
-  const addLivePhoto = async (files: File[], existing?: AttachmentDraft) => {
-    if (!canUseRetainedRoomAccess || !canPost || !files.length) return;
-    const generation = attachmentRoomGenerationRef.current;
-    const currentRoom = () => componentMountedRef.current && attachmentRoomGenerationRef.current === generation;
-    if (files.reduce((total, file) => total + file.size, 0) > MAX_LIVE_PHOTO_BYTES) {
-      showTransientError(t('fileTooLarge'));
-      return;
-    }
-    setReadingLivePhoto(true);
-    try {
-      const { importLivePhoto } = await import('../utils/livePhoto');
-      const photo = await importLivePhoto(files);
-      if (!currentRoom()) return;
-      if (photo.original.size > MAX_LIVE_PHOTO_BYTES) {
-        showTransientError(t('fileTooLarge'));
-      } else if (existing) {
-        const file = photo.original;
-        const previewUrl = URL.createObjectURL(file);
-        if (existing.previewUrl) URL.revokeObjectURL(existing.previewUrl);
-        setAttachmentDrafts(current => current.map(item => item.id === existing.id
-          ? { ...item, livePhoto: photo, motionStatus: undefined, file, filename: file.name, mimeType: file.type, previewUrl }
-          : item));
-      } else if (imageCountRef.current >= MAX_MESSAGE_IMAGES) {
-        setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
-      } else {
-        imageCountRef.current += 1;
-        enqueueAttachmentDraft(photo.original, 'image', photo);
-      }
-    } catch {
-      if (currentRoom()) showTransientError(t('livePhotoReadError'));
-    } finally {
-      if (currentRoom()) setReadingLivePhoto(false);
-    }
-  };
-
-  const attachMotion = (draft: AttachmentDraft, video: File) => {
-    const extension = getFileExtension(video);
-    if (extension !== 'mov' && extension !== 'mp4') {
-      showTransientError(t('unsupportedMediaType'));
-      return;
-    }
-    // "Save as Video" assigns a new filename. The user explicitly chose this pairing.
-    const name = draft.filename.replace(/\.[^.]+$/, '') + '.' + extension;
-    void addLivePhoto([draft.file, new File([video], name, { type: video.type })], draft);
-  };
-
   // 处理媒体上传
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canUseRetainedRoomAccess || !canPost) {
       showTransientError(postingClosedMessage);
       if (fileInputRef.current) {
@@ -1780,13 +1647,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
 
     const selected = Array.from(files);
     e.target.value = '';
-    const generation = attachmentRoomGenerationRef.current;
-    for (const group of groupMediaSelection(selected)) {
-      const file = group[0];
-      if (group.length === 2 || getFileExtension(file) === 'livp') {
-        await addLivePhoto(group);
-        if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
-      } else if (isVideoFile(file)) {
+    for (const file of selected) {
+      if (isVideoFile(file)) {
         if (file.size > MAX_FILE_UPLOAD_BYTES) {
           showTransientError(t('fileTooLarge'));
         } else {
@@ -2037,56 +1899,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             </Popover>
           )}
 
-          {readingLivePhoto && <span role="status" className="basis-full px-3 py-1 text-xs">{t('readingLivePhoto')}</span>}
           {attachmentDrafts.length > 0 && (
             <div
               role="list"
               aria-label={t('attachmentDrafts')}
               className="flex basis-full gap-1.5 overflow-x-auto px-1 py-1 sm:mx-3 sm:mt-2 sm:px-0"
             >
-              {attachmentDrafts.map(draft => draft.livePhoto ? (
-                <LivePhotoDraft
-                  key={draft.id}
-                  draft={draft}
-                  disabled={isNonTextInputDisabled}
-                  onToggle={() => toggleLivePhoto(draft)}
-                  onRemove={() => removeAttachmentDraft(draft.id)}
-                />
-              ) : draft.motionStatus === 'missing' ? (
-                <div key={draft.id} role="listitem" data-testid="attachment-draft"
-                  className="flex w-[min(19rem,82vw)] shrink-0 items-center gap-2 rounded-xl border border-default-200 bg-default-100 p-2">
-                  <img src={draft.previewUrl} alt={draft.filename} className="h-16 w-16 shrink-0 rounded-lg object-cover" />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs leading-4 text-default-700">{t('livePhotoStillOnly')}</p>
-                    <div className="mt-1 flex flex-wrap items-center gap-1">
-                      <button type="button" disabled={isNonTextInputDisabled}
-                        className="min-h-10 rounded-lg px-2 text-xs font-semibold hover:bg-default-200"
-                        onClick={() => setAttachmentDrafts(current => current.map(item =>
-                          item.id === draft.id ? { ...item, motionStatus: undefined } : item))}>
-                        {t('stillPhoto')}
-                      </button>
-                      <label className="relative inline-flex min-h-10 cursor-pointer items-center rounded-lg bg-default-200 px-2 text-xs font-semibold focus-within:ring-2 focus-within:ring-secondary">
-                        {t('attachLiveVideo')}
-                        <input type="file" accept="video/quicktime,video/mp4,.mov,.mp4"
-                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                          disabled={isNonTextInputDisabled}
-                          onChange={event => {
-                            const video = event.target.files?.[0];
-                            event.target.value = '';
-                            if (video) attachMotion(draft, video);
-                          }}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                  <button type="button" disabled={readingLivePhoto}
-                    aria-label={t('removeAttachment', { name: draft.filename })}
-                    className="grid h-9 w-9 shrink-0 place-items-center self-start rounded-full hover:bg-default-200"
-                    onClick={() => removeAttachmentDraft(draft.id)}>
-                    <Icon icon="lucide:x" className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : (
+              {attachmentDrafts.map(draft => (
                 <div
                   key={draft.id}
                   role="listitem"
@@ -2108,7 +1927,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                   </span>
                   <button
                     type="button"
-                    disabled={readingLivePhoto}
                     aria-label={t('removeAttachment', { name: draft.filename })}
                     className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary dark:hover:bg-white/10"
                     onClick={() => removeAttachmentDraft(draft.id)}
@@ -2356,7 +2174,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               ref={fileInputRef}
               className="hidden"
               // WebKit can request a compatible JPEG when only specific image types are listed.
-              accept={isIOSDevice() ? 'image/*,video/*,.livp' : MEDIA_PICKER_ACCEPT}
+              accept={isIOSDevice() ? 'image/*,video/*' : MEDIA_PICKER_ACCEPT}
               multiple={true}
               onChange={handleImageUpload}
               disabled={isNonTextInputDisabled}
@@ -2384,7 +2202,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                 isSending={isSending}
                 isAiProcessing={isAiProcessing || isInterruptingCodeAgent}
                 isAgentRunning={isCodeAgentRoom && isRoomAIProcessing}
-                isInputLocked={hasUnresolvedMotion || isAIInputLocked || isRecoveringRoomSessionForOperation || !canUseRetainedRoomAccess}
+                isInputLocked={isAIInputLocked || isRecoveringRoomSessionForOperation || !canUseRetainedRoomAccess}
                 canPost={canPost}
                 isMacOS={isMacOS}
                 currentInputText={currentInputText}

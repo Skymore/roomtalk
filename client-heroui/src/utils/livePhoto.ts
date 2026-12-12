@@ -1,5 +1,5 @@
-import { BlobReader, BlobWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
-import { LIVE_PHOTO_MIME, MAX_LIVE_PHOTO_BYTES } from './imageInput';
+import { BlobReader, BlobWriter, ZipReader } from '@zip.js/zip.js';
+import { MAX_LIVE_PHOTO_BYTES } from './imageInput';
 
 const stillPattern = /\.(heic|heif|jpe?g|png)$/i;
 const motionPattern = /\.(mov|mp4)$/i;
@@ -26,33 +26,6 @@ export async function readLivePhoto(file: Blob, maxBytes = MAX_LIVE_PHOTO_BYTES)
   } finally {
     await reader.close();
   }
-}
-
-async function preparePhoto(original: File, cover: Blob) {
-  const image = await displayCover(cover);
-  const extension = image.type === 'image/jpeg' ? 'jpg' : image.type.split('/')[1];
-  const still = new File([image], original.name.replace(/\.livp$/i, '.' + extension), { type: image.type });
-  return { original, still };
-}
-
-export async function importLivePhoto(files: File[]) {
-  if (files.length === 1 && /\.livp$/i.test(files[0].name)) {
-    const file = files[0];
-    const { cover } = await readLivePhoto(file);
-    return preparePhoto(new File([file], file.name, { type: LIVE_PHOTO_MIME }), cover);
-  }
-  const still = files.find(file => stillPattern.test(file.name));
-  const motion = files.find(file => motionPattern.test(file.name));
-  const stem = (file: File) => file.name.replace(/\.[^.]+$/, '');
-  if (files.length !== 2 || !still || !motion || stem(still).toLowerCase() !== stem(motion).toLowerCase()) {
-    throw new Error('Expected matching photo and motion files');
-  }
-  const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false, level: 0 });
-  await writer.add(still.name, new BlobReader(still));
-  await writer.add(motion.name, new BlobReader(motion));
-  const original = new File([await writer.close()], stem(still) + '.livp', { type: LIVE_PHOTO_MIME });
-  const ext = still.name.split('.').pop()!.toLowerCase();
-  return preparePhoto(original, still.slice(0, still.size, 'image/' + (ext === 'jpg' ? 'jpeg' : ext)));
 }
 
 export async function displayCover(cover: Blob) {

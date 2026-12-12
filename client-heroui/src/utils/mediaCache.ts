@@ -501,23 +501,29 @@ const createVideoPosterBlob = async (videoUrl: string): Promise<Blob | null> => 
   video.preload = "metadata";
   video.src = getVideoPreviewUrl(videoUrl);
 
-  await waitForVideoEvent(video, "loadeddata");
-  if (Number.isFinite(video.duration) && video.currentTime < 0.001) {
-    video.currentTime = Math.min(0.1, Math.max(0.001, video.duration / 100));
-    await waitForVideoEvent(video, "seeked");
-  }
+  try {
+    await waitForVideoEvent(video, "loadeddata");
+    if (Number.isFinite(video.duration) && video.currentTime < 0.001) {
+      video.currentTime = Math.min(0.1, Math.max(0.001, video.duration / 100));
+      await waitForVideoEvent(video, "seeked");
+    }
 
-  const sourceWidth = video.videoWidth || POSTER_MAX_WIDTH;
-  const sourceHeight = video.videoHeight || POSTER_MAX_HEIGHT;
-  const scale = Math.min(1, POSTER_MAX_WIDTH / sourceWidth, POSTER_MAX_HEIGHT / sourceHeight);
-  canvas.width = Math.max(1, Math.round(sourceWidth * scale));
-  canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+    const sourceWidth = video.videoWidth || POSTER_MAX_WIDTH;
+    const sourceHeight = video.videoHeight || POSTER_MAX_HEIGHT;
+    const scale = Math.min(1, POSTER_MAX_WIDTH / sourceWidth, POSTER_MAX_HEIGHT / sourceHeight);
+    canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+    canvas.height = Math.max(1, Math.round(sourceHeight * scale));
 
-  const context = canvas.getContext("2d");
-  if (!context) {
-    return null;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      return null;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  } finally {
+    // Release the decoder as soon as the frame has been copied to the canvas.
+    video.removeAttribute("src");
+    video.load();
   }
-  context.drawImage(video, 0, 0, canvas.width, canvas.height);
 
   return new Promise((resolve) => {
     canvas.toBlob(resolve, "image/jpeg", 0.82);

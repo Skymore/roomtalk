@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message } from '../utils/types';
 import { getSenderColorTheme } from '../utils/userProfile';
+import * as mediaCache from '../utils/mediaCache';
 import { MediaViewerModal } from './MediaViewerModal';
 import { MessageItem } from './MessageItem';
 
@@ -1875,6 +1876,28 @@ describe('MessageItem replies', () => {
     expect(scrollContainer.scrollTop).toBe(425);
   });
 
+  it('keeps the current gallery and retries the failed cursor when loading earlier media', async () => {
+    const item = {
+      assetId: 'latest', messageId: 'msg', kind: 'image', mimeType: 'image/jpeg',
+      byteSize: 100, createdAt: '2026-06-01T10:00:00.000Z', url: 'https://signed.example/latest.jpg',
+    };
+    getRoomMediaHistoryMock
+      .mockResolvedValueOnce({ items: [item], hasMore: true, nextCursor: 'earlier' })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [{ ...item, assetId: 'older' }], hasMore: false });
+    render(<MediaViewerModal isOpen roomId="room-1" src={item.url} assetId="latest"
+      title="viewer" alt="photo" kind="image" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByLabelText('openMediaHistory'));
+    await screen.findByLabelText('openMediaItem');
+    fireEvent.scroll(screen.getByTestId('media-history-scroll-container'));
+    const retry = await screen.findByText('retry');
+    expect(screen.getAllByLabelText('openMediaItem')).toHaveLength(1);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getAllByLabelText('openMediaItem')).toHaveLength(2));
+    expect(getRoomMediaHistoryMock).toHaveBeenLastCalledWith({ roomId: 'room-1', before: 'earlier', limit: 36 });
+    expect(screen.queryByText('mediaHistoryLoadFailed')).toBeNull();
+  });
+
   it('isolates the app, removes covered viewer controls, and restores the original trigger after nested history closes', async () => {
     getMediaDownloadUrlMock.mockResolvedValue({ url: 'https://signed.example/focus-current.webp' });
     getRoomMediaHistoryMock.mockResolvedValue({
@@ -2177,7 +2200,8 @@ describe('MessageItem replies', () => {
     expect(stage.querySelector('[role="status"]')).toBeNull();
   });
 
-  it('filters media history by video in the viewer', async () => {
+  it('filters media history by video and uses cached posters instead of inline players', async () => {
+    const poster = vi.spyOn(mediaCache, 'getCachedVideoPosterUrl').mockResolvedValue('blob:poster');
     getMediaDownloadUrlMock.mockResolvedValue({
       url: 'https://signed.example/rooms/room-1/asset-current.webp',
       expiresAt: '2026-05-03T10:15:00.000Z',
@@ -2252,8 +2276,13 @@ describe('MessageItem replies', () => {
     await waitFor(() => {
       expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36, kind: 'video' });
     });
-    const historyVideo = document.body.querySelector('[aria-label="openMediaItem"] video');
-    expect(historyVideo?.getAttribute('src')).toBe('https://signed.example/rooms/room-1/asset-video.mp4?token=abc#t=0.001');
+    const cell = await screen.findByLabelText('openMediaItem');
+    expect(cell.querySelector('video')).toBeNull();
+    await waitFor(() => expect(cell.querySelector('img')?.src).toBe('blob:poster'));
+    expect(poster).toHaveBeenCalledWith({
+      roomId: 'room-1', assetId: 'asset-video', videoUrl: 'https://signed.example/rooms/room-1/asset-video.mp4?token=abc',
+    });
+    poster.mockRestore();
   });
 
   it('swipes between room media from a single expanded image', async () => {
