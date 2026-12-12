@@ -26,6 +26,7 @@ import {
   hasClipboardImageItem,
   ImageInputValidationError,
   isAllowedImageMediaMimeType,
+  MAX_IMAGE_FILE_BYTES,
   MAX_MESSAGE_IMAGES,
   MEDIA_PICKER_ACCEPT,
   PASTE_RESET_IDLE_MS,
@@ -222,7 +223,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
 }) => {
   const { t } = useTranslation();
   const [_contentItems, setContentItems] = useState<MessageContentItem[]>(emptyMessageContent());
-  const [isSending, setIsSending] = useState(false);
+  const [sending, setIsSending] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const isSending = sending || converting;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isErrorPersistent, setIsErrorPersistent] = useState(false);
   const [shouldAnnounceError, setShouldAnnounceError] = useState(true);
@@ -401,6 +404,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   React.useLayoutEffect(() => {
     if (attachmentRoomIdRef.current === roomId) return;
     attachmentRoomGenerationRef.current += 1;
+    setConverting(false);
     attachmentRoomIdRef.current = roomId;
     roomSessionRecoveryPromiseRef.current = null;
     setIsRecoveringRoomSessionForOperation(false);
@@ -1631,6 +1635,37 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
   };
 
+  const convertMotion = async (file: File, draftId?: string) => {
+    const generation = attachmentRoomGenerationRef.current;
+    const currentRoom = () => componentMountedRef.current && attachmentRoomGenerationRef.current === generation;
+    if (imageCountRef.current >= MAX_MESSAGE_IMAGES) {
+      setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
+      return;
+    }
+    setConverting(true);
+    try {
+      const { createMotionGif } = await import('../utils/motionGif');
+      const gif = await createMotionGif(file);
+      if (!currentRoom()) return;
+      if (!draftId) {
+        processImageFile(gif);
+        return;
+      }
+      if (gif.size > MAX_IMAGE_FILE_BYTES) {
+        setImageInputError({ errorKey: 'imageTooLarge' });
+        return;
+      }
+      const previewUrl = URL.createObjectURL(gif);
+      setAttachmentDrafts(current => current.map(draft => draft.id === draftId
+        ? { ...draft, file: gif, filename: gif.name, mimeType: gif.type, kind: 'image', previewUrl }
+        : draft));
+    } catch {
+      if (currentRoom()) showTransientError(t(draftId ? 'motionGifError' : 'livePhotoReadError'));
+    } finally {
+      if (currentRoom()) setConverting(false);
+    }
+  };
+
   // 处理媒体上传
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canUseRetainedRoomAccess || !canPost) {
@@ -1653,15 +1688,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           showTransientError(t('fileTooLarge'));
           continue;
         }
-        try {
-          const { readLivePhotoVideo } = await import('../utils/livePhoto');
-          const video = await readLivePhotoVideo(file, MAX_FILE_UPLOAD_BYTES);
-          if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
-          enqueueAttachmentDraft(video, 'video');
-        } catch {
-          if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
-          showTransientError(t('livePhotoReadError'));
-        }
+        await convertMotion(file);
+        if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
       } else if (isVideoFile(file)) {
         if (file.size > MAX_FILE_UPLOAD_BYTES) {
           showTransientError(t('fileTooLarge'));
@@ -1913,6 +1941,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             </Popover>
           )}
 
+          {converting && <span role="status" className="basis-full px-3 py-1 text-xs">{t('creatingGif')}</span>}
           {attachmentDrafts.length > 0 && (
             <div
               role="list"
@@ -1939,8 +1968,19 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                       {formatAttachmentSize(draft.file.size)}
                     </span>
                   </span>
+                  {draft.kind === 'video' && (
+                    <button
+                      type="button"
+                      disabled={isNonTextInputDisabled}
+                      className="shrink-0 rounded-md bg-black/5 px-2 py-1 text-xs font-medium dark:bg-white/10"
+                      onClick={() => void convertMotion(draft.file, draft.id)}
+                    >
+                      {t('makeGif')}
+                    </button>
+                  )}
                   <button
                     type="button"
+                    disabled={converting}
                     aria-label={t('removeAttachment', { name: draft.filename })}
                     className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary dark:hover:bg-white/10"
                     onClick={() => removeAttachmentDraft(draft.id)}

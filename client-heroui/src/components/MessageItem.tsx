@@ -1,3 +1,4 @@
+import { LivePhotoButton } from "./LivePhotoButton";
 import React, { useState } from "react";
 import {
   Avatar,
@@ -934,22 +935,32 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
           className={`relative inline-block max-w-full overflow-hidden rounded-xl bg-black/5 shadow-[0_0_0_1px_rgba(194,192,182,0.45)] dark:bg-white/5 dark:shadow-[0_0_0_1px_rgba(77,76,72,0.8)] ${showImageLoading ? 'h-24 w-36' : ''} ${senderOutlineClassName}`}
           style={senderOutlineElementStyle}
         >
-          <button
-            type="button"
-            aria-label={t('openMediaViewer')}
-            className="block max-w-full cursor-zoom-in rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] dark:focus-visible:ring-[#d97757]"
-            onClick={handleOpenMediaViewer}
-          >
-            <img
+          {message.mediaAsset?.mimeType === "image/gif" && message.mediaAsset.filename?.endsWith(".live.gif") ? (
+            <LivePhotoButton
+              key={displayMediaUrl}
               src={displayMediaUrl}
-              alt={t('sharedImage')}
-              crossOrigin="anonymous"
-              decoding="async"
-              className="block max-h-[300px] max-w-full object-contain"
+              onOpen={handleOpenMediaViewer}
               onLoad={handleMediaLoaded}
               onError={handleMediaError}
             />
-          </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={t('openMediaViewer')}
+              className="block max-w-full cursor-zoom-in rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] dark:focus-visible:ring-[#d97757]"
+              onClick={handleOpenMediaViewer}
+            >
+              <img
+                src={displayMediaUrl}
+                alt={t('sharedImage')}
+                crossOrigin="anonymous"
+                decoding="async"
+                className="block max-h-[300px] max-w-full object-contain"
+                onLoad={handleMediaLoaded}
+                onError={handleMediaError}
+              />
+            </button>
+          )}
           {showImageLoading && (
             <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#e8e6dc]/85 text-xs text-[#5e5d59] dark:bg-[#30302e]/85 dark:text-[#b0aea5]">
               <Icon icon="lucide:image" className="mr-1 h-4 w-4" />
