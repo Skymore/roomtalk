@@ -242,3 +242,35 @@ body {
   transform: none !important;
   margin-bottom: 7px;
 }
+
+.rt-media-bar {
+  padding-inline: max(0.75rem, env(safe-area-inset-left)) max(0.75rem, env(safe-area-inset-right));
+  opacity: var(--media-viewer-chrome-opacity, 1);
+  transition: var(--media-viewer-chrome-transition, none);
+}
+
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 600px) {
+  .rt-media-viewer[data-compact-actions="true"] header {
+    padding-right: calc(13rem + env(safe-area-inset-right));
+  }
+  .rt-media-viewer:has(video[controls]) {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .rt-media-viewer footer {
+    position: absolute;
+    top: env(safe-area-inset-top);
+    right: 0;
+    padding-block: 3px;
+  }
+  .rt-media-viewer footer :is([role="status"], [role="alert"]) {
+    top: 100%;
+    bottom: auto;
+    margin-top: 0.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-media-viewer, .rt-media-viewer * {
+    transition: none !important;
+  }
+}

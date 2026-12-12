@@ -1515,6 +1515,38 @@ describe('MessageItem replies', () => {
     });
   });
 
+  it('toggles controls on image tap and keeps a downward pan inside the zoomed photo', async () => {
+    const close = vi.fn();
+    render(<MediaViewerModal isOpen roomId="room-1" src="https://signed.example/test.jpg"
+      title="viewer" alt="photo" kind="image" onClose={close} />);
+    const stage = await screen.findByTestId('media-viewer-stage');
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 300 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 500 });
+    const image = within(stage).getByAltText('photo');
+    const tap = () => {
+      fireEvent.mouseDown(image, { button: 0, clientX: 150, clientY: 250 });
+      fireEvent.mouseUp(image, { button: 0, clientX: 150, clientY: 250 });
+    };
+    tap();
+    await waitFor(() => expect(screen.queryByLabelText('close')).toBeNull());
+    tap();
+    fireEvent.click(await screen.findByLabelText('zoomMedia'));
+    expect(image.style.transform).toContain('scale(2)');
+    fireEvent.mouseDown(image, { button: 0, clientX: 150, clientY: 250 });
+    fireEvent.mouseMove(image, { buttons: 1, clientX: 150, clientY: 365 });
+    fireEvent.mouseUp(image, { button: 0, clientX: 150, clientY: 365 });
+    expect(close).not.toHaveBeenCalled();
+    expect(image.style.transform).toContain('115px');
+    fireEvent.click(screen.getByLabelText('resetMediaZoom'));
+    expect(image.style.transform).toContain('scale(1)');
+    fireEvent.keyDown(window, { key: '+', ctrlKey: true });
+    expect(image.style.transform).toContain('scale(1)');
+    fireEvent.keyDown(window, { key: '+' });
+    expect(image.style.transform).toContain('scale(1.5)');
+    fireEvent.keyDown(window, { key: '0' });
+    expect(image.style.transform).toContain('scale(1)');
+  });
+
   it('opens the media viewer from the displayed blob URL while the signed URL is unresolved', async () => {
     getMediaDownloadUrlMock.mockReturnValue(new Promise(() => {}));
     const appRoot = document.createElement('div');
@@ -2270,8 +2302,10 @@ describe('MessageItem replies', () => {
       expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36 });
     });
 
-    fireEvent.click(screen.getByLabelText('mediaHistory mediaHistoryFilterAll'));
-    fireEvent.click(await screen.findByText('mediaHistoryFilterVideos'));
+    expect(screen.getByRole('button', { name: 'mediaHistoryFilterAll' }).getAttribute('aria-pressed')).toBe('true');
+    const videos = screen.getByRole('button', { name: 'mediaHistoryFilterVideos' });
+    fireEvent.click(videos);
+    expect(videos.getAttribute('aria-pressed')).toBe('true');
 
     await waitFor(() => {
       expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36, kind: 'video' });

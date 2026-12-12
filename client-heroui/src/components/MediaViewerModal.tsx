@@ -2,7 +2,7 @@ import { LivePhoto } from "./LivePhoto";
 import { LIVE_PHOTO_MIME } from "../utils/imageInput";
 import React from "react";
 import { createPortal } from "react-dom";
-import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { Icon } from "@iconify/react";
 import { useTranslation } from "react-i18next";
 import { useCachedMedia } from "../hooks/useCachedMedia";
@@ -76,6 +76,8 @@ interface MediaStageProps {
   onPrevious: () => void;
   onNext: () => void;
   onDismiss: () => void;
+  immersive: boolean;
+  onToggleControls: () => void;
   imageZoom: number;
   imagePan: ImagePan;
   onImageTransformChange: (zoom: number, pan: ImagePan) => void;
@@ -112,7 +114,7 @@ const SWIPE_DOWN_THRESHOLD = 64;
 const TAP_THRESHOLD = 8;
 const MIN_IMAGE_ZOOM = 1;
 const MAX_IMAGE_ZOOM = 6;
-const DOUBLE_TAP_DELAY_MS = 220;
+const DOUBLE_TAP_DELAY_MS = 280;
 const DOUBLE_TAP_DISTANCE = 34;
 const VERTICAL_VELOCITY_THRESHOLD = 0.55;
 const VERTICAL_STAGE_SNAP_TRANSITION_MS = 220;
@@ -153,7 +155,7 @@ const ViewerButton: React.FC<ViewerButtonProps> = ({ label, icon, onPress, class
     aria-label={label}
     title={label}
     isDisabled={isDisabled}
-    className={`h-11 w-11 min-w-0 rounded-full bg-white/10 text-white shadow-lg backdrop-blur-md transition hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45 ${className}`}
+    className={`h-11 w-11 min-w-0 shrink-0 rounded-full bg-transparent text-white transition-colors hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45 ${className}`}
     onPress={onPress}
   >
     <Icon icon={icon} className="h-5 w-5" />
@@ -355,7 +357,7 @@ const MediaHistoryGridItem = React.memo(function MediaHistoryGridItem({
       style={{ aspectRatio: "1 / 1" }}
       aria-current={isActive ? "true" : undefined}
       aria-label={openMediaLabel}
-      className={`relative block w-full min-w-0 cursor-pointer overflow-hidden bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757]" : ""}`}
+      className={`relative block w-full min-w-0 cursor-pointer overflow-hidden rounded-md bg-white/[0.06] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757] ring-offset-1 ring-offset-black" : ""}`}
       onClick={() => onSelect(item, thumbnailUrl)}
     >
       {item.mimeType === LIVE_PHOTO_MIME ? (
@@ -375,6 +377,11 @@ const MediaHistoryGridItem = React.memo(function MediaHistoryGridItem({
       ) : nearby && item.kind === "image" && thumbnailError ? (
         <Icon icon="lucide:image-off" className="mx-auto h-6 w-6 text-white/45" />
       ) : null}
+      {isActive && (
+        <span className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-[#ae5335] text-white ring-1 ring-white">
+          <Icon icon="lucide:check" className="h-3.5 w-3.5" />
+        </span>
+      )}
       {item.kind === "video" && (
         <span className="absolute inset-0 flex items-center justify-center bg-black/20">
           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-white">
@@ -523,6 +530,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
   onPrevious,
   onNext,
   onDismiss,
+  immersive,
+  onToggleControls,
   imageZoom,
   imagePan,
   onImageTransformChange,
@@ -530,7 +539,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
 }) => {
   type GestureMode = "idle" | "tap" | "horizontal" | "vertical" | "pan" | "pinch" | "ignored";
   type GesturePoint = { x: number; y: number };
-  type GestureMetrics = { width: number; height: number; left: number; top: number };
+  type GestureMetrics = { imageWidth: number; imageHeight: number; width: number; height: number; left: number; top: number };
   type GestureState = {
     mode: GestureMode;
     pointerId: number | null;
@@ -548,7 +557,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
     pinchDistance?: number;
     pinchCenter?: GesturePoint;
     metrics: GestureMetrics;
-    allowTapDismiss: boolean;
+    tapAction: "toggle" | "dismiss" | "none";
   };
   type PendingDomTransforms = {
     image?: { zoom: number; pan: ImagePan; transition: boolean };
@@ -569,6 +578,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
   const tapTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const capturedPointerIdsRef = React.useRef<Set<number>>(new Set());
   const [trackWidth, setTrackWidth] = React.useState(0);
+  const [trackHeight, setTrackHeight] = React.useState(0);
   const isHistoryPreview = variant === "historyPreview";
   const trackItems = mediaItems.length > 0 ? mediaItems : [media];
   const safeActiveIndex = activeIndex >= 0 && activeIndex < trackItems.length ? activeIndex : 0;
@@ -668,25 +678,28 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
   const getStageMetrics = React.useCallback((): GestureMetrics => {
     const stage = stageRef.current;
+    // The track is translated by one width per page. Gesture coordinates belong to the viewport.
     const rect = stage?.getBoundingClientRect();
     const width = trackRef.current?.clientWidth
       || stage?.clientWidth
       || rect?.width
       || (typeof window !== "undefined" ? window.innerWidth : 1)
       || 1;
-    const height = stage?.clientHeight
+    const height = trackRef.current?.clientHeight
+      || stage?.clientHeight
       || rect?.height
       || (typeof window !== "undefined" ? window.innerHeight : 1)
       || 1;
+    const image = stage?.querySelector<HTMLImageElement>('[data-active-media="true"] img');
     return {
+      imageWidth: image?.offsetWidth || width,
+      imageHeight: image?.offsetHeight || height,
       width,
       height,
       left: rect && rect.width > 0 ? rect.left : 0,
       top: rect && rect.height > 0 ? rect.top : 0,
     };
   }, []);
-
-  const getCurrentTrackWidth = React.useCallback(() => getStageMetrics().width, [getStageMetrics]);
 
   const getStagePoint = React.useCallback((clientX: number, clientY: number, metrics = getStageMetrics()): GesturePoint => {
     return {
@@ -702,8 +715,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
       return ZERO_IMAGE_PAN;
     }
 
-    const maxX = Math.max(0, (metrics.width * (zoom - 1)) / 2);
-    const maxY = Math.max(0, (metrics.height * (zoom - 1)) / 2);
+    const maxX = Math.max(0, (metrics.imageWidth * zoom - metrics.width) / 2);
+    const maxY = Math.max(0, (metrics.imageHeight * zoom - metrics.height) / 2);
     return {
       x: Math.max(-maxX, Math.min(maxX, pan.x)),
       y: Math.max(-maxY, Math.min(maxY, pan.y)),
@@ -811,7 +824,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
     zoomAtPoint(clientX, clientY, targetZoom);
   }, [activeStageMedia.kind, onDismiss, zoomAtPoint]);
 
-  const scheduleTapDismiss = React.useCallback((clientX: number, clientY: number) => {
+  const scheduleTap = React.useCallback((clientX: number, clientY: number, action: GestureState["tapAction"]) => {
+    if (action === "none") return;
     const currentTime = now();
     const lastTap = lastTapRef.current;
     const isImageDoubleTap = activeStageMedia.kind === "image"
@@ -831,9 +845,10 @@ const MediaStage: React.FC<MediaStageProps> = ({
     tapTimerRef.current = setTimeout(() => {
       lastTapRef.current = null;
       tapTimerRef.current = null;
-      onDismiss();
+      if (action === "toggle") onToggleControls();
+      else onDismiss();
     }, activeStageMedia.kind === "image" ? DOUBLE_TAP_DELAY_MS : 0);
-  }, [activeStageMedia.kind, clearTapTimer, handleDoubleTap, onDismiss]);
+  }, [activeStageMedia.kind, clearTapTimer, handleDoubleTap, onDismiss, onToggleControls]);
 
   const beginSinglePointGesture = React.useCallback((clientX: number, clientY: number, pointerId: number | null, target: EventTarget) => {
     if (isInteractiveTarget(target)) {
@@ -869,10 +884,11 @@ const MediaStage: React.FC<MediaStageProps> = ({
       currentZoom: currentTransform.zoom,
       currentPan: currentTransform.pan,
       metrics,
-      allowTapDismiss: !isVideoTarget(target),
+      tapAction: isVideoTarget(target) ? "none"
+        : immersive || (target instanceof HTMLImageElement && activeStageMedia.kind === "image") ? "toggle" : "dismiss",
     };
     return true;
-  }, [activeStageMedia.kind, clearTapTimer, getStageMetrics]);
+  }, [activeStageMedia.kind, clearTapTimer, getStageMetrics, immersive]);
 
   const beginPinchGesture = React.useCallback(() => {
     const points = Array.from(pointerPositionsRef.current.values()).slice(0, 2);
@@ -904,7 +920,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
       pinchDistance: Math.max(1, getDistance(points[0], points[1])),
       pinchCenter: getStagePoint(center.x, center.y, metrics),
       metrics,
-      allowTapDismiss: true,
+      tapAction: "none",
     };
   }, [activeStageMedia.kind, applyTrackOffset, applyVerticalOffset, clearTapTimer, getCenter, getDistance, getStageMetrics, getStagePoint]);
 
@@ -946,10 +962,10 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     if (state.mode === "tap" && (absX > TAP_THRESHOLD || absY > TAP_THRESHOLD)) {
       clearTapTimer();
-      if (deltaY > 0 && absY > absX * 1.15) {
-        state.mode = "vertical";
-      } else if (isZoomedImage) {
+      if (isZoomedImage) {
         state.mode = "pan";
+      } else if (deltaY > 0 && absY > absX * 1.15) {
+        state.mode = "vertical";
       } else if (absX > absY * 1.1) {
         state.mode = "horizontal";
       } else {
@@ -1068,9 +1084,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     if (finalState.mode === "pan") {
       if (absX <= TAP_THRESHOLD && absY <= TAP_THRESHOLD) {
-        if (finalState.allowTapDismiss) {
-          scheduleTapDismiss(clientX, clientY);
-        }
+        scheduleTap(clientX, clientY, finalState.tapAction);
         return;
       }
       commitImageTransform(finalState.currentZoom, finalState.currentPan, true, finalState.metrics);
@@ -1078,15 +1092,13 @@ const MediaStage: React.FC<MediaStageProps> = ({
     }
 
     if (finalState.mode === "tap") {
-      if (finalState.allowTapDismiss) {
-        scheduleTapDismiss(clientX, clientY);
-      }
+      scheduleTap(clientX, clientY, finalState.tapAction);
       return;
     }
 
     applyTrackOffset(0, true, finalState.metrics);
     applyVerticalOffset(0, true, finalState.metrics);
-  }, [applyTrackOffset, applyVerticalOffset, canGoNext, canGoPrevious, commitImageTransform, onDismiss, onNext, onPrevious, safeActiveIndex, resetVerticalVisuals, scheduleTapDismiss, updateSinglePointGesture]);
+  }, [applyTrackOffset, applyVerticalOffset, canGoNext, canGoPrevious, commitImageTransform, onDismiss, onNext, onPrevious, safeActiveIndex, resetVerticalVisuals, scheduleTap, updateSinglePointGesture]);
 
   const finishPinchGesture = React.useCallback(() => {
     const state = gestureRef.current;
@@ -1097,21 +1109,23 @@ const MediaStage: React.FC<MediaStageProps> = ({
   }, [commitImageTransform]);
 
   React.useLayoutEffect(() => {
-    const updateTrackWidth = () => {
-      setTrackWidth(getCurrentTrackWidth());
+    const updateTrackSize = () => {
+      const metrics = getStageMetrics();
+      setTrackWidth(metrics.width);
+      setTrackHeight(metrics.height);
     };
 
-    updateTrackWidth();
+    updateTrackSize();
     const observedElement = trackRef.current || stageRef.current;
     if (!observedElement || typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", updateTrackWidth);
-      return () => window.removeEventListener("resize", updateTrackWidth);
+      window.addEventListener("resize", updateTrackSize);
+      return () => window.removeEventListener("resize", updateTrackSize);
     }
 
-    const observer = new ResizeObserver(updateTrackWidth);
+    const observer = new ResizeObserver(updateTrackSize);
     observer.observe(observedElement);
     return () => observer.disconnect();
-  }, [getCurrentTrackWidth]);
+  }, [getStageMetrics]);
 
   React.useLayoutEffect(() => {
     // Let the swipe finish instead of overwriting its pending animation on index change.
@@ -1127,7 +1141,12 @@ const MediaStage: React.FC<MediaStageProps> = ({
     if (nextPan.x !== imagePan.x || nextPan.y !== imagePan.y) {
       onImageTransformChange(imageZoom, nextPan);
     }
-  }, [activeStageMediaKey, applyActiveImageTransform, clampImagePan, imagePan, imageZoom, onImageTransformChange, trackWidth]);
+  }, [activeStageMediaKey, applyActiveImageTransform, clampImagePan, imagePan, imageZoom, onImageTransformChange, trackHeight, trackWidth]);
+
+  React.useLayoutEffect(() => {
+    clearTapTimer();
+    lastTapRef.current = null;
+  }, [activeStageMediaKey, clearTapTimer]);
 
   React.useEffect(() => () => {
     clearTapTimer();
@@ -1260,6 +1279,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
   const handleDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
     if (isInteractiveTarget(event.target) || isVideoTarget(event.target)) return;
     event.preventDefault();
+    // Native dblclick follows both pointer-up events, which may already have zoomed.
+    if (event.detail === 2 && !lastTapRef.current) return;
     clearTapTimer();
     lastTapRef.current = null;
     handleDoubleTap(event.clientX, event.clientY);
@@ -1284,7 +1305,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
     <main
       ref={stageRef}
       data-testid={isHistoryPreview ? "history-media-stage" : "media-viewer-stage"}
-      className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-0 py-20 will-change-[transform,opacity] sm:px-8 ${className}`}
+      className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden will-change-[transform,opacity] ${className}`}
       style={{ touchAction: "none", transformOrigin: "center center" }}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
@@ -1309,7 +1330,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
               key={getMediaKey(item)}
               data-active-media={isActive ? "true" : undefined}
               style={index === 0 ? { marginLeft: `${firstSlide * 100}%` } : undefined}
-              className="relative flex h-full min-w-full items-center justify-center px-1.5 sm:px-2"
+              className="relative flex h-full min-w-full items-center justify-center overflow-hidden"
               aria-hidden={!isActive}
             >
               <MediaStageItem
@@ -1326,7 +1347,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
         })}
       </div>
 
-      {canGoPrevious && (
+      {!immersive && canGoPrevious && (
         <div className="pointer-events-none absolute left-3 top-1/2 hidden -translate-y-1/2 sm:block">
           <ViewerButton
             label={previousLabel}
@@ -1336,7 +1357,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
           />
         </div>
       )}
-      {canGoNext && (
+      {!immersive && canGoNext && (
         <div className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 sm:block">
           <ViewerButton
             label={nextLabel}
@@ -1380,6 +1401,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const [activeMedia, setActiveMedia] = React.useState<ActiveMedia | null>(null);
   const [downloadStatus, setDownloadStatus] = React.useState<"idle" | "done" | "error">("idle");
   const [shareStatus, setShareStatus] = React.useState<"idle" | "done" | "error">("idle");
+  const [immersive, setImmersive] = React.useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = React.useState(false);
   const [isHistoryPreviewOpen, setIsHistoryPreviewOpen] = React.useState(false);
   const [hasViewedHistoryItem, setHasViewedHistoryItem] = React.useState(false);
@@ -1411,6 +1433,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   onCloseRef.current = onClose;
   const isDialogReady = isOpen && Boolean(activeMedia);
 
+  const toggleControls = React.useCallback(() => setImmersive(hidden => !hidden), []);
   const resetImageZoom = React.useCallback(() => {
     setImageZoom(MIN_IMAGE_ZOOM);
     setImagePan(ZERO_IMAGE_PAN);
@@ -1524,9 +1547,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     if (!scrollContainer || !sentinel || typeof IntersectionObserver === "undefined") return undefined;
 
     const extent = scrollContainer.scrollHeight - scrollContainer.clientHeight;
-    // Leave room for the sentinel and top padding on short, scrollable grids.
+    // Leave room for the sentinel on short, scrollable grids.
     const lead = extent > 0
-      ? Math.min(MEDIA_HISTORY_PREFETCH_PX, Math.max(0, Math.floor((extent - sentinel.offsetHeight - 16) / 2)))
+      ? Math.min(MEDIA_HISTORY_PREFETCH_PX, Math.max(0, Math.floor((extent - sentinel.offsetHeight) / 2)))
       : MEDIA_HISTORY_PREFETCH_PX;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry?.isIntersecting) requestMoreHistory();
@@ -1616,6 +1639,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
+      if (event.key === "Tab") setImmersive(false);
       if (event.key === "Escape") {
         event.preventDefault();
         if (isHistoryPreviewOpenRef.current) {
@@ -1756,9 +1780,15 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
   const activeMediaKey = activeMedia ? getMediaKey(activeMedia) : "";
 
-  React.useEffect(() => {
+  const canZoom = activeMedia?.kind === "image" && activeMedia.mimeType !== LIVE_PHOTO_MIME;
+
+  React.useLayoutEffect(() => {
     resetImageZoom();
-  }, [activeMediaKey, resetImageZoom]);
+  }, [activeMediaKey, isHistoryOpen, isHistoryPreviewOpen, resetImageZoom]);
+
+  React.useLayoutEffect(() => {
+    setImmersive(false);
+  }, [canZoom, isHistoryOpen, isHistoryPreviewOpen]);
 
   const goToMedia = React.useCallback(async (offset: -1 | 1) => {
     if (!activeMedia) return;
@@ -1792,23 +1822,28 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   React.useEffect(() => {
     if (!isOpen || (isHistoryOpen && !isHistoryPreviewOpen)) return;
 
-    const handleArrowKey = (event: KeyboardEvent) => {
+    const handleViewerKey = (event: KeyboardEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest("input,textarea,select")) {
-        return;
-      }
+      if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      if (target instanceof Element && target.closest("input,textarea,select,video")) return;
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         handlePreviousMedia();
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
         handleNextMedia();
+      } else if (canZoom && (event.key === "+" || event.key === "=" || event.key === "-")) {
+        event.preventDefault();
+        handleImageTransformChange(imageZoom + (event.key === "-" ? -0.5 : 0.5), imagePan);
+      } else if (canZoom && event.key === "0") {
+        event.preventDefault();
+        resetImageZoom();
       }
     };
 
-    window.addEventListener("keydown", handleArrowKey);
-    return () => window.removeEventListener("keydown", handleArrowKey);
-  }, [handleNextMedia, handlePreviousMedia, isOpen, isHistoryOpen, isHistoryPreviewOpen]);
+    window.addEventListener("keydown", handleViewerKey);
+    return () => window.removeEventListener("keydown", handleViewerKey);
+  }, [canZoom, handleImageTransformChange, handleNextMedia, handlePreviousMedia, imagePan, imageZoom, isOpen, isHistoryOpen, isHistoryPreviewOpen, resetImageZoom]);
 
   const showTemporaryStatus = (type: "download" | "share", value: "done" | "error") => {
     if (type === "download") {
@@ -1955,8 +1990,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
           ? { tone: "error" as const, text: t("shareFailed") }
           : null;
   const renderActionToolbar = (centerAction: { label: string; icon: string; onPress: () => void }) => (
-    <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-      <div className="flex items-center gap-3 rounded-full border border-white/10 bg-white/10 px-3 py-2 shadow-2xl backdrop-blur-xl">
+    <div className="relative flex flex-col items-center">
+      <div className="flex items-center gap-4 rounded-full border border-white/10 bg-white/[0.08] px-3 py-0.5">
         <ViewerButton label={downloadStatus === "done" ? t("downloadSucceeded") : downloadStatus === "error" ? t("downloadFailed") : t("downloadMedia")} icon={downloadIcon} onPress={() => { void handleDownload(); }} />
         <ViewerButton label={centerAction.label} icon={centerAction.icon} onPress={centerAction.onPress} />
         <ViewerButton label={shareStatus === "done" ? t("shareSucceeded") : shareStatus === "error" ? t("shareFailed") : t("shareMedia")} icon={shareIcon} onPress={() => { void handleShare(); }} />
@@ -1965,10 +2000,70 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         <span
           role={actionStatus.tone === "error" ? "alert" : "status"}
           aria-atomic="true"
-          className={`rounded-full px-2.5 py-1 text-xs font-medium ${actionStatus.tone === "error" ? "bg-danger-500/90 text-white" : "bg-black/65 text-white"}`}
+          className={`absolute bottom-full mb-2 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium ${actionStatus.tone === "error" ? "bg-danger-500/90 text-white" : "bg-black/65 text-white"}`}
         >
           {actionStatus.text}
         </span>
+      )}
+    </div>
+  );
+
+  const zoomed = imageZoom > MIN_IMAGE_ZOOM;
+  const timestamp = activeMedia.createdAt ? new Date(activeMedia.createdAt) : null;
+  const dated = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : null;
+  const dateLabel = dated?.toLocaleDateString(i18n.language, { dateStyle: "medium" });
+  const timeLabel = dated?.toLocaleTimeString(i18n.language, { timeStyle: "short" });
+  const hasToolbar = actionsEnabled && historyEnabled;
+  const backToGrid = () => setIsHistoryPreviewOpen(false);
+  const viewer = (
+    <div className="rt-media-viewer absolute inset-0 flex flex-col" data-compact-actions={hasToolbar}>
+      {!immersive && (
+        <header className="rt-media-bar safe-top flex shrink-0 items-center gap-2 px-3">
+          <ViewerButton label={t("close")} icon="lucide:x" onPress={onClose} />
+          <div className="flex h-14 min-w-0 flex-1 flex-col items-center justify-center">
+            <span className="max-w-full truncate text-sm font-semibold">{dateLabel || title}</span>
+            <span className="flex max-w-full items-center gap-2 whitespace-nowrap text-xs tabular-nums text-white/70">
+              {timeLabel}
+              {timeLabel && carouselItems.length > 1 && <span aria-hidden="true">·</span>}
+              {carouselItems.length > 1 && activePosition}
+              {zoomed && <span className="text-[#ffb699]">{Math.round(imageZoom * 100)}%</span>}
+            </span>
+          </div>
+          {canZoom ? (
+            <ViewerButton label={t(zoomed ? "resetMediaZoom" : "zoomMedia")} icon={zoomed ? "lucide:zoom-out" : "lucide:zoom-in"}
+              onPress={() => zoomed ? resetImageZoom() : handleImageTransformChange(DEFAULT_ZOOMED_IMAGE_SCALE, ZERO_IMAGE_PAN)} />
+          ) : <div className="w-11" />}
+        </header>
+      )}
+      <MediaStage
+        roomId={roomId}
+        media={activeMedia}
+        mediaItems={carouselItems}
+        activeIndex={activeMediaIndex}
+        alt={alt}
+        variant={isHistoryPreviewOpen ? "historyPreview" : "viewer"}
+        visualRootRef={dialogRef}
+        canGoPrevious={canGoPrevious}
+        canGoNext={canGoNext}
+        previousLabel={t("previousMedia")}
+        nextLabel={t("nextMedia")}
+        onPrevious={handlePreviousMedia}
+        onNext={handleNextMedia}
+        onDismiss={isHistoryPreviewOpen ? backToGrid : onClose}
+        immersive={immersive}
+        onToggleControls={toggleControls}
+        imageZoom={imageZoom}
+        imagePan={imagePan}
+        onImageTransformChange={handleImageTransformChange}
+      />
+      {!immersive && hasToolbar && (
+        <footer className="rt-media-bar safe-bottom flex shrink-0 justify-center pt-2">
+          {renderActionToolbar({
+            label: t(isHistoryPreviewOpen ? "backToMediaHistory" : "openMediaHistory"),
+            icon: "lucide:grid-3x3",
+            onPress: isHistoryPreviewOpen ? backToGrid : handleOpenHistory,
+          })}
+        </footer>
       )}
     </div>
   );
@@ -1984,58 +2079,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       className="fixed inset-0 z-[1000] flex h-[var(--app-height,100dvh)] w-screen flex-col overflow-hidden bg-[#080807] text-white outline-none"
       onMouseDown={handleBackdropMouseDown}
     >
-      {!isHistoryOpen && (<>
-      <header
-        className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/80 to-transparent px-3 pb-8"
-        style={{
-          opacity: "var(--media-viewer-chrome-opacity, 1)",
-          transition: "var(--media-viewer-chrome-transition, none)",
-        }}
-      >
-        <div className="pointer-events-auto flex h-14 items-center gap-2">
-          <ViewerButton label={t("close")} icon="lucide:x" onPress={onClose} className="bg-white/10" />
-          <div className="min-w-0 flex-1 text-center text-sm font-semibold text-white/95 sm:text-base">
-            <span className="block truncate">{title}</span>
-          </div>
-          <div className="h-11 w-11" aria-hidden="true" />
-        </div>
-      </header>
-
-      <MediaStage
-        roomId={roomId}
-        media={activeMedia}
-        mediaItems={carouselItems}
-        activeIndex={activeMediaIndex}
-        alt={alt}
-        variant="viewer"
-        visualRootRef={dialogRef}
-        canGoPrevious={canGoPrevious}
-        canGoNext={canGoNext}
-        previousLabel={t("previousMedia")}
-        nextLabel={t("nextMedia")}
-        onPrevious={handlePreviousMedia}
-        onNext={handleNextMedia}
-        onDismiss={onClose}
-        imageZoom={imageZoom}
-        imagePan={imagePan}
-        onImageTransformChange={handleImageTransformChange}
-      />
-
-      {actionsEnabled && historyEnabled ? (
-        <footer
-          className="safe-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-4 pt-8"
-          style={{
-            opacity: "var(--media-viewer-chrome-opacity, 1)",
-            transition: "var(--media-viewer-chrome-transition, none)",
-          }}
-        >
-          <div className="mb-3">
-            {renderActionToolbar({ label: t("openMediaHistory"), icon: "lucide:grid-3x3", onPress: handleOpenHistory })}
-          </div>
-        </footer>
-      ) : null}
-      </>)}
-
+      {!isHistoryOpen && viewer}
       <span className="sr-only" aria-live="polite">{activePosition}</span>
 
       {historyEnabled && isHistoryOpen && (
@@ -2044,91 +2088,30 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
           className="safe-top safe-bottom absolute inset-0 z-40 flex flex-col bg-[#111110] text-white"
         >
           {isHistoryPreviewOpen && (
-            <div className="safe-top safe-bottom absolute inset-0 z-50 flex flex-col bg-[#080807]">
-              <header
-                className="pointer-events-none absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/80 to-transparent px-3 pb-8"
-                style={{
-                  opacity: "var(--media-viewer-chrome-opacity, 1)",
-                  transition: "var(--media-viewer-chrome-transition, none)",
-                }}
-              >
-                <div className="pointer-events-auto flex h-14 items-center gap-2">
-                  <ViewerButton label={t("backToMediaHistory")} icon="lucide:chevron-left" onPress={() => setIsHistoryPreviewOpen(false)} className="h-10 w-10 bg-white/10" />
-                  <div className="min-w-0 flex-1 text-center text-sm font-semibold text-white/95">
-                    <span className="block truncate">{t("mediaHistory")}</span>
-                  </div>
-                  <div className="h-10 w-10 text-right text-xs text-white/60" aria-hidden="true">{activePosition}</div>
-                </div>
-              </header>
-              <MediaStage
-                roomId={roomId}
-                media={activeMedia}
-                mediaItems={carouselItems}
-                activeIndex={activeMediaIndex}
-                alt={alt}
-                variant="historyPreview"
-                visualRootRef={dialogRef}
-                canGoPrevious={canGoPrevious}
-                canGoNext={canGoNext}
-                previousLabel={t("previousMedia")}
-                nextLabel={t("nextMedia")}
-                onPrevious={handlePreviousMedia}
-                onNext={handleNextMedia}
-                onDismiss={() => setIsHistoryPreviewOpen(false)}
-                imageZoom={imageZoom}
-                imagePan={imagePan}
-                onImageTransformChange={handleImageTransformChange}
-              />
-              <footer
-                className="safe-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-4 pt-8"
-                style={{
-                  opacity: "var(--media-viewer-chrome-opacity, 1)",
-                  transition: "var(--media-viewer-chrome-transition, none)",
-                }}
-              >
-                <div className="mb-3">
-                  {renderActionToolbar({ label: t("backToMediaHistory"), icon: "lucide:grid-3x3", onPress: () => setIsHistoryPreviewOpen(false) })}
-                </div>
-              </footer>
-            </div>
+            <div className="absolute inset-0 z-50 bg-[#080807]">{viewer}</div>
           )}
           <div aria-hidden={isHistoryPreviewOpen} className={`flex min-h-0 flex-1 flex-col ${isHistoryPreviewOpen ? "invisible" : ""}`}>
-              <header className="flex h-16 flex-shrink-0 items-center gap-2 border-b border-white/10 px-3">
-                {hasViewedHistoryItem ? (
-                  <ViewerButton label={t("close")} icon="lucide:x" onPress={onClose} className="h-10 w-10" />
-                ) : (
-                  <ViewerButton label={t("closeMediaHistory")} icon="lucide:chevron-left" onPress={() => setIsHistoryOpen(false)} className="h-10 w-10" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <Dropdown placement="bottom-start">
-                    <DropdownTrigger>
-                      <Button
-                        variant="light"
-                        className="-ml-2 h-auto min-w-0 justify-start gap-1 rounded-lg px-2 py-1 text-left text-white hover:bg-white/10"
-                        aria-label={`${t("mediaHistory")} ${t(getMediaHistoryFilterLabelKey(historyFilter))}`}
-                      >
-                        <span className="min-w-0">
-                          <span className="block truncate text-base font-semibold leading-tight">{t("mediaHistory")}</span>
-                          <span className="block truncate text-xs font-normal text-white/55">
-                            {t("mediaHistoryRecentMonths")} · {t(getMediaHistoryFilterLabelKey(historyFilter))}
-                          </span>
-                        </span>
-                        <Icon icon="lucide:chevron-down" className="h-4 w-4 flex-shrink-0 text-white/65" />
-                      </Button>
-                    </DropdownTrigger>
-                    <DropdownMenu
-                      aria-label={t("mediaHistory")}
-                      selectedKeys={[historyFilter]}
-                      selectionMode="single"
-                      onAction={(key) => handleHistoryFilterChange(key as MediaHistoryFilter)}
-                    >
-                      {MEDIA_HISTORY_FILTERS.map(filter => (
-                        <DropdownItem key={filter}>
-                          {t(getMediaHistoryFilterLabelKey(filter))}
-                        </DropdownItem>
-                      ))}
-                    </DropdownMenu>
-                  </Dropdown>
+              <header className="shrink-0 border-b border-white/10 px-3 pb-2 sm:flex sm:items-center sm:justify-between sm:pb-0">
+                <div className="flex h-14 min-w-0 items-center gap-2">
+                  {hasViewedHistoryItem ? (
+                    <ViewerButton label={t("close")} icon="lucide:x" onPress={onClose} />
+                  ) : (
+                    <ViewerButton label={t("closeMediaHistory")} icon="lucide:chevron-left" onPress={() => setIsHistoryOpen(false)} />
+                  )}
+                  <div className="min-w-0">
+                    <h2 className="truncate text-base font-semibold">{t("mediaHistory")}</h2>
+                    <p className="truncate text-xs text-white/65">{t("mediaHistoryRecentMonths")}</p>
+                  </div>
+                </div>
+                <div role="group" aria-label={t("mediaHistory")} className="grid grid-cols-3 rounded-xl bg-white/[0.07] p-1 sm:w-80">
+                  {MEDIA_HISTORY_FILTERS.map(filter => (
+                    <button key={filter} type="button" aria-pressed={historyFilter === filter}
+                      onClick={() => handleHistoryFilterChange(filter)}
+                      className="flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 text-sm font-medium text-white/70 transition-colors hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-white aria-pressed:bg-white/15 aria-pressed:text-white">
+                      <Icon icon={filter === "all" ? "lucide:layout-grid" : filter === "image" ? "lucide:image" : "lucide:video"} className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{t(getMediaHistoryFilterLabelKey(filter))}</span>
+                    </button>
+                  ))}
                 </div>
               </header>
 
@@ -2137,7 +2120,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                 data-testid="media-history-scroll-container"
                 data-media-grid=""
                 style={{ overflowAnchor: "none" }}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-5 pt-4"
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 sm:px-4"
                 onScroll={handleHistoryScroll}
               >
                 {historyError ? (
@@ -2162,9 +2145,12 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                 )}
 
                 {historyGroups.map(group => (
-                  <section key={group.key} className="mb-6">
-                    <h3 className="mb-3 text-sm font-semibold text-white/90">{group.label}</h3>
-                    <div className="grid grid-cols-4 gap-1 sm:grid-cols-6 md:grid-cols-8">
+                  <section key={group.key} className="mb-4 last:mb-0">
+                    <h3 className="sticky top-0 z-10 flex h-10 items-center gap-2 bg-[#111110] px-1 text-sm font-semibold">
+                      {group.label}
+                      <span className="text-xs font-normal tabular-nums text-white/60">{group.items.length}</span>
+                    </h3>
+                    <div className="grid grid-cols-4 gap-1 sm:grid-cols-6 lg:grid-cols-8">
                       {group.items.map(item => (
                         <MediaHistoryGridItem
                           key={item.assetId}
