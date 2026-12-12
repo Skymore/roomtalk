@@ -2166,8 +2166,15 @@ describe('MessageItem replies', () => {
     await waitFor(() => expect(getRoomMediaHistoryMock).toHaveBeenCalled());
     const stage = screen.getByTestId('media-viewer-stage');
     await waitFor(() => expect(stage.querySelectorAll('[data-active-media]').length).toBe(1));
-    expect(stage.querySelectorAll('[data-testid="media-carousel-track"] > div')).toHaveLength(13);
+    expect(stage.querySelectorAll('[data-testid="media-carousel-track"] > div')).toHaveLength(2);
     expect(stage.querySelectorAll('img').length).toBeLessThanOrEqual(3);
+    const activeImage = () => stage.querySelector<HTMLImageElement>('[data-active-media] img')!;
+    fireEvent.error(activeImage());
+    getMediaDownloadUrlMock.mockResolvedValueOnce({ url: 'https://signed.example/fresh.webp' });
+    fireEvent.click(await screen.findByText('retry'));
+    await waitFor(() => expect(activeImage().src).toBe('https://signed.example/fresh.webp'));
+    fireEvent.load(activeImage());
+    expect(stage.querySelector('[role="status"]')).toBeNull();
   });
 
   it('filters media history by video in the viewer', async () => {

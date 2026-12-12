@@ -6,7 +6,7 @@ import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from "@
 import { Icon } from "@iconify/react";
 import { useTranslation } from "react-i18next";
 import { useCachedMedia } from "../hooks/useCachedMedia";
-import { getMediaThumbnailUrl, getRoomMediaHistory } from "../utils/socket";
+import { getMediaDownloadUrl, getMediaThumbnailUrl, getRoomMediaHistory } from "../utils/socket";
 import { getCachedMediaBlob } from "../utils/mediaCache";
 import { RoomMediaHistoryItem, RoomMediaHistoryKindFilter } from "../utils/types";
 import { getVideoPreviewUrl } from "../utils/videoPreview";
@@ -47,6 +47,7 @@ interface ViewerButtonProps {
 }
 
 type ActiveMedia = {
+  thumbnailUrl?: string;
   assetId?: string;
   src: string;
   kind: ViewerMediaKind;
@@ -61,6 +62,7 @@ type ImagePan = {
 };
 
 interface MediaStageProps {
+  roomId: string;
   media: ActiveMedia;
   mediaItems: ActiveMedia[];
   activeIndex: number;
@@ -81,6 +83,7 @@ interface MediaStageProps {
 }
 
 interface MediaStageItemProps {
+  roomId: string;
   item: ActiveMedia;
   alt: string;
   isActive: boolean;
@@ -100,7 +103,7 @@ interface MediaHistoryGridItemProps {
   isActive: boolean;
   sharedImageLabel: string;
   openMediaLabel: string;
-  onSelect: (item: RoomMediaHistoryItem) => void;
+  onSelect: (item: RoomMediaHistoryItem, thumbnailUrl: string | null) => void;
 }
 
 const HISTORY_PAGE_SIZE = 36;
@@ -126,20 +129,6 @@ const getMediaHistoryFilterLabelKey = (filter: MediaHistoryFilter) => (
       ? "mediaHistoryFilterImages"
       : "mediaHistoryFilterVideos"
 );
-
-const useDeferredMediaCacheFetchKey = (resetKey: string | null) => {
-  const [cacheBodyFetchKey, setCacheBodyFetchKey] = React.useState<number | null>(null);
-
-  React.useEffect(() => {
-    setCacheBodyFetchKey(null);
-  }, [resetKey]);
-
-  const markMediaLoadedForCache = React.useCallback(() => {
-    setCacheBodyFetchKey(value => (value ?? 0) + 1);
-  }, []);
-
-  return { cacheBodyFetchKey, markMediaLoadedForCache };
-};
 
 const mediaFileExtensions: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -170,20 +159,29 @@ const ViewerButton: React.FC<ViewerButtonProps> = ({ label, icon, onPress, class
   </Button>
 );
 
-const MediaStageItem: React.FC<MediaStageItemProps> = ({ item, alt, isActive, imageZoom, imagePan, videoGestureHandlers }) => {
+const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isActive, imageZoom, imagePan, videoGestureHandlers }) => {
   const { t } = useTranslation();
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const [videoPreviewError, setVideoPreviewError] = React.useState(false);
-  const { cacheBodyFetchKey, markMediaLoadedForCache } = useDeferredMediaCacheFetchKey(item.src);
+  const [videoSource, setVideoSource] = React.useState<string>();
+  const [loadedUrl, setLoadedUrl] = React.useState<string>();
+  const [retryUrl, setRetryUrl] = React.useState<string>();
+  const [imageError, setImageError] = React.useState(false);
+  const [retrying, setRetrying] = React.useState(false);
+  const source = retryUrl || item.src;
   const { mediaUrl, posterUrl } = useCachedMedia({
     assetId: item.assetId,
-    url: item.src,
+    url: source,
     kind: item.kind,
     mimeType: item.mimeType,
     byteSize: item.byteSize,
-    cacheBodyFetchKey,
+    cacheBodyFetchKey: isActive && loadedUrl ? 1 : null,
   });
-  const displayUrl = mediaUrl || item.src;
+  // A late cache hit must not replace a playing video or decode the same photo twice.
+  const displayUrl = loadedUrl || videoSource || retryUrl || mediaUrl || item.src;
+  const handleLoad = () => {
+    setLoadedUrl(displayUrl);
+  };
 
   React.useEffect(() => {
     setVideoPreviewError(false);
@@ -203,22 +201,58 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ item, alt, isActive, im
   }
 
   if (item.kind === "image") {
+    if (imageError) {
+      const retry = async () => {
+        setRetrying(true);
+        try {
+          if (item.assetId) {
+            const { url } = await getMediaDownloadUrl({ roomId, assetId: item.assetId });
+            setRetryUrl(url);
+          }
+          setLoadedUrl(undefined);
+          setImageError(false);
+        } catch {
+          // Keep the retry action available while offline.
+        } finally {
+          setRetrying(false);
+        }
+      };
+      return (
+        <div className="text-center text-sm text-white/80">
+          <p>{t("imageLoadFailed")}</p>
+          <Button className="mt-3 rounded-full" isLoading={retrying} onPress={retry}>{t("retry")}</Button>
+        </div>
+      );
+    }
     const isZoomed = isActive && imageZoom > MIN_IMAGE_ZOOM;
     return (
-      <img
-        src={displayUrl}
-        fetchPriority={isActive ? "high" : "low"}
-        decoding="async"
-        alt={alt}
-        crossOrigin="anonymous"
-        className={`max-h-full max-w-full select-none object-contain will-change-transform ${isZoomed ? "cursor-grab active:cursor-grabbing" : isActive ? "cursor-zoom-in" : ""}`}
-        style={isActive ? {
-          transform: `translate3d(${imagePan.x}px, ${imagePan.y}px, 0) scale(${imageZoom})`,
-          transition: "transform 160ms ease-out",
-        } : undefined}
-        onLoad={markMediaLoadedForCache}
-        draggable={false}
-      />
+      <>
+        <img
+          src={displayUrl}
+          {...{ fetchpriority: isActive ? "high" : "low" }}
+          decoding="async"
+          alt={alt}
+          crossOrigin="anonymous"
+          className={`max-h-full max-w-full select-none object-contain will-change-transform ${isZoomed ? "cursor-grab active:cursor-grabbing" : isActive ? "cursor-zoom-in" : ""}`}
+          style={isActive ? {
+            transform: `translate3d(${imagePan.x}px, ${imagePan.y}px, 0) scale(${imageZoom})`,
+            transition: "transform 160ms ease-out",
+          } : undefined}
+          onLoad={handleLoad}
+          onError={() => setImageError(true)}
+          draggable={false}
+        />
+        {!loadedUrl && isActive && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center" role="status" aria-label={t("loadingMedia")}>
+            {item.thumbnailUrl && (
+              <img src={item.thumbnailUrl} alt="" crossOrigin="anonymous" className="absolute h-full w-full object-contain opacity-70" />
+            )}
+            <span className="relative rounded-full bg-black/50 p-3">
+              <Icon icon="lucide:loader-circle" className="h-5 w-5 animate-spin" />
+            </span>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -256,8 +290,9 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ item, alt, isActive, im
       className="max-h-full w-full max-w-5xl bg-black object-contain sm:rounded-lg"
       controls={isActive}
       playsInline
-      preload="metadata"
-      onLoadedData={markMediaLoadedForCache}
+      preload={isActive ? "metadata" : "none"}
+      onLoadedMetadata={() => setVideoSource(displayUrl)}
+      onLoadedData={handleLoad}
       onError={() => setVideoPreviewError(true)}
       {...(isActive ? videoGestureHandlers : undefined)}
     />
@@ -314,7 +349,7 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
       aria-current={isActive ? "true" : undefined}
       aria-label={openMediaLabel}
       className={`relative block w-full min-w-0 cursor-pointer overflow-hidden bg-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757]" : ""}`}
-      onClick={() => onSelect(item)}
+      onClick={() => onSelect(item, thumbnailUrl)}
     >
       {item.mimeType === LIVE_PHOTO_MIME ? (
         <span className="text-xs text-white">◎ {t("livePhotoBadge")}</span>
@@ -483,6 +518,7 @@ const groupHistoryByMonth = (items: RoomMediaHistoryItem[], language?: string) =
 };
 
 const MediaStage: React.FC<MediaStageProps> = ({
+  roomId,
   media,
   mediaItems,
   activeIndex,
@@ -545,6 +581,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
   const isHistoryPreview = variant === "historyPreview";
   const trackItems = mediaItems.length > 0 ? mediaItems : [media];
   const safeActiveIndex = activeIndex >= 0 && activeIndex < trackItems.length ? activeIndex : 0;
+  const firstSlide = Math.max(0, safeActiveIndex - MEDIA_CAROUSEL_RENDER_RADIUS);
   const activeStageMedia = trackItems[safeActiveIndex] || media;
   const activeStageMediaKey = getMediaKey(activeStageMedia);
 
@@ -1012,7 +1049,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
       }
 
       if (pageTarget?.direction === "previous") {
-        applyTrackOffset(pageTarget.settleOffset, true, finalState.metrics, pageTarget.durationMs);
+        applyTrackOffset(safeActiveIndex === 0 ? 0 : pageTarget.settleOffset, true, finalState.metrics, pageTarget.durationMs);
         onPrevious();
         return;
       }
@@ -1058,7 +1095,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     applyTrackOffset(0, true, finalState.metrics);
     applyVerticalOffset(0, true, finalState.metrics);
-  }, [applyTrackOffset, applyVerticalOffset, canGoNext, canGoPrevious, commitImageTransform, onDismiss, onNext, onPrevious, resetVerticalVisuals, scheduleTapDismiss, updateSinglePointGesture]);
+  }, [applyTrackOffset, applyVerticalOffset, canGoNext, canGoPrevious, commitImageTransform, onDismiss, onNext, onPrevious, safeActiveIndex, resetVerticalVisuals, scheduleTapDismiss, updateSinglePointGesture]);
 
   const finishPinchGesture = React.useCallback(() => {
     const state = gestureRef.current;
@@ -1274,26 +1311,25 @@ const MediaStage: React.FC<MediaStageProps> = ({
         data-testid="media-carousel-track"
         className="flex h-full w-full will-change-transform"
       >
-        {trackItems.map((item, index) => {
-          const isActive = index === safeActiveIndex;
-          const shouldRenderMedia = Math.abs(index - safeActiveIndex) <= MEDIA_CAROUSEL_RENDER_RADIUS;
+        {trackItems.slice(firstSlide, safeActiveIndex + MEDIA_CAROUSEL_RENDER_RADIUS + 1).map((item, index) => {
+          const isActive = firstSlide + index === safeActiveIndex;
           return (
             <div
               key={getMediaKey(item)}
               data-active-media={isActive ? "true" : undefined}
-              className="flex h-full min-w-full items-center justify-center px-1.5 sm:px-2"
+              style={index === 0 ? { marginLeft: `${firstSlide * 100}%` } : undefined}
+              className="relative flex h-full min-w-full items-center justify-center px-1.5 sm:px-2"
               aria-hidden={!isActive}
             >
-              {shouldRenderMedia ? (
-                <MediaStageItem
-                  item={item}
-                  alt={alt}
-                  isActive={isActive}
-                  imageZoom={isActive ? imageZoom : MIN_IMAGE_ZOOM}
-                  imagePan={isActive ? imagePan : ZERO_IMAGE_PAN}
-                  videoGestureHandlers={isActive ? videoGestureHandlers : undefined}
-                />
-              ) : null}
+              <MediaStageItem
+                roomId={roomId}
+                item={item}
+                alt={alt}
+                isActive={isActive}
+                imageZoom={isActive ? imageZoom : MIN_IMAGE_ZOOM}
+                imagePan={isActive ? imagePan : ZERO_IMAGE_PAN}
+                videoGestureHandlers={isActive ? videoGestureHandlers : undefined}
+              />
             </div>
           );
         })}
@@ -1402,7 +1438,10 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   ) => {
     if (!historyEnabled) return null;
     if (mode === "more" && (isHistoryLoading || historyMoreInFlightRef.current)) return null;
-    if (mode === "more") historyMoreInFlightRef.current = true;
+    if (mode === "more") {
+      historyMoreInFlightRef.current = true;
+      historyScrollRestoreRef.current = historyScrollContainerRef.current?.scrollHeight ?? null;
+    }
 
     const requestSequence = historyRequestSequenceRef.current + 1;
     historyRequestSequenceRef.current = requestSequence;
@@ -1465,7 +1504,6 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       return;
     }
 
-    historyScrollRestoreRef.current = historyScrollContainerRef.current?.scrollHeight ?? null;
     void loadHistoryRef.current("more");
   }, []);
 
@@ -1511,12 +1549,17 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     if (event.currentTarget.scrollTop <= 240) requestMoreHistory();
   }, [requestMoreHistory]);
 
+  const openingAssetRef = React.useRef<string>();
   React.useEffect(() => {
-    if (!src) {
+    if (!isOpen || !src) {
+      openingAssetRef.current = undefined;
       setActiveMedia(null);
       return;
     }
 
+    // The message may switch from a signed URL to a cached blob while browsing.
+    if (assetId && openingAssetRef.current === assetId) return;
+    openingAssetRef.current = assetId;
     setActiveMedia({
       assetId,
       src,
@@ -1690,7 +1733,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       return activeMedia ? [activeMedia] : [];
     }
     const nextItems = historyItems.map(item =>
-      activeMedia?.assetId === item.assetId ? { ...historyItemToActiveMedia(item), src: activeMedia.src } : historyItemToActiveMedia(item)
+      activeMedia?.assetId === item.assetId ? { ...historyItemToActiveMedia(item), src: activeMedia.src, thumbnailUrl: activeMedia.thumbnailUrl } : historyItemToActiveMedia(item)
     );
     if (activeMedia && !nextItems.some(item => isSameMedia(item, activeMedia))) {
       nextItems.push(activeMedia);
@@ -1738,7 +1781,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       const loadedItems = await loadHistory("more");
       const firstLoadedItem = loadedItems?.[0];
       if (firstLoadedItem) {
-        setActiveMedia(historyItemToActiveMedia(firstLoadedItem));
+        setActiveMedia(current => current && isSameMedia(current, activeMedia) ? historyItemToActiveMedia(firstLoadedItem) : current);
       }
     }
   }, [activeMedia, carouselItems, hasMoreHistory, historyEnabled, isHistoryLoading, loadHistory]);
@@ -1752,7 +1795,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   }, [goToMedia]);
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || (isHistoryOpen && !isHistoryPreviewOpen)) return;
 
     const handleArrowKey = (event: KeyboardEvent) => {
       const target = event.target;
@@ -1770,7 +1813,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
     window.addEventListener("keydown", handleArrowKey);
     return () => window.removeEventListener("keydown", handleArrowKey);
-  }, [handleNextMedia, handlePreviousMedia, isOpen]);
+  }, [handleNextMedia, handlePreviousMedia, isOpen, isHistoryOpen, isHistoryPreviewOpen]);
 
   const showTemporaryStatus = (type: "download" | "share", value: "done" | "error") => {
     if (type === "download") {
@@ -1817,8 +1860,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     }
   };
 
-  const handleSelectHistoryItem = (item: RoomMediaHistoryItem) => {
-    setActiveMedia(historyItemToActiveMedia(item));
+  const handleSelectHistoryItem = (item: RoomMediaHistoryItem, thumbnailUrl: string | null) => {
+    setActiveMedia({ ...historyItemToActiveMedia(item), thumbnailUrl: thumbnailUrl || undefined });
     setIsHistoryPreviewOpen(true);
     setHasViewedHistoryItem(true);
   };
@@ -1964,6 +2007,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       </header>
 
       <MediaStage
+        roomId={roomId}
         media={activeMedia}
         mediaItems={carouselItems}
         activeIndex={activeMediaIndex}
@@ -2022,6 +2066,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                 </div>
               </header>
               <MediaStage
+                roomId={roomId}
                 media={activeMedia}
                 mediaItems={carouselItems}
                 activeIndex={activeMediaIndex}

@@ -1240,6 +1240,25 @@ describe('MessageInput optimistic send flow', () => {
     }
   });
 
+  it('requires a choice before sending an iPhone still with a Live Photo index', async () => {
+    renderMessageInput();
+    const header = new Uint8Array(32);
+    header.set(new TextEncoder().encode('Apple iOS'));
+    const view = new DataView(header.buffer);
+    view.setUint16(12, 0x4d4d);
+    view.setUint16(14, 1);
+    view.setUint16(16, 0x17);
+    const file = new File([header], 'IMG_01.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [file] } });
+    await screen.findByText('livePhotoStillOnly');
+    fireEvent.click(screen.getByText('send-message'));
+    await act(async () => {});
+    expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('stillPhoto'));
+    fireEvent.click(screen.getByText('send-message'));
+    await waitFor(() => expect(socketMocks.prepareMediaUpload).toHaveBeenCalledTimes(1));
+  });
+
   it('opens one picker and sends each Live Photo in its selected mode', async () => {
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
