@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { BlobReader, BlobWriter, ZipWriter } from '@zip.js/zip.js';
-import { readLivePhoto } from './livePhoto';
+import { importLivePhoto, readLivePhoto } from './livePhoto';
 
 async function makeLivePhoto(names: string[]) {
   const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
@@ -15,6 +15,21 @@ describe('Live Photo import', () => {
     const file = await makeLivePhoto(['IMG.HEIC', '__MACOSX/._IMG.MOV', 'original/IMG.MOV']);
     const { video, cover } = await readLivePhoto(file, 1024);
     expect([video.type, await cover?.text(), await video.text()]).toEqual(['video/quicktime', 'IMG.HEIC', 'original/IMG.MOV']);
+  });
+
+  it('preserves the original archive and both components of a paired export', async () => {
+    const original = await makeLivePhoto(['IMG.MOV', 'IMG.HEIC']);
+    const imported = await importLivePhoto([original]);
+    expect(imported.type).toBe('image/x-livp');
+    expect(await imported.arrayBuffer()).toEqual(await original.arrayBuffer());
+    const still = new File(['original still'], 'IMG_1234.HEIC');
+    const motion = new File(['video with audio'], 'IMG_1234.MOV');
+    const archive = await importLivePhoto([motion, still]);
+    const parts = await readLivePhoto(archive);
+    expect(await parts.cover.text()).toBe('original still');
+    expect(await parts.video.text()).toBe('video with audio');
+    await expect(importLivePhoto([still, new File(['other'], 'OTHER.MOV')])).rejects.toThrow('matching');
+    await expect(importLivePhoto([still])).rejects.toThrow('matching');
   });
 
   it('rejects missing and oversized motion tracks', async () => {

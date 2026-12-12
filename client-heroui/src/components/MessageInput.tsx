@@ -1,3 +1,4 @@
+import { LivePhoto } from './LivePhoto';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Button,
@@ -26,7 +27,8 @@ import {
   hasClipboardImageItem,
   ImageInputValidationError,
   isAllowedImageMediaMimeType,
-  MAX_IMAGE_FILE_BYTES,
+  LIVE_PHOTO_MIME,
+  MAX_LIVE_PHOTO_BYTES,
   MAX_MESSAGE_IMAGES,
   MEDIA_PICKER_ACCEPT,
   PASTE_RESET_IDLE_MS,
@@ -224,12 +226,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   const { t } = useTranslation();
   const [_contentItems, setContentItems] = useState<MessageContentItem[]>(emptyMessageContent());
   const [sending, setIsSending] = useState(false);
-  const [converting, setConverting] = useState(false);
-  const isSending = sending || converting;
+  const [readingLivePhoto, setReadingLivePhoto] = useState(false);
+  const isSending = sending || readingLivePhoto;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isErrorPersistent, setIsErrorPersistent] = useState(false);
   const [shouldAnnounceError, setShouldAnnounceError] = useState(true);
   const [attachmentDrafts, setAttachmentDrafts] = useState<AttachmentDraft[]>([]);
+  const liveInputRef = useRef<HTMLInputElement>(null);
+  const [mediaMenuOpen, setMediaMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const arbitraryFileInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -404,7 +408,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   React.useLayoutEffect(() => {
     if (attachmentRoomIdRef.current === roomId) return;
     attachmentRoomGenerationRef.current += 1;
-    setConverting(false);
+    setReadingLivePhoto(false);
     attachmentRoomIdRef.current = roomId;
     roomSessionRecoveryPromiseRef.current = null;
     setIsRecoveringRoomSessionForOperation(false);
@@ -1635,34 +1639,31 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
   };
 
-  const convertMotion = async (file: File, draftId?: string) => {
+  const addLivePhoto = async (files: File[]) => {
+    if (!canUseRetainedRoomAccess || !canPost || !files.length) return;
     const generation = attachmentRoomGenerationRef.current;
     const currentRoom = () => componentMountedRef.current && attachmentRoomGenerationRef.current === generation;
-    if (imageCountRef.current >= MAX_MESSAGE_IMAGES) {
-      setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
+    if (files.reduce((total, file) => total + file.size, 0) > MAX_LIVE_PHOTO_BYTES) {
+      showTransientError(t('fileTooLarge'));
       return;
     }
-    setConverting(true);
+    setReadingLivePhoto(true);
     try {
-      const { createMotionGif } = await import('../utils/motionGif');
-      const gif = await createMotionGif(file);
+      const { importLivePhoto } = await import('../utils/livePhoto');
+      const original = await importLivePhoto(files);
       if (!currentRoom()) return;
-      if (!draftId) {
-        processImageFile(gif);
-        return;
+      if (original.size > MAX_LIVE_PHOTO_BYTES) {
+        showTransientError(t('fileTooLarge'));
+      } else if (imageCountRef.current >= MAX_MESSAGE_IMAGES) {
+        setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
+      } else {
+        imageCountRef.current += 1;
+        enqueueAttachmentDraft(original, 'image');
       }
-      if (gif.size > MAX_IMAGE_FILE_BYTES) {
-        setImageInputError({ errorKey: 'imageTooLarge' });
-        return;
-      }
-      const previewUrl = URL.createObjectURL(gif);
-      setAttachmentDrafts(current => current.map(draft => draft.id === draftId
-        ? { ...draft, file: gif, filename: gif.name, mimeType: gif.type, kind: 'image', previewUrl }
-        : draft));
     } catch {
-      if (currentRoom()) showTransientError(t(draftId ? 'motionGifError' : 'livePhotoReadError'));
+      if (currentRoom()) showTransientError(t('livePhotoReadError'));
     } finally {
-      if (currentRoom()) setConverting(false);
+      if (currentRoom()) setReadingLivePhoto(false);
     }
   };
 
@@ -1684,11 +1685,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     const generation = attachmentRoomGenerationRef.current;
     for (const file of selected) {
       if (getFileExtension(file) === 'livp') {
-        if (file.size > MAX_FILE_UPLOAD_BYTES) {
-          showTransientError(t('fileTooLarge'));
-          continue;
-        }
-        await convertMotion(file);
+        await addLivePhoto([file]);
         if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
       } else if (isVideoFile(file)) {
         if (file.size > MAX_FILE_UPLOAD_BYTES) {
@@ -1941,7 +1938,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             </Popover>
           )}
 
-          {converting && <span role="status" className="basis-full px-3 py-1 text-xs">{t('creatingGif')}</span>}
+          {readingLivePhoto && <span role="status" className="basis-full px-3 py-1 text-xs">{t('readingLivePhoto')}</span>}
           {attachmentDrafts.length > 0 && (
             <div
               role="list"
@@ -1955,7 +1952,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                   data-testid="attachment-draft"
                   className="flex min-w-[10rem] max-w-[13rem] items-center gap-2 rounded-xl border border-[#dedbd0] bg-[#f0eee6] px-2 py-1.5 text-[#141413] dark:border-[#3d3d3a] dark:bg-[#242421] dark:text-[#faf9f5]"
                 >
-                  {draft.previewUrl ? (
+                  {draft.mimeType === LIVE_PHOTO_MIME && draft.previewUrl ? (
+                    <LivePhoto src={draft.previewUrl} coverOnly className="h-8 w-8 shrink-0 rounded-md object-cover" />
+                  ) : draft.previewUrl ? (
                     <img src={draft.previewUrl} alt="" decoding="async" className="h-8 w-8 flex-shrink-0 rounded-md object-cover" />
                   ) : (
                     <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-[#e8e6dc] text-[#5e5d59] dark:bg-[#30302e] dark:text-[#b0aea5]">
@@ -1968,19 +1967,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                       {formatAttachmentSize(draft.file.size)}
                     </span>
                   </span>
-                  {draft.kind === 'video' && (
-                    <button
-                      type="button"
-                      disabled={isNonTextInputDisabled}
-                      className="shrink-0 rounded-md bg-black/5 px-2 py-1 text-xs font-medium dark:bg-white/10"
-                      onClick={() => void convertMotion(draft.file, draft.id)}
-                    >
-                      {t('makeGif')}
-                    </button>
-                  )}
                   <button
                     type="button"
-                    disabled={converting}
+                    disabled={readingLivePhoto}
                     aria-label={t('removeAttachment', { name: draft.filename })}
                     className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary dark:hover:bg-white/10"
                     onClick={() => removeAttachmentDraft(draft.id)}
@@ -2165,17 +2154,29 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             {!isVoiceMode && (
               <>
                 {/* 媒体上传按钮 */}
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={t('uploadMedia')}
-                  className="h-8 w-8 min-w-8 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
-                  onPress={() => fileInputRef.current?.click()}
-                  isDisabled={isNonTextInputDisabled}
-                >
-                  <Icon icon="lucide:image-plus" className="h-4 w-4 sm:h-5 sm:w-5" />
-                </Button>
+                <Popover isOpen={mediaMenuOpen} onOpenChange={setMediaMenuOpen} placement="top-start">
+                  <PopoverTrigger>
+                    <Button
+                      isIconOnly size="sm" variant="light"
+                      aria-label={t('uploadMedia')}
+                      className="h-8 w-8 min-w-8 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
+                      isDisabled={isNonTextInputDisabled}
+                    >
+                      <Icon icon="lucide:image-plus" className="h-4 w-4 sm:h-5 sm:w-5" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="max-w-[min(18rem,88vw)] items-stretch p-1">
+                    <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-default-100"
+                      onClick={() => { fileInputRef.current?.click(); setMediaMenuOpen(false); }}>
+                      {t('uploadMedia')}
+                    </button>
+                    <button type="button" className="rounded-lg px-3 py-2 text-left text-sm hover:bg-default-100"
+                      onClick={() => { liveInputRef.current?.click(); setMediaMenuOpen(false); }}>
+                      ◎ {t('livePhotoBadge')}
+                      <span className="mt-1 block text-xs text-default-500">{t('livePhotoHint')}</span>
+                    </button>
+                  </PopoverContent>
+                </Popover>
 
                 {/* 表情包按钮 */}
                 <Popover
@@ -2222,6 +2223,20 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             )}
 
             {/* 隐藏的文件输入 */}
+            <input
+              type="file"
+              ref={liveInputRef}
+              className="hidden"
+              data-testid="live-photo-input"
+              multiple
+              onChange={event => {
+                const files = Array.from(event.target.files || []);
+                event.target.value = '';
+                void addLivePhoto(files);
+              }}
+              disabled={isNonTextInputDisabled}
+            />
+
             <input
               type="file"
               data-testid="image-upload-input"

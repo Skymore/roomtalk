@@ -40,7 +40,7 @@
     "@zip.js/zip.js": "2.25.1",
     "browser-image-compression": "^2.0.2",
     "framer-motion": "^11.18.2",
-    "gifenc": "1.0.3",
+    "heic-to": "1.6.7",
     "heroicons": "^2.2.0",
     "highlight.js": "^11.11.1",
     "i18next": "^25.10.10",

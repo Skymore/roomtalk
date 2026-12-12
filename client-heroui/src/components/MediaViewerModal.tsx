@@ -1,3 +1,5 @@
+import { LivePhoto } from "./LivePhoto";
+import { LIVE_PHOTO_MIME } from "../utils/imageInput";
 import React from "react";
 import { createPortal } from "react-dom";
 import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from "@heroui/react";
@@ -142,6 +144,7 @@ const useDeferredMediaCacheFetchKey = (resetKey: string | null) => {
 const mediaFileExtensions: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
+  [LIVE_PHOTO_MIME]: "livp",
   "image/gif": "gif",
   "image/webp": "webp",
   "video/mp4": "mp4",
@@ -194,6 +197,10 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ item, alt, isActive, im
       // Some test and embedded browser environments expose video elements without media controls.
     }
   }, [isActive, item.kind]);
+
+  if (item.mimeType === LIVE_PHOTO_MIME) {
+    return isActive ? <LivePhoto key={displayUrl} src={displayUrl} className="block max-h-[80dvh] max-w-full object-contain" /> : null;
+  }
 
   if (item.kind === "image") {
     const isZoomed = isActive && imageZoom > MIN_IMAGE_ZOOM;
@@ -263,6 +270,7 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
   openMediaLabel,
   onSelect,
 }) => {
+  const { t } = useTranslation();
   const mountedRef = React.useRef(true);
   const requestedThumbnailRef = React.useRef<string | null>(null);
   const [videoPreviewError, setVideoPreviewError] = React.useState(false);
@@ -283,7 +291,7 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
   }, [item.assetId]);
 
   React.useEffect(() => {
-    if (item.kind !== "image" || requestedThumbnailRef.current === item.assetId) {
+    if (item.mimeType === LIVE_PHOTO_MIME || item.kind !== "image" || requestedThumbnailRef.current === item.assetId) {
       return;
     }
     requestedThumbnailRef.current = item.assetId;
@@ -298,7 +306,7 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
         console.warn("Failed to load media thumbnail:", error);
         setThumbnailError(true);
       });
-  }, [item.assetId, item.kind, roomId]);
+  }, [item.assetId, item.kind, item.mimeType, roomId]);
 
   React.useEffect(() => {
     setVideoPreviewError(false);
@@ -311,7 +319,9 @@ const MediaHistoryGridItem: React.FC<MediaHistoryGridItemProps> = ({
       className={`relative aspect-square cursor-pointer overflow-hidden bg-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757]" : ""}`}
       onClick={() => onSelect(item)}
     >
-      {item.kind === "image" && thumbnailUrl ? (
+      {item.mimeType === LIVE_PHOTO_MIME ? (
+        <span className="text-xs text-white">◎ {t("livePhotoBadge")}</span>
+      ) : item.kind === "image" && thumbnailUrl ? (
         <img
           src={thumbnailUrl}
           alt={sharedImageLabel}

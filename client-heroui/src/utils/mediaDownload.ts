@@ -3,6 +3,7 @@ import { Message } from './types';
 const extensionByMimeType: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
+  'image/x-livp': 'livp',
   'image/gif': 'gif',
   'image/webp': 'webp',
   'video/mp4': 'mp4',

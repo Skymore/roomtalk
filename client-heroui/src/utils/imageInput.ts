@@ -1,3 +1,5 @@
+export const LIVE_PHOTO_MIME = "image/x-livp";
+export const MAX_LIVE_PHOTO_BYTES = 50 * 1024 * 1024;
 export const MAX_MESSAGE_IMAGES = 9;
 export const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024;
 export const INITIAL_PASTE_THROTTLE_MS = 200;

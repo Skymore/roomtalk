@@ -127,6 +127,9 @@ const MEDIA_UPLOAD_LIMIT_BYTES: Record<MediaKind, number> = {
   file: 50 * 1024 * 1024,
 };
 
+const mediaUploadLimit = (kind: MediaKind, mimeType: string) =>
+  kind === 'image' && mimeType === 'image/x-livp' ? MEDIA_UPLOAD_LIMIT_BYTES.file : MEDIA_UPLOAD_LIMIT_BYTES[kind];
+
 const MEDIA_HISTORY_DEFAULT_LIMIT = 40;
 const MEDIA_HISTORY_MAX_LIMIT = 80;
 const MEDIA_HISTORY_MONTH_WINDOW = 6;
@@ -1612,7 +1615,7 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return res.status(400).json({ error: 'Unsupported media MIME type' });
     }
 
-    if (byteSize > MEDIA_UPLOAD_LIMIT_BYTES[kind]) {
+    if (byteSize > mediaUploadLimit(kind, mimeType)) {
       return res.status(413).json({ error: 'Media file is too large' });
     }
 
@@ -1722,7 +1725,7 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return res.status(400).json({ error: 'Unsupported media MIME type' });
     }
 
-    if (byteSize > MEDIA_UPLOAD_LIMIT_BYTES[kind]) {
+    if (byteSize > mediaUploadLimit(kind, mimeType)) {
       return res.status(413).json({ error: 'Media file is too large' });
     }
 
@@ -1828,7 +1831,7 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
     await store.deletePendingMediaUpload(assetId);
     io.to(appendResult.room.creatorId).emit('room_updated', appendResult.room);
     notifyRoomMessageBestEffort({ store, room: appendResult.room, message: appendResult.message, logger: routeLogger });
-    if (asset.kind === 'image') {
+    if (asset.kind === 'image' && asset.mimeType !== 'image/x-livp') {
       void mediaThumbnailService.ensureThumbnail(asset).catch(error => {
         routeLogger.warn('Failed to pre-generate media thumbnail', {
           error,

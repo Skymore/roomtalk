@@ -1,4 +1,5 @@
-import { LivePhotoButton } from "./LivePhotoButton";
+import { LivePhoto } from "./LivePhoto";
+import { LIVE_PHOTO_MIME } from "../utils/imageInput";
 import React, { useState } from "react";
 import {
   Avatar,
@@ -252,7 +253,9 @@ const ReplyReference: React.FC<{
       />
     );
   } else if (canRenderMedia && displayMediaUrl && !mediaError) {
-    if (playableMediaKind === "image") {
+    if (mediaAsset?.mimeType === LIVE_PHOTO_MIME) {
+      content = <LivePhoto src={displayMediaUrl} coverOnly className="max-h-32 rounded-md" onError={() => setMediaError(true)} />;
+    } else if (playableMediaKind === "image") {
       content = (
         <img
           src={displayMediaUrl}
@@ -935,12 +938,15 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
           className={`relative inline-block max-w-full overflow-hidden rounded-xl bg-black/5 shadow-[0_0_0_1px_rgba(194,192,182,0.45)] dark:bg-white/5 dark:shadow-[0_0_0_1px_rgba(77,76,72,0.8)] ${showImageLoading ? 'h-24 w-36' : ''} ${senderOutlineClassName}`}
           style={senderOutlineElementStyle}
         >
-          {message.mediaAsset?.mimeType === "image/gif" && message.mediaAsset.filename?.endsWith(".live.gif") ? (
-            <LivePhotoButton
+          {message.mediaAsset?.mimeType === LIVE_PHOTO_MIME ? (
+            <LivePhoto
               key={displayMediaUrl}
               src={displayMediaUrl}
+              assetId={mediaAssetId}
+              roomId={message.roomId}
+              className="block max-h-[300px] max-w-full object-contain"
               onOpen={handleOpenMediaViewer}
-              onLoad={handleMediaLoaded}
+              onLoad={() => setIsMediaElementLoading(false)}
               onError={handleMediaError}
             />
           ) : (

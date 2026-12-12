@@ -2272,6 +2272,19 @@ describe('API routes', () => {
     assert.deepEqual(await completeResponse.json(), { error: 'Filename must not contain line breaks' });
   });
 
+  it('allows a 20 MiB Live Photo while retaining the ordinary image limit', async () => {
+    const clientId = 'client-live-photo';
+    server.store.members.add('room-1:' + clientId);
+    for (const mimeType of ['image/x-livp', 'image/jpeg']) {
+      const response = await fetch(server.baseUrl + '/api/media/uploads', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ clientId, roomId: 'room-1', kind: 'image', mimeType, byteSize: 20 * 1024 * 1024 }),
+      });
+      assert.equal(response.status, mimeType === 'image/x-livp' ? 201 : 413);
+    }
+  });
+
   it('limits generic file uploads to 50 MB', async () => {
     server.store.members.add('room-1:client-file-large');
 
@@ -2752,6 +2765,7 @@ describe('API routes', () => {
   });
 
   it('returns paginated recent image and video history for a room', async () => {
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
     server.store.members.add('room-1:client-2');
     server.store.readMediaAssetsByRoom = async () => {
       throw new Error('media history route must use readMediaHistoryPageByRoom');
@@ -2766,7 +2780,7 @@ describe('API routes', () => {
       byteSize: 123,
       width: 40,
       height: 30,
-      createdAt: '2026-06-01T00:00:00.000Z',
+      createdAt: daysAgo(1),
     });
     server.store.mediaAssets.set('video-new', {
       id: 'video-new',
@@ -2777,7 +2791,7 @@ describe('API routes', () => {
       mimeType: 'video/mp4',
       byteSize: 456,
       durationMs: 1200,
-      createdAt: '2026-05-01T00:00:00.000Z',
+      createdAt: daysAgo(30),
     });
     server.store.mediaAssets.set('audio-hidden', {
       id: 'audio-hidden',
@@ -2787,7 +2801,7 @@ describe('API routes', () => {
       kind: 'audio',
       mimeType: 'audio/webm',
       byteSize: 456,
-      createdAt: '2026-05-02T00:00:00.000Z',
+      createdAt: daysAgo(29),
     });
     server.store.mediaAssets.set('old-hidden', {
       id: 'old-hidden',
@@ -2797,7 +2811,7 @@ describe('API routes', () => {
       kind: 'image',
       mimeType: 'image/webp',
       byteSize: 123,
-      createdAt: '2025-01-01T00:00:00.000Z',
+      createdAt: daysAgo(365),
     });
 
     const firstResponse = await fetch(`${server.baseUrl}/api/rooms/room-1/media-history?clientId=client-2&limit=1`);
