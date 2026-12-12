@@ -31,6 +31,30 @@ export const MEDIA_PICKER_ACCEPT = [
   ".webm",
 ].join(",");
 
+// Only combine unambiguous pairs selected together. Keep the first item's position.
+export function groupMediaSelection(files: File[]): File[][] {
+  const groups = new Map<string, File[]>();
+  const stem = (file: File) => file.name.replace(/\.[^.]+$/, '').toLowerCase();
+  for (const file of files) {
+    if (!/\.(heic|heif|jpe?g|png|mov|mp4)$/i.test(file.name)) continue;
+    const key = stem(file);
+    const group = groups.get(key) || [];
+    group.push(file);
+    groups.set(key, group);
+  }
+  const selection: File[][] = [];
+  for (const file of files) {
+    const group = groups.get(stem(file));
+    if (group?.length === 2 && group.includes(file)
+      && group.filter(item => /\.(mov|mp4)$/i.test(item.name)).length === 1) {
+      if (group[0] === file) selection.push(group);
+    } else {
+      selection.push([file]);
+    }
+  }
+  return selection;
+}
+
 export type ImageInputValidationError = {
   errorKey: "onlyImagesAllowed" | "unsupportedMediaType" | "imageTooLarge" | "maxImagesReached";
   max?: number;

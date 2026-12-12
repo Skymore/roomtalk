@@ -18,14 +18,17 @@ describe('Live Photo import', () => {
   });
 
   it('preserves the original archive and both components of a paired export', async () => {
-    const original = await makeLivePhoto(['IMG.MOV', 'IMG.HEIC']);
+    const original = await makeLivePhoto(['IMG.MOV', 'IMG.JPG']);
     const imported = await importLivePhoto([original]);
-    expect(imported.type).toBe('image/x-livp');
-    expect(await imported.arrayBuffer()).toEqual(await original.arrayBuffer());
-    const still = new File(['original still'], 'IMG_1234.HEIC');
+    expect(imported.original.type).toBe('image/x-livp');
+    expect(await imported.original.arrayBuffer()).toEqual(await original.arrayBuffer());
+    const still = new File(['original still'], 'IMG_1234.JPG');
     const motion = new File(['video with audio'], 'IMG_1234.MOV');
     const archive = await importLivePhoto([motion, still]);
-    const parts = await readLivePhoto(archive);
+    const parts = await readLivePhoto(archive.original);
+    expect(archive.still.type).toBe('image/jpeg');
+    expect(await archive.still.text()).toBe('original still');
+    expect(await imported.still.text()).toBe('IMG.JPG');
     expect(await parts.cover.text()).toBe('original still');
     expect(await parts.video.text()).toBe('video with audio');
     await expect(importLivePhoto([still, new File(['other'], 'OTHER.MOV')])).rejects.toThrow('matching');

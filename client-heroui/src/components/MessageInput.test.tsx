@@ -1226,6 +1226,51 @@ describe('MessageInput optimistic send flow', () => {
     expect((screen.getByTestId('file-upload-input') as HTMLInputElement).multiple).toBe(true);
   });
 
+  it('opens one picker and sends each Live Photo in its selected mode', async () => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    const module = await import('../utils/livePhoto');
+    const first = new File(['archive'], 'A.livp', { type: 'image/x-livp' });
+    const second = new File(['archive2'], 'B.livp', { type: 'image/x-livp' });
+    const cover = new File(['cover'], 'A.jpg', { type: 'image/jpeg' });
+    const mov = new File(['motion'], 'A.MOV', { type: 'video/quicktime' });
+    const ordinary = new File(['ordinary'], 'C.jpg', { type: 'image/jpeg' });
+    const importer = vi.spyOn(module, 'importLivePhoto')
+      .mockResolvedValueOnce({ original: first, still: cover })
+      .mockResolvedValueOnce({ original: second, still: new File(['cover2'], 'B.jpg', { type: 'image/jpeg' }) });
+    try {
+      renderMessageInput();
+      const input = screen.getByTestId('image-upload-input');
+      const open = vi.spyOn(input, 'click');
+      fireEvent.click(screen.getByLabelText('uploadMedia'));
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('live-photo-input')).toBeNull();
+      fireEvent.change(input, { target: { files: [mov, ordinary, cover, second] } });
+      const toggle = await screen.findByLabelText('livePhotoBadge · A.livp');
+      const other = await screen.findByLabelText('livePhotoBadge · B.livp');
+      expect(importer).toHaveBeenCalledWith([mov, cover]);
+      expect(screen.getAllByTestId('attachment-draft')).toHaveLength(3);
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(toggle);
+      expect(toggle.textContent).toContain('stillPhoto');
+      expect(other.getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(other);
+      fireEvent.click(other);
+      expect(other.getAttribute('aria-pressed')).toBe('true');
+      expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('send-message'));
+      await waitFor(() => expect(socketMocks.prepareMediaUpload).toHaveBeenCalledTimes(3));
+      const uploads = socketMocks.prepareMediaUpload.mock.calls.map(call => call[0]);
+      expect(uploads[0].file).toBe(cover);
+      expect(uploads[0].mimeType).toBe('image/jpeg');
+      expect(uploads[1].file).toBe(ordinary);
+      expect(uploads[2].file).toBe(second);
+      expect(uploads[2].mimeType).toBe('image/x-livp');
+    } finally {
+      importer.mockRestore();
+    }
+  });
+
   it('stages extension-only MOV selections from the media picker as videos', async () => {
     renderMessageInput();
     const file = new File(['mov'], 'IMG_0135.mov');
