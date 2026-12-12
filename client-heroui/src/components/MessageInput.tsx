@@ -1,3 +1,4 @@
+import { isIOSDevice } from '../utils/pushNotifications';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Button,
@@ -24,6 +25,7 @@ import {
 import {
   getFirstClipboardImageFile,
   groupMediaSelection,
+  hasLivePhotoIndex,
   hasClipboardImageItem,
   ImageInputValidationError,
   isAllowedImageMediaMimeType,
@@ -195,6 +197,7 @@ interface AttachmentDraft {
   filename: string;
   previewUrl?: string;
   livePhoto?: { original: File; still: File };
+  missingMotion?: boolean;
 }
 
 function LivePhotoDraft({ draft, disabled, onToggle, onRemove }: {
@@ -1657,6 +1660,16 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   };
 
   const enqueueAttachmentDraft = (file: File, kind: AttachmentDraft['kind'], livePhoto?: AttachmentDraft['livePhoto']) => {
+    const id = createClientMessageId();
+    if (kind === 'image' && /\.(jpe?g|heic|heif)$/i.test(file.name)) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!componentMountedRef.current || !hasLivePhotoIndex(reader.result as ArrayBuffer)) return;
+        setAttachmentDrafts(current => current.map(draft => draft.id === id
+          ? { ...draft, missingMotion: true } : draft));
+      };
+      reader.readAsArrayBuffer(file.slice(0, 256 * 1024));
+    }
     const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
     const mimeType = kind === 'video'
       ? getVideoMimeType(file) || 'video/mp4'
@@ -1664,7 +1677,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     setAttachmentDrafts(current => [
       ...current,
       {
-        id: createClientMessageId(),
+        id,
         livePhoto,
         file,
         kind,
@@ -1700,7 +1713,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
   };
 
-  const addLivePhoto = async (files: File[]) => {
+  const addLivePhoto = async (files: File[], existing?: AttachmentDraft) => {
     if (!canUseRetainedRoomAccess || !canPost || !files.length) return;
     const generation = attachmentRoomGenerationRef.current;
     const currentRoom = () => componentMountedRef.current && attachmentRoomGenerationRef.current === generation;
@@ -1715,6 +1728,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       if (!currentRoom()) return;
       if (photo.original.size > MAX_LIVE_PHOTO_BYTES) {
         showTransientError(t('fileTooLarge'));
+      } else if (existing) {
+        const file = photo.original;
+        const previewUrl = URL.createObjectURL(file);
+        if (existing.previewUrl) URL.revokeObjectURL(existing.previewUrl);
+        setAttachmentDrafts(current => current.map(item => item.id === existing.id
+          ? { ...item, livePhoto: photo, missingMotion: false, file, filename: file.name, mimeType: file.type, previewUrl }
+          : item));
       } else if (imageCountRef.current >= MAX_MESSAGE_IMAGES) {
         setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
       } else {
@@ -1726,6 +1746,17 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     } finally {
       if (currentRoom()) setReadingLivePhoto(false);
     }
+  };
+
+  const attachMotion = (draft: AttachmentDraft, video: File) => {
+    const extension = getFileExtension(video);
+    if (extension !== 'mov' && extension !== 'mp4') {
+      showTransientError(t('unsupportedMediaType'));
+      return;
+    }
+    // "Save as Video" assigns a new filename. The user explicitly chose this pairing.
+    const name = draft.filename.replace(/\.[^.]+$/, '') + '.' + extension;
+    void addLivePhoto([draft.file, new File([video], name, { type: video.type })], draft);
   };
 
   // 处理媒体上传
@@ -2015,6 +2046,32 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                   onToggle={() => toggleLivePhoto(draft)}
                   onRemove={() => removeAttachmentDraft(draft.id)}
                 />
+              ) : draft.missingMotion ? (
+                <div key={draft.id} role="listitem" data-testid="attachment-draft"
+                  className="flex w-[min(19rem,82vw)] shrink-0 items-center gap-2 rounded-xl border border-default-200 bg-default-100 p-2">
+                  <img src={draft.previewUrl} alt={draft.filename} className="h-16 w-16 shrink-0 rounded-lg object-cover" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs leading-4 text-default-700">{t('livePhotoStillOnly')}</p>
+                    <label className="relative mt-1 inline-flex min-h-9 cursor-pointer items-center rounded-lg bg-default-200 px-3 text-xs font-semibold focus-within:ring-2 focus-within:ring-secondary">
+                      {t('attachLiveVideo')}
+                      <input type="file" accept="video/quicktime,video/mp4,.mov,.mp4"
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        disabled={isNonTextInputDisabled}
+                        onChange={event => {
+                          const video = event.target.files?.[0];
+                          event.target.value = '';
+                          if (video) attachMotion(draft, video);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <button type="button" disabled={readingLivePhoto}
+                    aria-label={t('removeAttachment', { name: draft.filename })}
+                    className="grid h-9 w-9 shrink-0 place-items-center self-start rounded-full hover:bg-default-200"
+                    onClick={() => removeAttachmentDraft(draft.id)}>
+                    <Icon icon="lucide:x" className="h-4 w-4" />
+                  </button>
+                </div>
               ) : (
                 <div
                   key={draft.id}
@@ -2284,7 +2341,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               data-testid="image-upload-input"
               ref={fileInputRef}
               className="hidden"
-              accept={MEDIA_PICKER_ACCEPT}
+              // WebKit can request a compatible JPEG when only specific image types are listed.
+              accept={isIOSDevice() ? 'image/*,video/*,.livp' : MEDIA_PICKER_ACCEPT}
               multiple={true}
               onChange={handleImageUpload}
               disabled={isNonTextInputDisabled}

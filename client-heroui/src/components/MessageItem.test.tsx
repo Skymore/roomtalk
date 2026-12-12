@@ -1853,6 +1853,7 @@ describe('MessageItem replies', () => {
       limit: 36,
     });
 
+    scrollContainer.scrollTop = 125; // The user kept scrolling while the page was in flight.
     Object.defineProperty(scrollContainer, 'scrollHeight', { configurable: true, value: 900 });
     resolveNextPage({
       roomId: 'room-1',
@@ -1871,7 +1872,7 @@ describe('MessageItem replies', () => {
     });
 
     await waitFor(() => expect(screen.getAllByLabelText('openMediaItem')).toHaveLength(2));
-    expect(scrollContainer.scrollTop).toBe(340);
+    expect(scrollContainer.scrollTop).toBe(425);
   });
 
   it('isolates the app, removes covered viewer controls, and restores the original trigger after nested history closes', async () => {
@@ -1928,11 +1929,15 @@ describe('MessageItem replies', () => {
     fireEvent.click(within(dialog).getByLabelText('openMediaHistory'));
     await screen.findByLabelText('openMediaItem');
     expect(within(dialog).queryByLabelText('openMediaHistory')).toBeNull();
+    const gallery = screen.getByTestId('media-history-scroll-container');
+    gallery.scrollTop = 530;
     fireEvent.click(screen.getByLabelText('openMediaItem'));
     expect(within(dialog).getAllByLabelText('backToMediaHistory').length).toBeGreaterThan(0);
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(await screen.findByLabelText('openMediaItem')).toBeTruthy();
+    expect(screen.getByTestId('media-history-scroll-container').scrollTop).toBe(530);
+    expect(getMediaThumbnailUrlMock).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(window, { key: 'Escape' });
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'mediaViewer' })).toBeNull());

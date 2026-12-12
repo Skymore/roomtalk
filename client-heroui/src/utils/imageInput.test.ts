@@ -4,6 +4,7 @@ import {
   getFirstClipboardImageFile,
   getPasteThrottleMs,
   hasClipboardImageItem,
+  hasLivePhotoIndex,
   INITIAL_PASTE_THROTTLE_MS,
   isAllowedImageMediaMimeType,
   MAX_IMAGE_FILE_BYTES,
@@ -16,6 +17,19 @@ import {
 } from "./imageInput";
 
 describe("imageInput", () => {
+  it("detects the Apple Live Photo index without mistaking ordinary iPhone JPEGs for Live Photos", () => {
+    const header = new Uint8Array(48);
+    header.set(new TextEncoder().encode("Apple iOS"), 4);
+    const view = new DataView(header.buffer);
+    view.setUint16(16, 0x4d4d);
+    view.setUint16(18, 2);
+    view.setUint16(20, 0x11);
+    expect(hasLivePhotoIndex(header.buffer)).toBe(false);
+    view.setUint16(32, 0x17);
+    expect(hasLivePhotoIndex(header.buffer)).toBe(true);
+    expect(hasLivePhotoIndex(header.buffer.slice(0, 33))).toBe(false);
+  });
+
   it("calculates available image slots without going negative", () => {
     expect(getAvailableImageSlots(0)).toBe(MAX_MESSAGE_IMAGES);
     expect(getAvailableImageSlots(MAX_MESSAGE_IMAGES - 1)).toBe(1);

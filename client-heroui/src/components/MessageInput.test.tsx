@@ -1226,6 +1226,20 @@ describe('MessageInput optimistic send flow', () => {
     expect((screen.getByTestId('file-upload-input') as HTMLInputElement).multiple).toBe(true);
   });
 
+  it('requests the original photo representation on iOS while still rejecting SVG', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
+    try {
+      renderMessageInput();
+      const input = screen.getByTestId('image-upload-input') as HTMLInputElement;
+      expect(input.accept).toContain('image/*');
+      fireEvent.change(input, { target: { files: [new File(['svg'], 'test.svg', { type: 'image/svg+xml' })] } });
+      expect((await screen.findByRole('alert')).textContent).toContain('unsupportedMediaType');
+      expect(screen.queryByTestId('attachment-draft')).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('opens one picker and sends each Live Photo in its selected mode', async () => {
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });

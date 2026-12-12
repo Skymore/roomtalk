@@ -31,6 +31,24 @@ export const MEDIA_PICKER_ACCEPT = [
   ".webm",
 ].join(",");
 
+// Apple MakerNote tag 0x17 is the Live Photo video index. The JPEG may
+// retain this marker even when the iOS picker omits the paired MOV.
+export function hasLivePhotoIndex(header: ArrayBuffer) {
+  const data = new DataView(header);
+  const marker = new TextDecoder('latin1').decode(header).indexOf('Apple iOS\0');
+  if (marker < 0 || marker + 16 > data.byteLength) return false;
+  const order = data.getUint16(marker + 12);
+  if (order !== 0x4d4d && order !== 0x4949) return false;
+  const littleEndian = order === 0x4949;
+  const count = data.getUint16(marker + 14, littleEndian);
+  for (let i = 0; i < count; i++) {
+    const offset = marker + 16 + 12 * i;
+    if (offset + 12 > data.byteLength) return false;
+    if (data.getUint16(offset, littleEndian) === 0x17) return true;
+  }
+  return false;
+}
+
 // Only combine unambiguous pairs selected together. Keep the first item's position.
 export function groupMediaSelection(files: File[]): File[][] {
   const groups = new Map<string, File[]>();
