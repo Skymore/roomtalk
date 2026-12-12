@@ -22,7 +22,6 @@ import {
   MessageContentItem,
 } from '../utils/messageInputState';
 import {
-  getAvailableImageSlots,
   getFirstClipboardImageFile,
   hasClipboardImageItem,
   ImageInputValidationError,
@@ -1633,7 +1632,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   };
 
   // 处理媒体上传
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canUseRetainedRoomAccess || !canPost) {
       showTransientError(postingClosedMessage);
       if (fileInputRef.current) {
@@ -1645,41 +1644,35 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const fileList = Array.from(files);
-    const videoFiles = fileList.filter(isVideoFile);
-    const videoFileSet = new Set(videoFiles);
-    const imageFiles = fileList.filter(file => (
-      !videoFileSet.has(file) && isAllowedImageMediaMimeType(file.type)
-    ));
-    const supportedFileSet = new Set([...imageFiles, ...videoFiles]);
-    const unsupportedFiles = fileList.filter(file => !supportedFileSet.has(file)).length;
-    if (unsupportedFiles > 0) {
-      showTransientError(t('unsupportedMediaType'));
-    }
-
-    // 使用ref获取当前实际图片数量
-    const currentImageCount = imageCountRef.current;
-    // 检查图片数量限制
-    const availableSlots = getAvailableImageSlots(currentImageCount);
-
-    if (imageFiles.length > 0 && availableSlots <= 0) {
-      setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
-    } else {
-      imageFiles.slice(0, availableSlots).forEach(file => {
+    const selected = Array.from(files);
+    e.target.value = '';
+    const generation = attachmentRoomGenerationRef.current;
+    for (const file of selected) {
+      if (getFileExtension(file) === 'livp') {
+        if (file.size > MAX_FILE_UPLOAD_BYTES) {
+          showTransientError(t('fileTooLarge'));
+          continue;
+        }
+        try {
+          const { readLivePhotoVideo } = await import('../utils/livePhoto');
+          const video = await readLivePhotoVideo(file, MAX_FILE_UPLOAD_BYTES);
+          if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
+          enqueueAttachmentDraft(video, 'video');
+        } catch {
+          if (!componentMountedRef.current || attachmentRoomGenerationRef.current !== generation) return;
+          showTransientError(t('livePhotoReadError'));
+        }
+      } else if (isVideoFile(file)) {
+        if (file.size > MAX_FILE_UPLOAD_BYTES) {
+          showTransientError(t('fileTooLarge'));
+        } else {
+          enqueueAttachmentDraft(file, 'video');
+        }
+      } else if (isAllowedImageMediaMimeType(file.type)) {
         processImageFile(file);
-      });
-    }
-
-    videoFiles.forEach(file => {
-      if (file.size > MAX_FILE_UPLOAD_BYTES) {
-        showTransientError(t('fileTooLarge'));
-        return;
+      } else {
+        showTransientError(t('unsupportedMediaType'));
       }
-      enqueueAttachmentDraft(file, 'video');
-    });
-
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
     }
   };
 

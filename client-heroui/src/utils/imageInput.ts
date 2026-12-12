@@ -21,6 +21,7 @@ export const MEDIA_PICKER_ACCEPT = [
   "image/webp",
   "image/x-icon",
   "video/*",
+  ".livp",
   ".m4v",
   ".mov",
   ".mp4",

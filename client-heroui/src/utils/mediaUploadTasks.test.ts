@@ -66,6 +66,28 @@ describe('media upload tasks', () => {
     expect(prepareMock).toHaveBeenCalledWith(expect.objectContaining({ file }));
   });
 
+  it.each(['image/gif', 'image/png', 'image/apng', 'image/webp', 'image/avif'])(
+    'keeps large %s uploads byte-for-byte for animation playback', async mimeType => {
+      const file = new File(['frames'], 'animation', { type: mimeType });
+      Object.defineProperty(file, 'size', { value: CHAT_IMAGE_TARGET_BYTES + 1 });
+      registerMediaUploadTask({
+        clientMessageId: 'animated', roomId: 'room', kind: 'image', file, mimeType, filename: file.name,
+      });
+      await prepareRegisteredMediaUpload('animated');
+      expect(compressionMock).not.toHaveBeenCalled();
+      expect(prepareMock.mock.calls[0][0].file).toBe(file);
+    },
+  );
+
+  it('uses the detected QuickTime type for MOV files with a generic MIME type', async () => {
+    const file = new File(['movie'], 'IMG.MOV', { type: 'application/octet-stream' });
+    registerMediaUploadTask({
+      clientMessageId: 'mov', roomId: 'room', kind: 'video', file, mimeType: 'video/quicktime', filename: file.name,
+    });
+    await prepareRegisteredMediaUpload('mov');
+    expect(prepareMock.mock.calls[0][0].mimeType).toBe('video/quicktime');
+  });
+
   it('compresses large static images to the 5 MB target once and reuses the result', async () => {
     const file = new File(['large'], 'large.jpg', { type: 'image/jpeg' });
     Object.defineProperty(file, 'size', { configurable: true, value: CHAT_IMAGE_TARGET_BYTES + 1 });

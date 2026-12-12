@@ -47,7 +47,8 @@ const tasks = new Map<string, MediaUploadTask>();
 const shouldBypassImageCompression = (file: Blob, kind: MediaKind) => (
   kind !== 'image'
   || file.size <= CHAT_IMAGE_TARGET_BYTES
-  || file.type.toLowerCase() === 'image/gif'
+  // Canvas re-encoding flattens multi-frame formats, including APNG served as PNG.
+  || !['image/jpeg', 'image/bmp'].includes(file.type.toLowerCase())
 );
 
 const compressTaskFile = async (task: MediaUploadTask): Promise<Blob> => {
@@ -96,7 +97,7 @@ export const prepareRegisteredMediaUpload = async (clientMessageId: string): Pro
       file,
       roomId: task.roomId,
       kind: task.kind,
-      mimeType: file.type || task.mimeType,
+      mimeType: file === task.file ? task.mimeType : file.type || task.mimeType,
       filename: task.filename,
       signal: task.controller.signal,
       onUploadAllocated: upload => startTaskMediaCache(task, upload),
