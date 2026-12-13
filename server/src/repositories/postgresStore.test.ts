@@ -774,20 +774,51 @@ describe('PostgresStore', () => {
     assert.equal(await store.removeRoomMember('room-1', 'client-2'), true);
   });
 
+  it('propagates failed push subscription writes but permits deleting a missing endpoint', async () => {
+    const error = new Error('database unavailable');
+    const store = new PostgresStore(new ScriptedPool([{ error }, { error }, { rowCount: 0 }]), logger as any);
+    const subscription = {
+      clientId: 'client-1', browserInstanceId: 'browser-1', endpoint: 'https://push.example/device',
+      p256dh: 'public-key', auth: 'token',
+    };
+    await assert.rejects(store.savePushSubscription(subscription), error);
+    await assert.rejects(store.deletePushSubscription(subscription.clientId, subscription.endpoint), error);
+    assert.equal(await store.deletePushSubscription(subscription.clientId, subscription.endpoint), false);
+  });
+
+  it('distinguishes notification and room list failures from an empty result', async () => {
+    const error = new Error('database unavailable');
+    const pool = new ScriptedPool(Array.from({ length: 6 }, () => ({ error })));
+    const store = new PostgresStore(pool, logger as any);
+
+    await assert.rejects(store.isRoomNotificationsMuted('room-1', 'client-2'), error);
+    await assert.rejects(store.readMutedNotificationClientIdsByRoom('room-1'), error);
+    await assert.rejects(store.readRoomsByUser('client-2'), error);
+    await assert.rejects(store.readSavedRoomsByUser('client-2'), error);
+    await assert.rejects(store.saveRoomForUser('room-1', 'client-2'), error);
+    await assert.rejects(store.removeSavedRoomForUser('room-1', 'client-2'), error);
+  });
+
+  it('preserves empty preferences and absent rooms on successful queries', async () => {
+    const store = new PostgresStore(new ScriptedPool(), logger as any);
+
+    assert.equal(await store.isRoomNotificationsMuted('room-1', 'client-2'), false);
+    assert.deepEqual(await store.readMutedNotificationClientIdsByRoom('room-1'), []);
+    assert.deepEqual(await store.readRoomsByUser('client-2'), []);
+    assert.deepEqual(await store.readSavedRoomsByUser('client-2'), []);
+    assert.equal(await store.saveRoomForUser('missing', 'client-2'), null);
+    assert.equal(await store.removeSavedRoomForUser('missing', 'client-2'), false);
+  });
+
   it('persists and reads saved rooms independently from owned rooms', async () => {
     const pool = new ScriptedPool([
       {
-        rows: [{ room_id: 'room-1' }],
-        assertCall(call) {
-          assert.match(call.sql, /INSERT INTO room_saves/);
-          assert.deepEqual(call.params, ['room-1', 'client-2', '2026-05-03T00:02:00.000Z']);
-        },
-      },
-      {
         rows: [roomRow()],
         assertCall(call) {
-          assert.match(call.sql, /SELECT personal_agent_auto_title, personal_agent_resumed_turn_id, personal_agent_task_control, id, name, description,[\s\S]*code_agent_backend, updated_at FROM rooms WHERE id = \$1/);
-          assert.deepEqual(call.params, ['room-1']);
+          assert.match(call.sql, /INSERT INTO room_saves/);
+          assert.match(call.sql, /personal_agent_owner_id IS NULL/);
+          assert.match(call.sql, /RETURNING room_id[\s\S]*SELECT room_id FROM saved/);
+          assert.deepEqual(call.params, ['room-1', 'client-2', '2026-05-03T00:02:00.000Z']);
         },
       },
       {

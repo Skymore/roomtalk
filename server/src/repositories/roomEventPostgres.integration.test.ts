@@ -204,6 +204,52 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     return store.createAssistantRunWithMessage(placeholder, run);
   };
 
+  it('moves a reused browser endpoint to the new account without transferring mute settings', async () => {
+    const first = room('first-owner');
+    const second = { ...room('second-owner'), creatorId: 'other-owner' };
+    assert.ok(await store.saveRoom(first));
+    assert.ok(await store.saveRoom(second));
+    const subscription = {
+      clientId: first.creatorId, endpoint: 'https://push.example/browser', browserInstanceId: 'device',
+      p256dh: 'public-key', auth: 'token',
+    };
+    await store.savePushSubscription(subscription);
+    assert.equal(await store.setRoomNotificationsMuted(first.id, first.creatorId, true), true);
+    assert.deepEqual(await store.readMutedNotificationClientIdsByRoom(first.id), [first.creatorId]);
+    assert.equal((await store.readPushSubscriptionsByRoom(first.id)).length, 1);
+
+    await store.savePushSubscription({ ...subscription, clientId: second.creatorId });
+    assert.deepEqual(await store.readPushSubscriptionsByRoom(first.id), []);
+    assert.equal(await store.deletePushSubscription(first.creatorId, subscription.endpoint), false);
+    const active = await store.readPushSubscriptionsByRoom(second.id);
+    assert.deepEqual(active.map(row => row.endpoint), [subscription.endpoint]);
+    assert.equal(await store.isRoomNotificationsMuted(first.id, first.creatorId), true);
+    assert.equal(await store.isRoomNotificationsMuted(second.id, second.creatorId), false);
+    assert.equal(await store.deletePushSubscription(second.creatorId, subscription.endpoint), true);
+  });
+
+  it('returns a saved room with its current metadata and keeps repeated saves unique', async () => {
+    const target = room('saved-room');
+    await store.saveRoom(target);
+    const saved = await store.saveRoomForUser(target.id, 'reader');
+    assert.equal(saved?.id, target.id);
+    assert.equal(saved?.name, target.name);
+
+    await store.saveRoom({ ...target, name: 'Renamed' });
+    const refreshed = await store.saveRoomForUser(target.id, 'reader');
+    assert.equal(refreshed?.name, 'Renamed');
+    assert.deepEqual(await store.readSavedRoomsByUser('reader'), [refreshed]);
+    assert.equal(await store.removeSavedRoomForUser(target.id, 'reader'), true);
+    assert.equal(await store.removeSavedRoomForUser(target.id, 'reader'), false);
+    assert.equal(await store.saveRoomForUser('missing', 'reader'), null);
+    const personal = await store.saveRoom({
+      ...room('private-room'), type: 'codeAgent', personalAgentOwnerId: target.creatorId, personalAgentThreadKind: 'main',
+    });
+    assert.ok(personal);
+    assert.equal(await store.saveRoomForUser(personal.id, 'reader'), null);
+    assert.deepEqual(await store.readSavedRoomsByUser('reader'), []);
+  });
+
   it('builds one repeatable snapshot boundary and drops the retired version columns', async () => {
     const roomId = 'event-snapshot-room';
     assert.ok(await store.saveRoom(room(roomId)));

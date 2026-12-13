@@ -455,8 +455,15 @@ export function registerRoomHandlers({
     }
 
     socketLogger.debug('Client requested room list', { socketId: socket.id, clientId });
-    const myRooms = await store.readRoomsByUser(clientId);
-    callback?.({ success: true, rooms: myRooms });
+    let rooms: Room[];
+    try {
+      rooms = await store.readRoomsByUser(clientId);
+    } catch (error) {
+      socketLogger.error('Failed to get rooms', { socketId: socket.id, clientId, error });
+      callback?.({ success: false, error: 'Failed to get rooms' });
+      return;
+    }
+    callback?.({ success: true, rooms });
   });
 
   socket.on('get_saved_rooms', async (
@@ -475,8 +482,15 @@ export function registerRoomHandlers({
     }
 
     socketLogger.debug('Client requested saved room list', { socketId: socket.id, clientId });
-    const savedRooms = await store.readSavedRoomsByUser(clientId);
-    callback?.({ success: true, rooms: savedRooms });
+    let rooms: Room[];
+    try {
+      rooms = await store.readSavedRoomsByUser(clientId);
+    } catch (error) {
+      socketLogger.error('Failed to get saved rooms', { socketId: socket.id, clientId, error });
+      callback?.({ success: false, error: 'Failed to get saved rooms' });
+      return;
+    }
+    callback?.({ success: true, rooms });
   });
 
   socket.on('create_room', async (
@@ -777,12 +791,19 @@ export function registerRoomHandlers({
       return;
     }
 
-    const targetRoom = await store.getRoomById(roomId);
-    if (targetRoom?.personalAgentOwnerId) {
-      callback?.({ success: false, error: 'Personal agent conversations cannot be shared or saved as rooms' });
+    let savedRoom: Room | null;
+    try {
+      const targetRoom = await store.getRoomById(roomId);
+      if (targetRoom?.personalAgentOwnerId) {
+        callback?.({ success: false, error: 'Personal agent conversations cannot be shared or saved as rooms' });
+        return;
+      }
+      savedRoom = await store.saveRoomForUser(roomId, clientId);
+    } catch (error) {
+      socketLogger.error('Failed to save room', { socketId: socket.id, clientId, roomId, error });
+      callback?.({ success: false, error: 'Failed to save room' });
       return;
     }
-    const savedRoom = await store.saveRoomForUser(roomId, clientId);
     if (!savedRoom) {
       socketLogger.warn('Client tried to save non-existent room', { socketId: socket.id, clientId, roomId });
       callback?.({ success: false, error: 'Room not found' });
@@ -808,7 +829,13 @@ export function registerRoomHandlers({
       return;
     }
 
-    await store.removeSavedRoomForUser(roomId, clientId);
+    try {
+      await store.removeSavedRoomForUser(roomId, clientId);
+    } catch (error) {
+      socketLogger.error('Failed to remove saved room', { socketId: socket.id, clientId, roomId, error });
+      callback?.({ success: false, error: 'Failed to remove saved room' });
+      return;
+    }
     io.to(clientId).emit('saved_room_removed', roomId);
     callback?.({ success: true });
   });

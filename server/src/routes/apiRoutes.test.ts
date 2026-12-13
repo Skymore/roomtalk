@@ -1084,6 +1084,42 @@ describe('API routes', () => {
     assert.equal(server.store.pushSubscriptions.has(body.subscription.endpoint), false);
   });
 
+  it('returns 503 for unavailable subscription writes and 204 for repeated deletion', async () => {
+    const url = `${server.baseUrl}/api/push/subscriptions`;
+    const endpoint = 'https://push.example/device';
+    const headers = { 'Content-Type': 'application/json' };
+    const removal = { method: 'DELETE', headers, body: JSON.stringify({ clientId: 'client-1', endpoint }) };
+    assert.equal((await fetch(url, removal)).status, 204);
+    const fail = async () => { throw new Error('write unavailable'); };
+    server.store.savePushSubscription = fail;
+    server.store.deletePushSubscription = fail;
+    const save = await fetch(url, {
+      method: 'POST', headers,
+      body: JSON.stringify({
+        clientId: 'client-1', browserInstanceId: 'browser-1',
+        subscription: { endpoint, keys: { p256dh: 'public-key', auth: 'token' } },
+      }),
+    });
+    assert.equal(save.status, 503);
+    assert.equal((await fetch(url, removal)).status, 503);
+  });
+
+  it('reports an unavailable preference instead of claiming notifications are enabled', async () => {
+    server.store.isRoomNotificationsMuted = async () => { throw new Error('preference read failed'); };
+    const response = await fetch(`${server.baseUrl}/api/rooms/room-1/notification-preference`, {
+      headers: { 'X-Client-Id': 'client-1' },
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'Unable to load room notification preference' });
+  });
+
+  it('returns an error instead of clearing owned rooms when the query fails', async () => {
+    server.store.readRoomsByUser = async () => { throw new Error('room query failed'); };
+    const response = await fetch(`${server.baseUrl}/api/clients/client-1/rooms`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'Unable to load rooms' });
+  });
+
   it('persists room notification preferences for each room member', async () => {
     const initialResponse = await fetch(`${server.baseUrl}/api/rooms/room-1/notification-preference`, {
       headers: { 'X-Client-Id': 'client-1' },

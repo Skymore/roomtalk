@@ -1281,14 +1281,15 @@ class StatefulPostgresPool implements PostgresPool, PostgresClient {
       const roomId = String(params[0]);
       const clientId = String(params[1]);
       const savedAt = String(params[2]);
-      if (!this.rooms.has(roomId)) {
+      const room = this.rooms.get(roomId);
+      if (!room) {
         return { rows: [], rowCount: 0 };
       }
 
       const roomSaves = this.roomSaves.get(clientId) || new Map<string, string>();
       roomSaves.set(roomId, savedAt);
       this.roomSaves.set(clientId, roomSaves);
-      return { rows: [{ room_id: roomId }] as T[], rowCount: 1 };
+      return { rows: [room] as T[], rowCount: 1 };
     }
 
     if (/DELETE FROM room_saves WHERE room_id = \$1 AND client_id = \$2/.test(compactSql)) {

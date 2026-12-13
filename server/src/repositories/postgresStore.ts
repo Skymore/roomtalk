@@ -6058,42 +6058,33 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async savePushSubscription(subscription: SavePushSubscriptionInput): Promise<void> {
-    try {
-      await this.pool.query(
-        `INSERT INTO push_subscriptions (endpoint, client_id, browser_instance_id, p256dh, auth, user_agent, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
-        ON CONFLICT (endpoint) DO UPDATE SET
-          client_id = EXCLUDED.client_id,
-          browser_instance_id = EXCLUDED.browser_instance_id,
-          p256dh = EXCLUDED.p256dh,
-          auth = EXCLUDED.auth,
-          user_agent = EXCLUDED.user_agent,
-          updated_at = EXCLUDED.updated_at`,
-        [
-          subscription.endpoint,
-          subscription.clientId,
-          subscription.browserInstanceId || null,
-          subscription.p256dh,
-          subscription.auth,
-          subscription.userAgent || null,
-        ]
-      );
-    } catch (error) {
-      this.logger.error('Error saving PostgreSQL push subscription', { error, clientId: subscription.clientId });
-    }
+    await this.pool.query(
+      `INSERT INTO push_subscriptions (endpoint, client_id, browser_instance_id, p256dh, auth, user_agent, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+      ON CONFLICT (endpoint) DO UPDATE SET
+        client_id = EXCLUDED.client_id,
+        browser_instance_id = EXCLUDED.browser_instance_id,
+        p256dh = EXCLUDED.p256dh,
+        auth = EXCLUDED.auth,
+        user_agent = EXCLUDED.user_agent,
+        updated_at = EXCLUDED.updated_at`,
+      [
+        subscription.endpoint,
+        subscription.clientId,
+        subscription.browserInstanceId || null,
+        subscription.p256dh,
+        subscription.auth,
+        subscription.userAgent || null,
+      ]
+    );
   }
 
   async deletePushSubscription(clientId: string, endpoint: string): Promise<boolean> {
-    try {
-      const result = await this.pool.query(
-        'DELETE FROM push_subscriptions WHERE client_id = $1 AND endpoint = $2',
-        [clientId, endpoint]
-      );
-      return (result.rowCount || 0) > 0;
-    } catch (error) {
-      this.logger.error('Error deleting PostgreSQL push subscription', { error, clientId });
-      return false;
-    }
+    const result = await this.pool.query(
+      'DELETE FROM push_subscriptions WHERE client_id = $1 AND endpoint = $2',
+      [clientId, endpoint]
+    );
+    return (result.rowCount || 0) > 0;
   }
 
   async readPushSubscriptionsByRoom(roomId: string): Promise<PushSubscriptionRecord[]> {
@@ -6143,33 +6134,23 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async isRoomNotificationsMuted(roomId: string, clientId: string): Promise<boolean> {
-    try {
-      const result = await this.pool.query<{ muted: boolean }>(
-        `SELECT muted
-        FROM room_notification_preferences
-        WHERE room_id = $1 AND client_id = $2`,
-        [roomId, clientId],
-      );
-      return result.rows[0]?.muted === true;
-    } catch (error) {
-      this.logger.error('Error reading PostgreSQL room notification preference', { error, roomId, clientId });
-      return false;
-    }
+    const result = await this.pool.query<{ muted: boolean }>(
+      `SELECT muted
+      FROM room_notification_preferences
+      WHERE room_id = $1 AND client_id = $2`,
+      [roomId, clientId],
+    );
+    return result.rows[0]?.muted === true;
   }
 
   async readMutedNotificationClientIdsByRoom(roomId: string): Promise<string[]> {
-    try {
-      const result = await this.pool.query<{ client_id: string }>(
-        `SELECT client_id
-        FROM room_notification_preferences
-        WHERE room_id = $1 AND muted = TRUE`,
-        [roomId],
-      );
-      return result.rows.map(row => row.client_id);
-    } catch (error) {
-      this.logger.error('Error reading PostgreSQL room notification mutes', { error, roomId });
-      return [];
-    }
+    const result = await this.pool.query<{ client_id: string }>(
+      `SELECT client_id
+      FROM room_notification_preferences
+      WHERE room_id = $1 AND muted = TRUE`,
+      [roomId],
+    );
+    return result.rows.map(row => row.client_id);
   }
 
   async getAccountByClientId(clientId: string): Promise<ClientAccount | null> {
@@ -7772,74 +7753,50 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async readRoomsByUser(clientId: string): Promise<Room[]> {
-    try {
-      const result = await this.pool.query<RoomRow>(
-        `SELECT ${ROOM_COLUMNS}
-        FROM rooms
-        WHERE creator_id = $1 AND personal_agent_owner_id IS NULL
-        ORDER BY last_activity_at DESC, created_at DESC`,
-        [clientId]
-      );
-      return result.rows.map(mapRoom);
-    } catch (error) {
-      this.logger.error('Error reading PostgreSQL rooms for user', { error, clientId });
-      return [];
-    }
+    const result = await this.pool.query<RoomRow>(
+      `SELECT ${ROOM_COLUMNS}
+      FROM rooms
+      WHERE creator_id = $1 AND personal_agent_owner_id IS NULL
+      ORDER BY last_activity_at DESC, created_at DESC`,
+      [clientId]
+    );
+    return result.rows.map(mapRoom);
   }
 
   async saveRoomForUser(roomId: string, clientId: string, savedAt = new Date().toISOString()): Promise<Room | null> {
-    try {
-      const result = await this.pool.query<{ room_id: string }>(
-        `INSERT INTO room_saves (room_id, client_id, saved_at)
-        SELECT id, $2, $3
-        FROM rooms
+    const result = await this.pool.query<RoomRow>(
+      `WITH saved AS (
+        INSERT INTO room_saves (room_id, client_id, saved_at)
+        SELECT id, $2, $3 FROM rooms
         WHERE id = $1 AND personal_agent_owner_id IS NULL
-        ON CONFLICT (room_id, client_id) DO UPDATE SET
-          saved_at = EXCLUDED.saved_at
-        RETURNING room_id`,
-        [roomId, clientId, savedAt]
-      );
-
-      if (!result.rows[0]) {
-        return null;
-      }
-
-      return this.getRoomById(roomId);
-    } catch (error) {
-      this.logger.error('Error saving PostgreSQL room for user', { error, roomId, clientId });
-      return null;
-    }
+        ON CONFLICT (room_id, client_id) DO UPDATE SET saved_at = EXCLUDED.saved_at
+        RETURNING room_id
+      )
+      SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = (SELECT room_id FROM saved)`,
+      [roomId, clientId, savedAt],
+    );
+    return result.rows[0] ? mapRoom(result.rows[0]) : null;
   }
 
   async removeSavedRoomForUser(roomId: string, clientId: string): Promise<boolean> {
-    try {
-      const result = await this.pool.query(
-        `DELETE FROM room_saves
-        WHERE room_id = $1 AND client_id = $2`,
-        [roomId, clientId]
-      );
-      return (result.rowCount || 0) > 0;
-    } catch (error) {
-      this.logger.error('Error removing PostgreSQL saved room for user', { error, roomId, clientId });
-      return false;
-    }
+    const result = await this.pool.query(
+      `DELETE FROM room_saves
+      WHERE room_id = $1 AND client_id = $2`,
+      [roomId, clientId]
+    );
+    return (result.rowCount || 0) > 0;
   }
 
   async readSavedRoomsByUser(clientId: string): Promise<Room[]> {
-    try {
-      const result = await this.pool.query<RoomRow>(
-        `SELECT r.${ROOM_COLUMNS.replace(/, /g, ', r.')}
-        FROM rooms r
-        INNER JOIN room_saves rs ON rs.room_id = r.id
-        WHERE rs.client_id = $1 AND r.personal_agent_owner_id IS NULL
-        ORDER BY rs.saved_at DESC, r.last_activity_at DESC, r.created_at DESC`,
-        [clientId]
-      );
-      return result.rows.map(mapRoom);
-    } catch (error) {
-      this.logger.error('Error reading PostgreSQL saved rooms for user', { error, clientId });
-      return [];
-    }
+    const result = await this.pool.query<RoomRow>(
+      `SELECT r.${ROOM_COLUMNS.replace(/, /g, ', r.')}
+      FROM rooms r
+      INNER JOIN room_saves rs ON rs.room_id = r.id
+      WHERE rs.client_id = $1 AND r.personal_agent_owner_id IS NULL
+      ORDER BY rs.saved_at DESC, r.last_activity_at DESC, r.created_at DESC`,
+      [clientId]
+    );
+    return result.rows.map(mapRoom);
   }
 
   async getRoomById(roomId: string): Promise<Room | null> {

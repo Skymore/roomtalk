@@ -760,8 +760,13 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return;
     }
 
-    await store.savePushSubscription(subscription);
-    return res.status(204).send();
+    try {
+      await store.savePushSubscription(subscription);
+      return res.status(204).send();
+    } catch (error) {
+      routeLogger.error('Unable to save push subscription', { error, clientId: subscription.clientId });
+      return res.status(503).json({ error: 'Unable to save push subscription' });
+    }
   });
 
   app.delete('/api/push/subscriptions', async (req: Request, res: Response) => {
@@ -774,8 +779,13 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return;
     }
 
-    await store.deletePushSubscription(clientId, endpoint);
-    return res.status(204).send();
+    try {
+      await store.deletePushSubscription(clientId, endpoint);
+      return res.status(204).send();
+    } catch (error) {
+      routeLogger.error('Unable to delete push subscription', { error, clientId });
+      return res.status(503).json({ error: 'Unable to delete push subscription' });
+    }
   });
 
   app.get('/api/rooms/:roomId/notification-preference', async (req: Request, res: Response) => {
@@ -794,8 +804,13 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
     if (!(await store.isRoomMember(roomId, clientId))) {
       return res.status(403).json({ error: 'You are not authorized to access this room' });
     }
-    const muted = await store.isRoomNotificationsMuted(roomId, clientId);
-    return res.json({ roomId, muted });
+    try {
+      const muted = await store.isRoomNotificationsMuted(roomId, clientId);
+      return res.json({ roomId, muted });
+    } catch (error) {
+      routeLogger.error('Unable to load room notification preference', { error, roomId, clientId });
+      return res.status(503).json({ error: 'Unable to load room notification preference' });
+    }
   });
 
   app.put('/api/rooms/:roomId/notification-preference', async (req: Request, res: Response) => {
@@ -1440,8 +1455,13 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
     }
 
     routeLogger.info('API request for client rooms', { endpoint: '/api/clients/:clientId/rooms', clientId, ip: req.ip });
-    const myRooms = await store.readRoomsByUser(clientId);
-    return res.json(myRooms);
+    try {
+      const myRooms = await store.readRoomsByUser(clientId);
+      return res.json(myRooms);
+    } catch (error) {
+      routeLogger.error('Unable to load rooms', { error, clientId });
+      return res.status(503).json({ error: 'Unable to load rooms' });
+    }
   });
 
   app.post('/api/clients/:clientId/rooms', async (req: Request, res: Response) => {

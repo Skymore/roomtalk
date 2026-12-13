@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import webPush from 'web-push';
+import { PersonalAgentNotificationService } from './personalAgentNotifications';
+import { notifyRoomMessageBestEffort } from './pushNotifications';
 import { PushSubscriptionRecord, RoomStore } from '../repositories/store';
 import { Logger } from '../logger';
 import { Message, Room } from '../types';
@@ -86,6 +88,46 @@ describe('personal agent completion notifications', () => {
     assert.deepEqual(sent.sort(), ['https://push.example/desktop', 'https://push.example/expired', 'https://push.example/phone']);
     assert.deepEqual(removed, ['https://push.example/expired']);
   });
+});
+
+it('skips room and personal task pushes without failing committed work when mutes cannot be read', async t => {
+  for (const key of ['WEB_PUSH_VAPID_PUBLIC_KEY', 'WEB_PUSH_VAPID_PRIVATE_KEY']) {
+    const previous = process.env[key];
+    process.env[key] = 'test';
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  t.mock.method(webPush, 'setVapidDetails', () => undefined);
+  const send = t.mock.method(webPush, 'sendNotification', async () => ({ statusCode: 201 }));
+  const logger = new Logger('PushMuteTest');
+  const warn = t.mock.method(logger, 'warn', () => undefined);
+  const failure = new Error('Mute lookup failed');
+  const store = {
+    readPushSubscriptionsByRoom: async () => [subscription({ clientId: 'owner' })],
+    getRoomActiveBrowserInstanceIds: async () => [],
+    readMutedNotificationClientIdsByRoom: async () => { throw failure; },
+    readPersonalAgentNotification: async () => ({
+      id: 'notice', clientId: 'owner', roomId: 'private', title: 'Completed', body: 'Ready',
+    }),
+  } as unknown as RoomStore;
+
+  notifyRoomMessageBestEffort({
+    store, logger, room: { id: 'shared' } as Room,
+    message: { id: 'text', roomId: 'shared', clientId: 'sender', content: 'Hello', messageType: 'text' } as Message,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(warn.mock.calls[0].arguments[1], { error: failure, roomId: 'shared', messageId: 'text' });
+
+  const room = { id: 'private', personalAgentOwnerId: 'owner', personalAgentThreadKind: 'task' } as Room;
+  const message = { id: 'result', roomId: 'private', clientId: 'ai_assistant', content: 'Ready', messageType: 'ai' } as Message;
+  await assert.rejects(notifyPersonalAgentCompletion({ store, room, message, logger }), failure);
+  const notifications = new PersonalAgentNotificationService(store, logger,
+    notification => notifyPersonalAgentUpdate({ store, notification, logger }));
+  await notifications.completed(room, message);
+  assert.deepEqual(warn.mock.calls[1].arguments[1], { error: failure, notificationId: 'notice' });
+  assert.equal(send.mock.callCount(), 0);
 });
 
 describe('push notification recipient selection', () => {

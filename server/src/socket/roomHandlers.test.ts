@@ -859,6 +859,65 @@ describe('room socket handlers', () => {
     assert.deepEqual(registered.socket.emitted, []);
   });
 
+  it('distinguishes a room list read failure from an empty list', async () => {
+    const { socket, store } = createHarness('client-2');
+    const replies: unknown[] = [];
+    const receive = (reply: unknown) => replies.push(reply);
+    await socket.invoke('get_rooms', {}, receive);
+    await socket.invoke('get_saved_rooms', receive);
+
+    const failRead = async () => {
+      throw new Error('Database unavailable');
+    };
+    store.readRoomsByUser = failRead;
+    store.readSavedRoomsByUser = failRead;
+    await socket.invoke('get_rooms', {}, receive);
+    await socket.invoke('get_saved_rooms', receive);
+
+    assert.deepEqual(replies, [
+      { success: true, rooms: [] },
+      { success: true, rooms: [] },
+      { success: false, error: 'Failed to get rooms' },
+      { success: false, error: 'Failed to get saved rooms' },
+    ]);
+  });
+
+  it('distinguishes a failed save from a missing room without announcing either', async () => {
+    const { socket, store, io } = createHarness('client-2');
+    const replies: unknown[] = [];
+    const receive = (reply: unknown) => replies.push(reply);
+    await socket.invoke('save_room', { roomId: 'missing-room' }, receive);
+    store.saveRoomForUser = async () => {
+      throw new Error('Database unavailable');
+    };
+    await socket.invoke('save_room', { roomId: 'room-1' }, receive);
+    assert.deepEqual(replies, [
+      { success: false, error: 'Room not found' },
+      { success: false, error: 'Failed to save room' },
+    ]);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
+  it('does not announce a saved room removal if the write fails', async () => {
+    const { socket, store, io } = createHarness('client-2');
+    await store.saveRoomForUser('room-1', 'client-2');
+    store.removeSavedRoomForUser = async () => {
+      throw new Error('Database unavailable');
+    };
+    const replies: unknown[] = [];
+    await socket.invoke('unsave_room', { roomId: 'room-1' }, (reply: unknown) => replies.push(reply));
+    assert.deepEqual(replies, [{ success: false, error: 'Failed to remove saved room' }]);
+    assert.deepEqual(io.roomEmits, []);
+    assert.deepEqual(await store.readSavedRoomsByUser('client-2'), [room()]);
+  });
+
+  it('acknowledges an already removed saved room as a successful unsave', async () => {
+    const { socket } = createHarness('client-2');
+    const replies: unknown[] = [];
+    await socket.invoke('unsave_room', 'room-1', (reply: unknown) => replies.push(reply));
+    assert.deepEqual(replies, [{ success: true }]);
+  });
+
   it('returns and updates saved rooms only for registered clients', async () => {
     const unregistered = createHarness(null);
     let unregisteredResponse: unknown;
