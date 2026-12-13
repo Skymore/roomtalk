@@ -9,7 +9,7 @@ import { useCachedMedia } from "../hooks/useCachedMedia";
 import { getMediaDownloadUrl, getMediaThumbnailUrl, getRoomMediaHistory } from "../utils/socket";
 import { queuePoster, queueThumbnail } from "../utils/mediaThumbnailQueue";
 import { getCachedMediaBlob, getCachedVideoPosterUrl } from "../utils/mediaCache";
-import { RoomMediaHistoryItem, RoomMediaHistoryKindFilter } from "../utils/types";
+import { RoomMediaHistoryItem, RoomMediaHistoryKindFilter, RoomMediaHistoryPage } from "../utils/types";
 import {
   HORIZONTAL_TRACK_MIN_TRANSITION_MS,
   getHorizontalBoundaryResistedOffset,
@@ -111,6 +111,9 @@ interface MediaHistoryGridItemProps {
   onSelect: (item: RoomMediaHistoryItem, thumbnailUrl: string | null) => void;
 }
 
+type HistoryLoad = "reset" | "more" | "newer";
+type HistoryWindow = Pick<RoomMediaHistoryPage, "items" | "nextCursor" | "hasMore" | "newerCursor">;
+const EMPTY_HISTORY: HistoryWindow = { items: [], hasMore: false };
 const HISTORY_PAGE_SIZE = 36;
 const SWIPE_DOWN_THRESHOLD = 64;
 const TAP_THRESHOLD = 8;
@@ -406,27 +409,6 @@ const isSameMedia = (first: ActiveMedia, second: ActiveMedia) => {
   return first.src === second.src;
 };
 
-const getMediaTime = (media: ActiveMedia) => {
-  if (!media.createdAt) return Number.POSITIVE_INFINITY;
-  const time = new Date(media.createdAt).getTime();
-  return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY;
-};
-
-const getHistoryItemTime = (item: RoomMediaHistoryItem) => {
-  const time = new Date(item.createdAt).getTime();
-  return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY;
-};
-
-const compareMediaAscending = (first: ActiveMedia, second: ActiveMedia) => {
-  const timeDelta = getMediaTime(first) - getMediaTime(second);
-  return timeDelta || getMediaKey(first).localeCompare(getMediaKey(second));
-};
-
-const compareHistoryItemAscending = (first: RoomMediaHistoryItem, second: RoomMediaHistoryItem) => {
-  const timeDelta = getHistoryItemTime(first) - getHistoryItemTime(second);
-  return timeDelta || first.assetId.localeCompare(second.assetId);
-};
-
 const historyItemToActiveMedia = (item: RoomMediaHistoryItem): ActiveMedia => ({
   assetId: item.assetId,
   src: item.url,
@@ -460,20 +442,17 @@ const triggerBrowserDownload = (url: string, fileName: string, openInNewTab = fa
 const downloadMediaUrl = async (url: string, fileName: string) => {
   if (typeof document === "undefined") return;
 
+  let response: Response;
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch media: ${response.status}`);
-    }
-
-    const blob = await response.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    triggerBrowserDownload(objectUrl, fileName);
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    response = await fetch(url);
   } catch (error) {
     console.warn("Falling back to direct media download:", error);
     triggerBrowserDownload(url, fileName, true);
+    return;
   }
+  // A known HTTP failure cannot be fixed by opening the same rejected URL.
+  if (!response.ok) throw new Error(`Failed to fetch media: ${response.status}`);
+  downloadMediaBlob(await response.blob(), fileName);
 };
 
 const downloadMediaBlob = (blob: Blob, fileName: string) => {
@@ -1055,7 +1034,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
       });
 
       if (pageTarget?.direction === "next") {
-        applyTrackOffset(pageTarget.settleOffset, true, finalState.metrics, pageTarget.durationMs);
+        // A page beyond the loaded range is still pending. Keep the current slide visible.
+        applyTrackOffset(safeActiveIndex === trackItems.length - 1 ? 0 : pageTarget.settleOffset, true, finalState.metrics, pageTarget.durationMs);
         onNext();
         return;
       }
@@ -1103,7 +1083,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     applyTrackOffset(0, true, finalState.metrics);
     applyVerticalOffset(0, true, finalState.metrics);
-  }, [applyTrackOffset, applyVerticalOffset, canGoNext, canGoPrevious, commitImageTransform, onDismiss, onNext, onPrevious, safeActiveIndex, resetVerticalVisuals, scheduleTap, updateSinglePointGesture]);
+  }, [applyTrackOffset, applyVerticalOffset, canGoNext, canGoPrevious, commitImageTransform, onDismiss, onNext, onPrevious, safeActiveIndex, resetVerticalVisuals, scheduleTap, trackItems.length, updateSinglePointGesture]);
 
   const finishPinchGesture = React.useCallback(() => {
     const state = gestureRef.current;
@@ -1421,7 +1401,9 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   const historyRequestSequenceRef = React.useRef(0);
   const historyScrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const historyLoadMoreSentinelRef = React.useRef<HTMLDivElement | null>(null);
+  const historyNewerSentinelRef = React.useRef<HTMLDivElement | null>(null);
   const historyMoreInFlightRef = React.useRef(false);
+  const unfilteredHistoryRef = React.useRef<HistoryWindow | null>(null);
   const historyScrollRestoreRef = React.useRef<{ anchor: HTMLElement | null; offset: number } | null>(null);
   const positionHistoryRef = React.useRef(false);
   // Cache resolution may change the trigger URL for the same asset mid-swipe.
@@ -1434,11 +1416,11 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   const [isHistoryOpen, setIsHistoryOpen] = React.useState(false);
   const [isHistoryPreviewOpen, setIsHistoryPreviewOpen] = React.useState(false);
   const [hasViewedHistoryItem, setHasViewedHistoryItem] = React.useState(false);
-  const [historyItems, setHistoryItems] = React.useState<RoomMediaHistoryItem[]>([]);
-  const [historyCursor, setHistoryCursor] = React.useState<string | null>(null);
-  const [hasMoreHistory, setHasMoreHistory] = React.useState(false);
-  const [isHistoryLoading, setIsHistoryLoading] = React.useState(false);
-  const [historyError, setHistoryError] = React.useState(false);
+  const [historyWindow, setHistoryWindow] = React.useState<HistoryWindow>(EMPTY_HISTORY);
+  const { items: historyItems, nextCursor: historyCursor, hasMore: hasMoreHistory, newerCursor } = historyWindow;
+  const [historyLoading, setHistoryLoading] = React.useState<HistoryLoad | null>(null);
+  const isHistoryLoading = historyLoading !== null;
+  const [historyError, setHistoryError] = React.useState<HistoryLoad | null>(null);
   const [historyFilter, setHistoryFilter] = React.useState<MediaHistoryFilter>("all");
   const [imageZoom, setImageZoom] = React.useState(MIN_IMAGE_ZOOM);
   const [imagePan, setImagePan] = React.useState<ImagePan>(ZERO_IMAGE_PAN);
@@ -1447,6 +1429,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   const hasViewedHistoryItemRef = React.useRef(hasViewedHistoryItem);
   const historyPaginationStateRef = React.useRef({
     hasMore: hasMoreHistory,
+    newerCursor,
     isLoading: isHistoryLoading,
     hasError: historyError,
   });
@@ -1456,6 +1439,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   hasViewedHistoryItemRef.current = hasViewedHistoryItem;
   historyPaginationStateRef.current = {
     hasMore: hasMoreHistory,
+    newerCursor,
     isLoading: isHistoryLoading,
     hasError: historyError,
   };
@@ -1474,15 +1458,14 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   }, []);
 
   const loadHistory = React.useCallback(async (
-    mode: "reset" | "more",
+    mode: HistoryLoad,
     filterOverride?: MediaHistoryFilter,
-    beforeOverride?: string | null,
   ) => {
     if (!historyEnabled) return null;
-    if (mode === "more" && (isHistoryLoading || historyMoreInFlightRef.current)) return null;
-    historyMoreInFlightRef.current = mode === "more";
+    if (mode !== "reset" && (isHistoryLoading || historyMoreInFlightRef.current)) return null;
+    historyMoreInFlightRef.current = mode !== "reset";
     const grid = historyScrollContainerRef.current;
-    if (mode === "more" && grid) {
+    if (mode !== "reset" && grid) {
       // A partial row can grow at the bottom even when a photo near the top never moved.
       const top = grid.getBoundingClientRect().top;
       const anchor = Array.from(grid.querySelectorAll<HTMLElement>("[data-media-cell]"))
@@ -1496,28 +1479,38 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     const requestSequence = historyRequestSequenceRef.current + 1;
     historyRequestSequenceRef.current = requestSequence;
     const nextFilter = filterOverride ?? historyFilter;
-    setIsHistoryLoading(true);
-    setHistoryError(false);
+    setHistoryLoading(mode);
+    setHistoryError(null);
     try {
       const page = await getRoomMediaHistory({
         roomId,
-        before: beforeOverride ?? (mode === "more" ? historyCursor : null),
+        ...(mode === "more" ? { before: historyCursor }
+          : mode === "newer" ? { after: newerCursor }
+          : nextFilter === "all" || nextFilter === activeMedia.kind ? { around: activeMedia.assetId } : {}),
         limit: HISTORY_PAGE_SIZE,
         ...(nextFilter === "all" ? {} : { kind: nextFilter }),
       });
       if (historyRequestSequenceRef.current !== requestSequence) {
         return null;
       }
-      setHistoryCursor(page.nextCursor || null);
-      setHasMoreHistory(page.hasMore);
-      setHistoryItems(prev => {
-        const next = mode === "reset" ? page.items : [...prev, ...page.items];
+      setHistoryWindow(prev => {
+        // Pages arrive newest first. Keep one chronological sequence for both the grid and slides.
+        const incoming = [...page.items].reverse();
+        const next = mode === "reset" ? incoming
+          : mode === "more" ? [...incoming, ...prev.items] : [...prev.items, ...incoming];
         const seen = new Set<string>();
-        return next.filter(item => {
+        const items = next.filter(item => {
           if (seen.has(item.assetId)) return false;
           seen.add(item.assetId);
           return true;
         });
+        // Advancing one edge of the loaded range must not discard the opposite cursor.
+        return {
+          items,
+          nextCursor: mode === "newer" ? prev.nextCursor : page.nextCursor,
+          hasMore: mode === "newer" ? prev.hasMore : page.hasMore,
+          newerCursor: mode === "more" ? prev.newerCursor : page.newerCursor,
+        };
       });
       return page.items;
     } catch (error) {
@@ -1526,25 +1519,25 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       }
       console.error("Failed to load media history:", error);
       historyScrollRestoreRef.current = null;
-      setHistoryError(true);
+      setHistoryError(mode);
       return null;
     } finally {
       if (historyRequestSequenceRef.current === requestSequence) {
         historyMoreInFlightRef.current = false;
-        setIsHistoryLoading(false);
+        setHistoryLoading(null);
       }
     }
-  }, [historyCursor, historyEnabled, historyFilter, isHistoryLoading, roomId]);
+  }, [activeMedia.assetId, activeMedia.kind, historyCursor, historyEnabled, historyFilter, isHistoryLoading, newerCursor, roomId]);
 
   const loadHistoryRef = React.useRef(loadHistory);
   loadHistoryRef.current = loadHistory;
 
-  const requestMoreHistory = React.useCallback(() => {
+  const requestMoreHistory = React.useCallback((mode: "more" | "newer") => {
     const pagination = historyPaginationStateRef.current;
     if (
       !isHistoryOpenRef.current
       || isHistoryPreviewOpenRef.current
-      || !pagination.hasMore
+      || !(mode === "newer" ? pagination.newerCursor : pagination.hasMore)
       || pagination.isLoading
       || pagination.hasError
       || historyMoreInFlightRef.current
@@ -1552,7 +1545,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       return;
     }
 
-    void loadHistoryRef.current("more");
+    void loadHistoryRef.current(mode);
   }, []);
 
   React.useLayoutEffect(() => {
@@ -1578,30 +1571,36 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   }, [historyItems, isHistoryOpen]);
 
   React.useEffect(() => {
-    if (!isHistoryOpen || isHistoryPreviewOpen || !hasMoreHistory || historyError) return undefined;
+    if (!isHistoryOpen || isHistoryPreviewOpen || historyError) return undefined;
     const scrollContainer = historyScrollContainerRef.current;
-    const sentinel = historyLoadMoreSentinelRef.current;
-    if (!scrollContainer || !sentinel || typeof IntersectionObserver === "undefined") return undefined;
+    const older = historyLoadMoreSentinelRef.current;
+    const newer = historyNewerSentinelRef.current;
+    if (!scrollContainer || (!older && !newer) || typeof IntersectionObserver === "undefined") return undefined;
 
     const extent = scrollContainer.scrollHeight - scrollContainer.clientHeight;
-    // Leave room for the sentinel on short, scrollable grids.
+    const markers = (older?.offsetHeight || 0) + (newer?.offsetHeight || 0);
     const lead = extent > 0
-      ? Math.min(MEDIA_HISTORY_PREFETCH_PX, Math.max(0, Math.floor((extent - sentinel.offsetHeight) / 2)))
+      ? Math.min(MEDIA_HISTORY_PREFETCH_PX, Math.max(0, Math.floor((extent - markers) / 3)))
       : MEDIA_HISTORY_PREFETCH_PX;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting) requestMoreHistory();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) requestMoreHistory(entry.target === newer ? "newer" : "more");
+      }
     }, {
       root: scrollContainer,
-      rootMargin: `${lead}px 0px 0px 0px`,
+      rootMargin: `${lead}px 0px`,
       threshold: 0,
     });
-    observer.observe(sentinel);
+    if (older) observer.observe(older);
+    if (newer) observer.observe(newer);
     return () => observer.disconnect();
-  }, [hasMoreHistory, historyError, historyItems, isHistoryOpen, isHistoryPreviewOpen, requestMoreHistory]);
+  }, [hasMoreHistory, historyError, historyItems, isHistoryOpen, isHistoryPreviewOpen, newerCursor, requestMoreHistory]);
 
   const handleHistoryScroll = React.useCallback((event: React.UIEvent<HTMLDivElement>) => {
     if (typeof IntersectionObserver !== "undefined") return;
-    if (event.currentTarget.scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory();
+    const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+    if (scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory("more");
+    if (scrollHeight - clientHeight - scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory("newer");
   }, [requestMoreHistory]);
 
   React.useEffect(() => {
@@ -1710,12 +1709,21 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     };
   }, []);
 
-  React.useEffect(() => {
-    if (!isHistoryOpen) {
-      setIsHistoryPreviewOpen(false);
-      historyScrollRestoreRef.current = null;
-    }
-  }, [isHistoryOpen]);
+  React.useLayoutEffect(() => {
+    if (isHistoryOpen) return;
+    setIsHistoryPreviewOpen(false);
+    historyScrollRestoreRef.current = null;
+    if (historyFilter === "all") return;
+    // Back and Escape both leave the unfiltered carousel intact, even during a filter request.
+    historyRequestSequenceRef.current++;
+    historyMoreInFlightRef.current = false;
+    initialHistoryRequestKeyRef.current = unfilteredHistoryRef.current ? `${roomId}:all` : null;
+    setHistoryWindow(unfilteredHistoryRef.current || EMPTY_HISTORY);
+    unfilteredHistoryRef.current = null;
+    setHistoryFilter("all");
+    setHistoryLoading(null);
+    setHistoryError(null);
+  }, [historyFilter, isHistoryOpen, roomId]);
 
   React.useEffect(() => {
     const requestKey = `${roomId}:${historyFilter}`;
@@ -1735,31 +1743,22 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     };
   }, []);
 
+  const inHistory = React.useMemo(() => (
+    historyEnabled && historyItems.some(item => item.assetId === activeMedia.assetId)
+  ), [activeMedia.assetId, historyEnabled, historyItems]);
   const carouselItems = React.useMemo(() => {
     if (localItems) return localItems;
-    if (!historyEnabled) {
+    // The server can return the latest grid when the trigger is outside its retention window.
+    if (!inHistory) {
       return [activeMedia];
     }
-    const nextItems = historyItems.map(item =>
+    return historyItems.map(item =>
       activeMedia.assetId === item.assetId ? { ...historyItemToActiveMedia(item), src: activeMedia.src, thumbnailUrl: activeMedia.thumbnailUrl } : historyItemToActiveMedia(item)
     );
-    if (!nextItems.some(item => isSameMedia(item, activeMedia))) {
-      nextItems.push(activeMedia);
-    }
-
-    const seen = new Set<string>();
-    return nextItems
-      .sort(compareMediaAscending)
-      .filter(item => {
-        const key = getMediaKey(item);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-  }, [activeMedia, historyEnabled, historyItems, localItems]);
+  }, [activeMedia, historyItems, inHistory, localItems]);
 
   const historyGroups = React.useMemo(() => (
-    groupHistoryByMonth([...historyItems].sort(compareHistoryItemAscending), i18n.language)
+    groupHistoryByMonth(historyItems, i18n.language)
   ), [historyItems, i18n.language]);
 
   const activeMediaIndex = React.useMemo(() => {
@@ -1786,14 +1785,15 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       return;
     }
 
-    if (historyEnabled && offset < 0 && hasMoreHistory && !isHistoryLoading) {
-      const loadedItems = await loadHistory("more");
-      const firstLoadedItem = loadedItems?.[0];
+    if (inHistory && (offset < 0 ? hasMoreHistory : newerCursor) && !isHistoryLoading) {
+      const loadedItems = await loadHistory(offset < 0 ? "more" : "newer");
+      // Pages are newest first, including pages requested with the after cursor.
+      const firstLoadedItem = offset < 0 ? loadedItems?.[0] : loadedItems?.at(-1);
       if (firstLoadedItem) {
         setActiveMedia(current => isSameMedia(current, activeMedia) ? historyItemToActiveMedia(firstLoadedItem) : current);
       }
     }
-  }, [activeMedia, activeMediaIndex, carouselItems, hasMoreHistory, historyEnabled, isHistoryLoading, loadHistory]);
+  }, [activeMedia, activeMediaIndex, carouselItems, hasMoreHistory, inHistory, isHistoryLoading, loadHistory, newerCursor]);
 
   const handlePreviousMedia = React.useCallback(() => {
     void goToMedia(-1);
@@ -1862,15 +1862,14 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     if (nextFilter === historyFilter) return;
     historyScrollRestoreRef.current = null;
     positionHistoryRef.current = true;
+    if (historyFilter === "all" && historyItems.length) unfilteredHistoryRef.current = historyWindow;
     setHistoryFilter(nextFilter);
-    setHistoryItems([]);
-    setHistoryCursor(null);
-    setHasMoreHistory(false);
-    setHistoryError(false);
+    setHistoryWindow(EMPTY_HISTORY);
+    setHistoryError(null);
     setIsHistoryPreviewOpen(false);
     initialHistoryRequestKeyRef.current = `${roomId}:${nextFilter}`;
     if (isHistoryOpen) {
-      void loadHistory("reset", nextFilter, null);
+      void loadHistory("reset", nextFilter);
     }
   };
 
@@ -1887,7 +1886,10 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       if (cachedBlob) {
         downloadMediaBlob(cachedBlob, fileName);
       } else {
-        await downloadMediaUrl(activeMedia.src, fileName);
+        const url = activeMedia.assetId
+          ? (await getMediaDownloadUrl({ roomId, assetId: activeMedia.assetId })).url
+          : activeMedia.src;
+        await downloadMediaUrl(url, fileName);
       }
       showTemporaryStatus("download", "done");
     } catch (error) {
@@ -1948,8 +1950,8 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     : shareStatus === "error"
       ? "lucide:alert-circle"
       : "lucide:share-2";
-  const canGoPrevious = activeMediaIndex > 0 || (historyEnabled && hasMoreHistory);
-  const canGoNext = activeMediaIndex >= 0 && activeMediaIndex < carouselItems.length - 1;
+  const canGoPrevious = activeMediaIndex > 0 || (inHistory && hasMoreHistory);
+  const canGoNext = (activeMediaIndex >= 0 && activeMediaIndex < carouselItems.length - 1) || (inHistory && !!newerCursor);
   const activePosition = activeMediaIndex >= 0 ? `${activeMediaIndex + 1} / ${Math.max(carouselItems.length, activeMediaIndex + 1)}` : "";
   const actionStatus = downloadStatus === "done"
     ? { tone: "success" as const, text: t("downloadSucceeded") }
@@ -1978,6 +1980,31 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       )}
     </div>
   );
+
+  const renderHistoryEdge = (mode: "more" | "newer") => {
+    const older = mode === "more";
+    if (historyError === mode || (older && historyError === "reset")) {
+      return (
+        <div className="flex h-8 items-center justify-center gap-3 text-sm text-white/80">
+          <span>{t("mediaHistoryLoadFailed")}</span>
+          <Button size="sm" onPress={() => void loadHistory(historyError)}>{t("retry")}</Button>
+        </div>
+      );
+    }
+    const loading = historyLoading === mode || (older && historyLoading === "reset");
+    if (!loading && !(older ? hasMoreHistory : newerCursor)) return null;
+    return (
+      <div
+        ref={older ? historyLoadMoreSentinelRef : historyNewerSentinelRef}
+        data-testid={older ? "media-history-load-more-sentinel" : "media-history-load-newer-sentinel"}
+        className="flex h-8 items-center justify-center text-white/60"
+        role={loading ? "status" : undefined}
+        aria-label={loading ? t("loadingMore") : undefined}
+      >
+        {loading && <Icon icon="lucide:loader-circle" className="h-5 w-5 animate-spin" aria-hidden="true" />}
+      </div>
+    );
+  };
 
   const zoomed = imageZoom > MIN_IMAGE_ZOOM;
   const timestamp = activeMedia.createdAt ? new Date(activeMedia.createdAt) : null;
@@ -2094,27 +2121,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 sm:px-4"
                 onScroll={handleHistoryScroll}
               >
-                {historyError ? (
-                  <div className="flex h-8 items-center justify-center gap-3 text-sm text-white/80">
-                    <span>{t("mediaHistoryLoadFailed")}</span>
-                    <Button size="sm" onPress={() => void loadHistory(historyItems.length ? "more" : "reset")}>
-                      {t("retry")}
-                    </Button>
-                  </div>
-                ) : (hasMoreHistory || isHistoryLoading) && (
-                  <div
-                    ref={historyLoadMoreSentinelRef}
-                    data-testid="media-history-load-more-sentinel"
-                    className="flex h-8 items-center justify-center text-white/60"
-                    role={isHistoryLoading ? "status" : undefined}
-                    aria-label={isHistoryLoading ? t("loadingMore") : undefined}
-                  >
-                    {isHistoryLoading && (
-                      <Icon icon="lucide:loader-circle" className="h-5 w-5 animate-spin" aria-hidden="true" />
-                    )}
-                  </div>
-                )}
-
+                {renderHistoryEdge("more")}
                 {historyGroups.map(group => (
                   <section key={group.key} className="mb-4 last:mb-0">
                     <h3 className="sticky top-0 z-10 flex h-10 items-center gap-2 bg-[#111110] px-1 text-sm font-semibold">
@@ -2138,6 +2145,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
                   </section>
                 ))}
 
+                {renderHistoryEdge("newer")}
                 {!isHistoryLoading && historyItems.length === 0 && !historyError && (
                   <div className="flex min-h-[220px] flex-col items-center justify-center text-center text-white/60">
                     <Icon icon="lucide:images" className="mb-3 h-8 w-8" />

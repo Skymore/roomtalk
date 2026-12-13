@@ -72,6 +72,7 @@ export interface RoomMediaHistoryPage {
   items: RoomMediaHistoryItem[];
   hasMore: boolean;
   nextCursor?: string | null;
+  newerCursor?: string | null;
   windowMonths: number;
 }
 

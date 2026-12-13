@@ -1321,6 +1321,17 @@ describe('socket message acknowledgement helpers', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/rooms/room-1/media-history?before=cursor-0&limit=24&kind=video', { headers: { 'X-Client-Id': 'client-uuid' } });
   });
 
+  it('requests an anchored media window and follows the newer cursor', async () => {
+    const page = { roomId: 'room-1', items: [], hasMore: false, newerCursor: 'next+page', windowMonths: 6 };
+    fetchMock.mockResolvedValueOnce(Response.json(page)).mockResolvedValueOnce(Response.json({ ...page, newerCursor: null }));
+    const first = await getRoomMediaHistory({ roomId: 'room-1', around: 'asset-1', limit: 36 });
+    await getRoomMediaHistory({ roomId: 'room-1', after: first.newerCursor, limit: 36 });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/rooms/room-1/media-history?around=asset-1&limit=36',
+      '/api/rooms/room-1/media-history?after=next%2Bpage&limit=36',
+    ]);
+  });
+
   it('appends the client auth token to media history requests', async () => {
     setClientAuthToken('auth-token-1');
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({

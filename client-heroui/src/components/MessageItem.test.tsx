@@ -1782,7 +1782,7 @@ describe('MessageItem replies', () => {
     fireEvent.click(screen.getByLabelText('openMediaHistory'));
 
     await waitFor(() => {
-      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36 });
+      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', around: 'asset-1', limit: 36 });
     });
     expect(screen.getByText(/mediaHistoryRecentMonths/)).toBeTruthy();
     expect(screen.getByLabelText('openMediaItem')).toBeTruthy();
@@ -1897,7 +1897,7 @@ describe('MessageItem replies', () => {
     const sentinel = await screen.findByTestId('media-history-load-more-sentinel');
     await waitFor(() => expect(observedElement).toBe(sentinel));
     expect(observerOptions?.root).toBe(scrollContainer);
-    expect(observerOptions?.rootMargin).toBe('240px 0px 0px 0px');
+    expect(observerOptions?.rootMargin).toBe('240px 0px');
     expect(screen.queryByText('loadMoreMedia')).toBeNull();
 
     Object.defineProperty(scrollContainer, 'scrollHeight', { configurable: true, value: 600 });
@@ -2175,7 +2175,7 @@ describe('MessageItem replies', () => {
         byteSize: 1024,
         createdAt: new Date(Date.UTC(2026, 5, 1, 0, 0, index)).toISOString(),
         url: `https://signed.example/viewport-${index}.webp`,
-      })),
+      })).reverse(),
       hasMore: false,
       nextCursor: null,
       windowMonths: 6,
@@ -2229,7 +2229,7 @@ describe('MessageItem replies', () => {
         byteSize: 1024,
         createdAt: new Date(Date.UTC(2026, 4, 1, 0, 0, index)).toISOString(),
         url: `https://signed.example/bounded-${index}.webp`,
-      })),
+      })).reverse(),
       hasMore: false,
       nextCursor: null,
       windowMonths: 6,
@@ -2239,10 +2239,10 @@ describe('MessageItem replies', () => {
       <MessageItem
         message={{
           ...message,
-          id: 'bounded-current-message',
+          id: 'bounded-message-11',
           content: '',
           messageType: 'media',
-          mediaAsset: { id: 'bounded-current', kind: 'image', mimeType: 'image/webp', byteSize: 100 },
+          mediaAsset: { id: 'bounded-asset-11', kind: 'image', mimeType: 'image/webp', byteSize: 100 },
         }}
         roomPermissions={null}
         onStartEdit={vi.fn()}
@@ -2333,7 +2333,7 @@ describe('MessageItem replies', () => {
     fireEvent.click(screen.getByLabelText('openMediaHistory'));
 
     await waitFor(() => {
-      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36 });
+      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', around: 'asset-current', limit: 36 });
     });
 
     expect(screen.getByRole('button', { name: 'mediaHistoryFilterAll' }).getAttribute('aria-pressed')).toBe('true');
@@ -2342,7 +2342,7 @@ describe('MessageItem replies', () => {
     expect(videos.getAttribute('aria-pressed')).toBe('true');
 
     await waitFor(() => {
-      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36, kind: 'video' });
+      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', limit: 36, kind: 'video' });
     });
     const cell = await screen.findByLabelText('openMediaItem');
     expect(cell.querySelector('video')).toBeNull();
@@ -2421,7 +2421,7 @@ describe('MessageItem replies', () => {
     });
     fireEvent.click(screen.getAllByLabelText('openMediaViewer')[0]);
     await waitFor(() => {
-      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', before: null, limit: 36 });
+      expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', around: 'asset-1', limit: 36 });
     });
     await waitFor(() => {
       expect(screen.getByLabelText('nextMedia')).toBeTruthy();
@@ -2573,6 +2573,14 @@ describe('MessageItem replies', () => {
         byteSize: 456,
         createdAt: '2026-06-01T10:00:00.000Z',
         url: 'https://signed.example/rooms/room-1/video-2.mp4',
+      }, {
+        assetId: 'video-1',
+        messageId: 'video-swipe-message',
+        kind: 'video',
+        mimeType: 'video/mp4',
+        byteSize: 456,
+        createdAt: '2026-05-03T10:00:00.000Z',
+        url: 'https://signed.example/rooms/room-1/video-1.mp4',
       }],
       hasMore: false,
       nextCursor: null,

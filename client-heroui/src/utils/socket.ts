@@ -1963,10 +1963,14 @@ export const getRoomMessagesForExport = async (roomId: string): Promise<Message[
 export const getRoomMediaHistory = async (params: {
   roomId: string;
   before?: string | null;
+  around?: string;
+  after?: string | null;
   limit?: number;
   kind?: RoomMediaHistoryKindFilter;
 }): Promise<RoomMediaHistoryPage> => {
   const query = new URLSearchParams();
+  if (params.around) query.set('around', params.around);
+  if (params.after) query.set('after', params.after);
   if (params.before) {
     query.set('before', params.before);
   }
