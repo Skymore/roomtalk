@@ -39,6 +39,7 @@ interface UseRoomMessageEventsArgs {
   messageSyncRequestId?: number;
   getCurrentAgentTurns?: () => RoomAgentTurn[];
   updateMessages: (updater: SetStateAction<Message[]>) => void;
+  onHistoryEvents?: (events: RoomEvent[]) => void;
   onCanonicalMessagesApplied?: (messages: Message[]) => void;
   setAgentTurns: Dispatch<SetStateAction<RoomAgentTurn[]>>;
   setIsLoading: Dispatch<SetStateAction<boolean>>;
@@ -172,7 +173,7 @@ const findRoomEventProjectionMismatch = (
   return null;
 };
 
-const reduceRoomEvents = (
+export const reduceRoomEvents = (
   events: RoomEvent[],
   messages: Message[],
   turns: RoomAgentTurn[],
@@ -250,6 +251,7 @@ export const useRoomMessageEvents = ({
   messageSyncRequestId = 0,
   getCurrentAgentTurns = getEmptyAgentTurns,
   updateMessages,
+  onHistoryEvents,
   onCanonicalMessagesApplied,
   setAgentTurns,
   setIsLoading,
@@ -684,6 +686,7 @@ export const useRoomMessageEvents = ({
       const deletedIds = new Set(accepted
         .filter(event => event.type === 'messages.deleted')
         .flatMap(event => event.payload.messageIds || []));
+      onHistoryEvents?.(accepted);
       applyCanonicalMessages(canonicalMessages, deletedIds, reduced.roomDeleted);
       setAgentTurns(reduced.turns);
       setCursor(nextSeq);
@@ -1182,6 +1185,7 @@ export const useRoomMessageEvents = ({
     roomId,
     getCurrentAgentTurns,
     updateMessages,
+    onHistoryEvents,
     onCanonicalMessagesApplied,
     setAgentTurns,
     setIsLoading,

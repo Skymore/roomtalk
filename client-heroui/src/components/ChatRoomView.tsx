@@ -112,8 +112,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col bg-[#f5f4ed] dark:bg-[#141413]">
       <ChatHeader
-        roomTools={<div ref={setRoomTools} className="flex items-center" />}
-        onHistoryReply={setReplyToMessage}
+        roomTools={<div ref={setRoomTools} className="hidden items-center xl:flex" />}
+        onHistoryJump={page => messageListRef.current?.jumpToHistory(page)}
+        onExport={() => messageListRef.current?.openExport()}
         currentRoom={currentRoom}
         memberCount={memberCount}
         isRestoringRoom={isRestoringRoom}

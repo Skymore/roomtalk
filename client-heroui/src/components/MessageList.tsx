@@ -1,3 +1,5 @@
+import { useMessageHistory } from '../hooks/useMessageHistory';
+import type { MessageContext } from '../utils/socket';
 import { createPortal } from 'react-dom';
 import type {PersonalWorkspaceOpener} from '../utils/personalToolSteps';
 import type {PersonalChoiceSender} from '../utils/personalChoiceTranscript';
@@ -16,7 +18,7 @@ import { readMemoryRoomMessageWindow } from '../utils/messageHistoryCache';
 import { useTranslation } from 'react-i18next';
 import { getRoomAIRequestSettingsForKind, type AIRequestRoomKind } from '../utils/aiRequestSettings';
 import { formatUsdCost } from '../utils/formatters';
-import { addToast, Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from '@heroui/react';
+import { addToast, Button, Modal, ModalContent, ModalHeader, ModalBody } from '@heroui/react';
 import { downloadTranscriptHtml, downloadTranscriptZip, type ExportMediaResolver } from '../utils/chatExport';
 import {
   addOptimisticMessage,
@@ -179,6 +181,8 @@ interface MessageListProps {
 }
 
 export interface MessageListHandle {
+  jumpToHistory: (page: MessageContext) => void;
+  openExport: () => void;
   scrollToBottom: (behavior?: ScrollBehavior) => void;
   addOptimisticMessage: (message: Message) => void;
   replaceOptimisticMessage: (clientMessageId: string, savedMessage: Message) => void;
@@ -230,24 +234,31 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   // Lazy initializers read the synchronous in-memory cache so the first paint
   // already shows the cached window (requires the `key={roomId}` remount in the
   // parent so these run per room).
-  const [messages, setMessages] = useState<Message[]>(() => {
+  const [liveMessages, updateMessages] = useState<Message[]>(() => {
     const cached = readMemoryRoomMessageWindow(roomId);
     return cached ? sortMessages(cached.messages.filter(msg => msg.roomId === roomId)) : [];
   });
-  const [agentTurns, setAgentTurns] = useState<RoomAgentTurn[]>(() => (
+  const [liveTurns, setAgentTurns] = useState<RoomAgentTurn[]>(() => (
     readMemoryRoomMessageWindow(roomId)?.turns || []
   ));
+  const { page, open, load, loading, failed, onEvents } = useMessageHistory(roomId);
+  const pendingJump = useRef<string>();
+  const messages = page?.messages ?? liveMessages;
+  const agentTurns = React.useMemo(() => page ? page.turns ?? [] : liveTurns, [page, liveTurns]);
+  const [exportOpen, setExportOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(() => !readMemoryRoomMessageWindow(roomId));
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadingLivePage, setIsLoadingMore] = useState(false);
   const [failedCursor, setFailedCursor] = useState<string>();
-  const [hasMoreMessages, setHasMoreMessages] = useState(() => readMemoryRoomMessageWindow(roomId)?.hasMore ?? false);
+  const [hasMoreLive, setHasMoreMessages] = useState(() => readMemoryRoomMessageWindow(roomId)?.hasMore ?? false);
+  const hasMoreMessages = page?.hasMore ?? hasMoreLive;
+  const isLoadingMore = page ? loading === 'before' : loadingLivePage;
   const [, setLastAppliedSeq] = useState(() => readMemoryRoomMessageWindow(roomId)?.lastAppliedSeq ?? 0);
   const [oldestMessageId, setOldestMessageId] = useState<string | undefined>(() => readMemoryRoomMessageWindow(roomId)?.oldestMessageId);
   // Always points at the latest messages so item handlers can stay reference-stable.
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const agentTurnsRef = useRef(agentTurns);
-  agentTurnsRef.current = agentTurns;
+  const agentTurnsRef = useRef(liveTurns);
+  agentTurnsRef.current = liveTurns;
   const roomSessionReadyRef = useRef(isRoomSessionReady);
   roomSessionReadyRef.current = isRoomSessionReady;
   const retainedRoomAccessRef = useRef(canUseRetainedRoomAccess);
@@ -378,21 +389,6 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     [activeTurnId, agentTurns, displayMessages],
   );
 
-  const updateMessages = useCallback((updater: React.SetStateAction<Message[]>) => {
-    setMessages(prev => {
-      const next =
-        typeof updater === 'function'
-          ? (updater as (prevState: Message[]) => Message[])(prev)
-          : updater;
-
-      if (next === prev) {
-        return prev;
-      }
-
-      return next;
-    });
-  }, []);
-
   const getCurrentAgentTurns = useCallback(() => agentTurnsRef.current, []);
   const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[]) => {
     // The durable event also confirms the draft if the direct ACK was lost.
@@ -452,8 +448,19 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   }, [scrollToBottom]);
 
   useImperativeHandle(ref, () => ({
-    scrollToBottom,
+    scrollToBottom: behavior => {
+      open();
+      scrollToBottom(page ? 'auto' : behavior);
+    },
+    openExport: () => setExportOpen(true),
+    jumpToHistory: next => {
+      isNearBottomRef.current = false;
+      readingAnchorRef.current = null;
+      pendingJump.current = next.anchorId;
+      open(next);
+    },
     addOptimisticMessage: (message: Message) => {
+      open();
       readingAnchorRef.current = null;
       isNearBottomRef.current = true;
       updateMessages(prev => addOptimisticMessage(prev, message));
@@ -464,7 +471,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     markOptimisticMessageFailed: (clientMessageId: string, error?: string) => {
       updateMessages(prev => markOptimisticMessageFailed(prev, clientMessageId, error));
     },
-  }), [scrollToBottom, updateMessages]);
+  }), [open, page, scrollToBottom, updateMessages]);
 
   const captureReadingAnchor = useCallback((container: HTMLDivElement) => {
     const timeline = timelineRef.current;
@@ -479,9 +486,14 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
   }, []);
 
-  const historyCursor = hasMoreMessages && messages.length ? oldestMessageId || messages[0].id : undefined;
-  const historyPageFailed = Boolean(historyCursor && historyCursor === failedCursor);
+  const historyCursor = hasMoreMessages && messages.length ? (!page && oldestMessageId) || messages[0].id : undefined;
+  const historyPageFailed = page ? failed === 'before' : Boolean(historyCursor && historyCursor === failedCursor);
   const handleLoadMore = useCallback((retry = false) => {
+    if (page) {
+      if (containerRef.current && page.hasMore && !loading) captureReadingAnchor(containerRef.current);
+      void load('before', retry);
+      return;
+    }
     const requestHistory = requestHistoryRef.current;
     if (!requestHistory || !isRoomSessionReady || loadMoreInFlightRef.current || isLoadingMore || !historyCursor) return;
     if (historyPageFailed && !retry) return;
@@ -503,7 +515,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
         setFailedCursor(historyCursor);
       },
     });
-  }, [captureReadingAnchor, historyCursor, historyPageFailed, isLoadingMore, isRoomSessionReady]);
+  }, [captureReadingAnchor, historyCursor, historyPageFailed, isLoadingMore, isRoomSessionReady, load, loading, page]);
 
   React.useLayoutEffect(() => {
     // A fast prepend can batch both loading updates. Unlock when the new cursor commits too.
@@ -1129,6 +1141,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     messageSyncRequestId,
     getCurrentAgentTurns,
     updateMessages,
+    onHistoryEvents: onEvents,
     onCanonicalMessagesApplied: handleCanonicalMessagesApplied,
     setAgentTurns,
     setIsLoading,
@@ -1150,11 +1163,11 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   });
 
   const syncBottomState = useCallback((container: HTMLDivElement) => {
-    const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 150;
+    const isAtBottom = !page?.hasNewer && container.scrollHeight - container.scrollTop - container.clientHeight < 150;
     isNearBottomRef.current = isAtBottom;
     setShowScrollButton(!isAtBottom && messagesRef.current.length > 0);
     return isAtBottom;
-  }, []);
+  }, [page?.hasNewer]);
 
   const handleScroll = () => {
     const container = containerRef.current;
@@ -1163,10 +1176,13 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       const anchor = readingAnchorRef.current;
       if (anchor && Math.abs(anchor.scrollTop - container.scrollTop) >= 1) {
         readingAnchorRef.current = null;
-        if (loadMoreInFlightRef.current && !isAtBottom) captureReadingAnchor(container);
+        if ((loadMoreInFlightRef.current || loading === 'before') && !isAtBottom) captureReadingAnchor(container);
       }
       if (container.scrollTop <= LOAD_MORE_SCROLL_THRESHOLD_PX) {
         handleLoadMore();
+      }
+      if (container.scrollHeight - container.scrollTop - container.clientHeight <= LOAD_MORE_SCROLL_THRESHOLD_PX) {
+        void load('after');
       }
     }
   };
@@ -1208,6 +1224,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       showTimelineNotice({ tone: 'error', message: t('exportFormatFailed', { format: 'HTML' }) });
     } finally {
       setIsExporting(false);
+      setExportOpen(false);
     }
   }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showTimelineNotice, t]);
 
@@ -1224,6 +1241,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       showTimelineNotice({ tone: 'error', message: t('exportFormatFailed', { format: 'ZIP' }) });
     } finally {
       setIsExporting(false);
+      setExportOpen(false);
     }
   }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showTimelineNotice, t]);
 
@@ -1231,8 +1249,11 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     const timeline = timelineRef.current;
     const container = containerRef.current;
     if (!timeline || !container) return;
+    const turnId = messagesRef.current.find(message => message.id === messageId)?.turnId;
     const item = Array.from(timeline.querySelectorAll<HTMLElement>('[data-message-id]'))
-      .find(row => row.dataset.messageId === messageId);
+      .find(row => row.dataset.messageId === messageId)
+      ?? (turnId && Array.from(timeline.querySelectorAll<HTMLElement>('[data-turn-id]'))
+        .find(row => row.dataset.turnId === turnId));
     if (!item) {
       showTimelineNotice({ tone: 'error', message: t('originalNotLoaded') });
       return;
@@ -1253,6 +1274,13 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       item.animate?.([{ backgroundColor: 'rgba(201, 100, 66, .2)' }, { backgroundColor: 'transparent' }], 1400);
     }
   }, [showTimelineNotice, syncBottomState, t]);
+
+  React.useLayoutEffect(() => {
+    if (pendingJump.current && !isLoading && page) {
+      jumpToMessage(pendingJump.current);
+      pendingJump.current = undefined;
+    }
+  }, [isLoading, jumpToMessage, page]);
 
   const personalChoiceMessages=presentation==='personal-agent'?messages:EMPTY_PERSONAL_CHOICE_MESSAGES;
   const renderMessage = useCallback((message: Message, turnGrouped = false, continuation = false) => presentation === 'personal-agent' ? (
@@ -1310,38 +1338,30 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
         : isSessionCostUnavailable ? t('costUnavailable') : <span>{t('loadingSessionCost')}</span>}
     </span>
   );
-  const roomTools = presentation === 'chat' && (
-    <div className="flex items-center">
-      <div className="hidden mr-2 xl:block">{cost}</div>
-      <Dropdown placement="bottom-end">
-        <DropdownTrigger>
-          <Button
-            size="sm"
-            variant="light"
-            isDisabled={isExporting || !canUseRetainedRoomAccess}
-            aria-busy={isExporting}
-            aria-label={isExporting ? t('exportingChat') : t('exportChat')}
-            className="h-11 w-11 min-w-11 gap-1.5 rounded-full px-0 text-[#a34d32] dark:text-[#f0a487] md:h-9 md:w-auto md:min-w-9 md:px-2 md:text-[#5e5d59] dark:md:text-[#b0aea5]"
-          >
-            <Icon icon={isExporting ? 'lucide:loader-circle' : 'lucide:download'} className={`size-5 shrink-0 md:size-4 ${isExporting ? 'animate-spin' : ''}`} />
-            <span className="hidden lg:inline">{t('exportChat')}</span>
-          </Button>
-        </DropdownTrigger>
-        <DropdownMenu aria-label={t('exportChat')}>
-          <DropdownItem key="html" startContent={<Icon icon="lucide:file-code-2" />} onPress={handleExportHtml}>
-            {t('exportHtml')}
-          </DropdownItem>
-          <DropdownItem key="zip" startContent={<Icon icon="lucide:archive" />} onPress={handleExportZip}>
-            {t('exportZip')}
-          </DropdownItem>
-        </DropdownMenu>
-      </Dropdown>
-    </div>
-  );
-
   return (
     <>
-      {headerActionsContainer ? createPortal(roomTools, headerActionsContainer) : roomTools}
+      {presentation === 'chat' && (headerActionsContainer ? createPortal(cost, headerActionsContainer) : <div className="hidden xl:block">{cost}</div>)}
+      <Modal isOpen={exportOpen} onClose={() => setExportOpen(false)} size="xs" placement="center">
+        <ModalContent>
+          <ModalHeader>{t('exportChat')}</ModalHeader>
+          <ModalBody className="pb-5">
+            {isExporting ? (
+              <div role="status" aria-busy="true" className="flex items-center gap-2">
+                <Icon icon="lucide:loader-circle" className="animate-spin" />{t('exportingChat')}
+              </div>
+            ) : (
+              <>
+                <Button className="justify-start" variant="flat" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:file-code-2" />} onPress={handleExportHtml}>
+                  {t('exportHtml')}
+                </Button>
+                <Button className="justify-start" variant="flat" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:archive" />} onPress={handleExportZip}>
+                  {t('exportZip')}
+                </Button>
+              </>
+            )}
+          </ModalBody>
+        </ModalContent>
+      </Modal>
       {settingsCostContainer && createPortal(cost, settingsCostContainer)}
       {timelineNotice && (
         <div className="absolute right-3 top-3 z-20 max-w-[calc(100%-1.5rem)]">
@@ -1392,7 +1412,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
           ref={containerRef}
           role="log"
           aria-label={t('messageLog')}
-          aria-live={isMessageLogLive ? 'polite' : 'off'}
+          aria-live={isMessageLogLive && !page ? 'polite' : 'off'}
           aria-relevant="additions"
           aria-busy={isLoading}
           className={`relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto ${presentation==='personal-agent'?'px-0':'px-3'} pt-3`}
@@ -1468,6 +1488,11 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
                   return renderMessage(item.message, false, continuesSender(timelineItems[index - 1], item.message));
                 })}
               </div>
+            )}
+            {page?.hasNewer && (
+              <button className="min-h-11 self-center text-sm text-default-600" disabled={Boolean(loading)} onClick={() => void load('after', true)}>
+                {t(failed === 'after' ? 'retry' : loading === 'after' ? 'loading' : 'loadMore')}
+              </button>
             )}
             <div
               aria-hidden="true"

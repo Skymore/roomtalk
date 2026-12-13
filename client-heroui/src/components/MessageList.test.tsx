@@ -1493,11 +1493,11 @@ describe('MessageList optimistic messages', () => {
     expect(screen.getByText('last visible message').parentElement?.className).not.toContain('pb-4');
   });
 
-  it('keeps export controls in the room header so they never cover messages', () => {
+  it('keeps standalone export controls out of the room header', () => {
     const header = document.createElement('header');
     render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} headerActionsContainer={header} />);
 
-    expect(header.querySelector('[aria-label="exportChat"]')).toBeTruthy();
+    expect(header.querySelector('[aria-label="exportChat"]')).toBeNull();
     expect(screen.queryByText('exportChat')).toBeNull();
     expect(screen.getByTestId('message-list-scroll').className).toContain('pt-3');
   });
@@ -1506,18 +1506,19 @@ describe('MessageList optimistic messages', () => {
     let resolveHtml!: () => void;
     downloadTranscriptHtmlMock.mockImplementationOnce(() => new Promise<void>(resolve => { resolveHtml = resolve; }));
     const nativeAlert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
-    render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);
+    const ref = createRef<MessageListHandle>();
+    render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'exportChat' }));
+    act(() => ref.current?.openExport());
     fireEvent.click(await screen.findByText('exportHtml'));
     await waitFor(() => expect(downloadTranscriptHtmlMock).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('button', { name: 'exportingChat' }).getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByText('exportingChat').getAttribute('aria-busy')).toBe('true');
 
     await act(async () => resolveHtml());
     expect((await screen.findByRole('status')).textContent).toContain('exportSucceeded');
 
     downloadTranscriptZipMock.mockRejectedValueOnce(new Error('zip failed'));
-    fireEvent.click(screen.getByRole('button', { name: 'exportChat' }));
+    act(() => ref.current?.openExport());
     fireEvent.click(await screen.findByText('exportZip'));
     expect((await screen.findByRole('alert')).textContent).toContain('exportFormatFailed');
     expect(nativeAlert).not.toHaveBeenCalled();

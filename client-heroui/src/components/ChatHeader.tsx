@@ -18,7 +18,7 @@ import {
 import { Icon } from "@iconify/react";
 import { BellOff, ChevronLeft, Ellipsis, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useTranslation } from "react-i18next";
-import { CodeAgentBackend, CodeAgentMode, Message, Room, RoomOnlineMember, RoomPermissions, RoomRenameHandler } from "../utils/types";
+import { CodeAgentBackend, CodeAgentMode, Room, RoomOnlineMember, RoomPermissions, RoomRenameHandler } from "../utils/types";
 import { getRoomMembers } from "../utils/socket";
 import { RoomSettingsModal } from './RoomSettingsModal';
 import { useIsTouchDevice } from "../hooks/useIsTouchDevice";
@@ -30,7 +30,8 @@ import { getRoomNotificationsMuted, setRoomNotificationsMuted } from '../utils/p
 const MessageCalendar = React.lazy(() => import('./MessageCalendar'));
 
 interface ChatHeaderProps {
-  onHistoryReply?: (message: Message) => void;
+  onHistoryJump?: (page: import('../utils/socket').MessageContext) => void;
+  onExport?: () => void;
   currentRoom: Room;
   memberCount: number | null;
   isRestoringRoom: boolean;
@@ -86,7 +87,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   codeAgentDefaultMode,
   codeAgentAvailableBackends,
   codeAgentDefaultBackend = 'code-agent',
-  onHistoryReply,
+  onHistoryJump,
+  onExport,
   roomTools,
   onRoomUpdated,
   showSuccess,
@@ -359,8 +361,11 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             </Button>
           </DropdownTrigger>
           <DropdownMenu aria-label={t('ariaLabelRoomActions')}>
-            <DropdownItem key="findByDate" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:calendar-days" />} onPress={() => setCalendarRoomId(currentRoom.id)}>
-              {t('findByDate')}
+            <DropdownItem key="chatHistory" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:calendar-days" />} onPress={() => setCalendarRoomId(currentRoom.id)}>
+              {t('chatHistory')}
+            </DropdownItem>
+            <DropdownItem key="export" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:download" />} onPress={onExport}>
+              {t('exportChat')}
             </DropdownItem>
             <DropdownItem key="copy" description={currentRoom.id} startContent={<Icon icon="lucide:copy" />} onPress={() => handleCopyToClipboard(currentRoom.id)}>
               {t('copyRoomId')}
@@ -400,7 +405,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     </header>
     {calendarRoomId === currentRoom.id && canUseRetainedRoomAccess && (
       <React.Suspense fallback={null}>
-        <MessageCalendar room={currentRoom} onReply={onHistoryReply} onClose={() => setCalendarRoomId(null)} />
+        <MessageCalendar room={currentRoom} onJump={onHistoryJump} onClose={() => setCalendarRoomId(null)} />
       </React.Suspense>
     )}
     <RoomSettingsModal

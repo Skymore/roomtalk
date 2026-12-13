@@ -255,11 +255,13 @@ async function createTestServer(overrides: {
       assert.equal(timeZone, 'America/Los_Angeles');
       return ['2026-05-02'];
     },
-    async readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
+    async readMessageContext(roomId: string, cursor: import('../repositories/store').MessageHistoryCursor) {
       assert.equal(roomId, 'room-1');
-      assert.equal(timeZone, 'America/Los_Angeles');
-      assert.equal(date, '2026-05-02');
-      return this.messages.filter(message => message.position! > after).slice(0, limit);
+      if ('date' in cursor) assert.deepEqual(cursor, { date: '2026-05-02', timeZone: 'America/Los_Angeles' });
+      const start = 'after' in cursor ? cursor.after + 1 : 0;
+      const end = 'before' in cursor ? Number(cursor.before) : start + 80;
+      return { roomId, messages: this.messages.slice(start, end), anchorId: 'date' in cursor ? '1' : undefined,
+        hasMore: start > 0, hasNewer: end < this.messages.length, room: { private: true } };
     },
     async readMessagesByRoom(roomId: string, messageIds?: string[]) {
       return this.messages.filter(message => message.roomId === roomId && (!messageIds || messageIds.includes(message.id)));
@@ -2821,7 +2823,7 @@ describe('API routes', () => {
     assert.equal(getResponse.status, 404);
   });
 
-  it('protects the message calendar, validates dates and pages through one day', async () => {
+  it('protects the message calendar, validates cursors and returns chat context', async () => {
     const path = server.baseUrl + '/api/rooms/room-1/message-calendar?clientId=client-2&timeZone=';
     const url = path + 'America%2FLos_Angeles';
     assert.equal((await fetch(url)).status, 403);
@@ -2836,9 +2838,15 @@ describe('API routes', () => {
     server.store.messages = Array.from({ length: 81 }, (_, position) => sampleMessage({ position, id: String(position) }));
     const first = await (await fetch(url + '&date=2026-05-02')).json();
     assert.equal(first.messages.length, 80);
-    assert.equal(first.next, 79);
-    const second = await (await fetch(url + '&date=2026-05-02&after=' + first.next)).json();
-    assert.deepEqual(second, { messages: [server.store.messages[80]], next: null });
+    assert.equal(first.anchorId, '1');
+    assert.equal(first.hasNewer, true);
+    assert.equal(first.room, undefined);
+    const second = await (await fetch(url + '&after=79')).json();
+    assert.deepEqual(second, { messages: [server.store.messages[80]], hasMore: true, hasNewer: false });
+    const earlier = await (await fetch(url + '&before=1')).json();
+    assert.deepEqual(earlier.messages, [server.store.messages[0]]);
+    assert.equal((await fetch(url + '&after=1&before=4')).status, 400);
+    assert.equal((await fetch(url + '&after=-1')).status, 400);
   });
 
   it('returns paginated image and video history beyond six months for a room', async () => {

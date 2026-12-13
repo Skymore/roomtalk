@@ -1375,7 +1375,7 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
         return res.status(403).json({ error: 'Not authorized to access this room' });
       }
 
-      const { timeZone, date, after } = req.query;
+      const { timeZone, date, before, after } = req.query;
       if (typeof timeZone !== 'string' || !timeZone || /^[+-]/.test(timeZone)) {
         return res.status(400).json({ error: 'Invalid time zone' });
       }
@@ -1387,19 +1387,22 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       }
 
       res.set('Cache-Control', 'private, no-store');
-      if (date === undefined) {
-        return res.json({ dates: await store.readMessageDates(roomId, zone) });
-      }
-      if (typeof date !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)
-        || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+      const cursors = [date, before, after].filter(value => value !== undefined);
+      if (!cursors.length) return res.json({ dates: await store.readMessageDates(roomId, zone) });
+      if (cursors.length !== 1) return res.status(400).json({ error: 'Expected one history cursor' });
+      if (date !== undefined && (typeof date !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)
+        || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) {
         return res.status(400).json({ error: 'Invalid date' });
+      }
+      if (before !== undefined && (typeof before !== 'string' || !before)) {
+        return res.status(400).json({ error: 'Invalid message ID' });
       }
       if (after !== undefined && (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)))) {
         return res.status(400).json({ error: 'Invalid position' });
       }
-      const limit = 80;
-      const messages = await store.readMessagesOnDate(roomId, zone, date, Number(after ?? -1), limit + 1);
-      return res.json({ messages: messages.slice(0, limit), next: messages.length > limit ? messages[limit - 1].position : null });
+      const { messages, turns, anchorId, hasMore, hasNewer } = await store.readMessageContext(roomId,
+        date !== undefined ? { timeZone: zone, date } : before !== undefined ? { before } : { after: Number(after) });
+      return res.json({ messages, turns, anchorId, hasMore, hasNewer });
     } catch (error) {
       routeLogger.error('Failed to read room message calendar', { error, roomId });
       return res.status(500).json({ error: 'Failed to load room history' });

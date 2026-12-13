@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Modal, ModalContent } from '@heroui/react';
-import { ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { getRoomCalendar } from '../utils/socket';
-import type { Message, Room } from '../utils/types';
-import { MessageItem } from './MessageItem';
+import { getRoomCalendar, type MessageContext } from '../utils/socket';
+import type { Room } from '../utils/types';
 
 interface CalendarProps {
   room: Room;
   onClose: () => void;
-  onReply?: (message: Message) => void;
+  onJump?: (page: MessageContext) => void;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -169,80 +168,53 @@ function CalendarGrid({ dates, onSelect }: { dates: string[]; onSelect: (day: st
   );
 }
 
-function DayMessages({ room, date, onReply, onClose }: CalendarProps & { date: string }) {
+export default function MessageCalendar({ room, onClose, onJump }: CalendarProps) {
   const { t } = useTranslation();
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [next, setNext] = useState<number | null>(null);
-  const [after, setAfter] = useState<number>();
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const [jumpState, setJumpState] = useState<'idle' | 'loading' | 'failed' | 'empty'>('idle');
+  const jump = async (date: string) => {
+    request.current?.abort();
     const controller = new AbortController();
-    setLoading(true);
-    setFailed(false);
-    getRoomCalendar(room.id, controller.signal, date, after).then(page => {
-      if (controller.signal.aborted || !('messages' in page)) return;
-      setMessages(list => list.concat(page.messages));
-      setNext(page.next);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [after, date, retry, room.id]);
-
-  return (
-    <div className="roomtalk-timeline min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 py-4">
-      {messages.map(message => (
-        <MessageItem key={message.id} message={message} roomPermissions={null}
-          senderRole={message.clientId === room.creatorId ? 'owner' : null}
-          onReply={target => { onReply?.(target); onClose(); }} />
-      ))}
-      <div className="flex min-h-11 items-center justify-center gap-2 text-sm">
-        {loading ? <LoaderCircle className="animate-spin" role="status" aria-label={t('loading')} />
-          : failed ? <>{t('historyLoadFailed')}<button className={accent} onClick={() => setRetry(n => n + 1)}>{t('retry')}</button></>
-          : next !== null ? <button className={`min-h-11 ${accent}`} onClick={() => setAfter(next)}>{t('loadMore')}</button>
-          : !messages.length && t('emptyChatDay')}
-      </div>
-    </div>
-  );
-}
-
-export default function MessageCalendar({ room, onClose, onReply }: CalendarProps) {
-  const { t, i18n } = useTranslation();
+    request.current = controller;
+    setJumpState('loading');
+    try {
+      const page = await getRoomCalendar(room.id, controller.signal, { date });
+      if (controller.signal.aborted) return;
+      if (!page.anchorId) return setJumpState('empty');
+      onJump?.(page);
+      onClose();
+    } catch {
+      if (!controller.signal.aborted) setJumpState('failed');
+    }
+  };
   const [dates, setDates] = useState<string[]>([]);
-  const [date, setDate] = useState('');
   const [status, setStatus] = useState<'loading' | 'failed' | 'ready'>('loading');
   useEffect(() => {
     if (status !== 'loading') return;
     const controller = new AbortController();
     getRoomCalendar(room.id, controller.signal).then(page => {
-      if (controller.signal.aborted || !('dates' in page)) return;
+      if (controller.signal.aborted) return;
       setDates(page.dates);
       setStatus('ready');
     }).catch(() => { if (!controller.signal.aborted) setStatus('failed'); });
     return () => controller.abort();
   }, [room.id, status]);
-  const dayIndex = dates.indexOf(date);
-  const heading = date
-    ? new Date(date + 'T12:00:00').toLocaleDateString(i18n.language, { dateStyle: 'long' })
-    : t('findByDate');
+  const heading = t('chatHistory');
   return (
     <Modal isOpen onClose={onClose} hideCloseButton placement="center" size="2xl"
       classNames={{ base: 'm-0 h-dvh max-h-dvh rounded-none bg-[#f5f4ed] text-[#222220] dark:bg-[#141413] dark:text-[#faf9f5] sm:h-[85dvh] sm:rounded-2xl' }}>
       <ModalContent aria-label={heading}>
         <div className="grid grid-cols-[44px_1fr_44px] items-center border-b border-divider px-1 pb-1 pt-[max(4px,env(safe-area-inset-top))]">
-          <button className={iconButton} aria-label={t('ariaLabelBack')} onClick={() => date ? setDate('') : onClose()}><ChevronLeft /></button>
-          <div className="flex items-center justify-center">
-            {date && <button className={iconButton} aria-label={t('previousChatDay')} disabled={dayIndex <= 0} onClick={() => setDate(dates[dayIndex - 1])}><ChevronLeft size={16} /></button>}
-            <h2 className="text-center font-semibold">{heading}</h2>
-            {date && <button className={iconButton} aria-label={t('nextChatDay')} disabled={dayIndex >= dates.length - 1} onClick={() => setDate(dates[dayIndex + 1])}><ChevronRight size={16} /></button>}
-          </div>
-          {date && <button className={iconButton} aria-label={t('close')} onClick={onClose}><X size={20} /></button>}
+          <button className={iconButton} aria-label={t('ariaLabelBack')} onClick={onClose}><ChevronLeft /></button>
+          <h2 className="text-center font-semibold">{heading}</h2>
+          {jumpState === 'loading' && <LoaderCircle className="animate-spin" aria-label={t('loading')} role="status" />}
         </div>
+        {(jumpState === 'failed' || jumpState === 'empty') && (
+          <div role="alert" className="p-2 text-center text-sm">{t(jumpState === 'failed' ? 'historyLoadFailed' : 'emptyChatDay')}</div>
+        )}
         {status === 'ready' && dates.length ? (
-          <div className={date ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-            <CalendarGrid dates={dates} onSelect={setDate} />
-          </div>
+          <CalendarGrid dates={dates} onSelect={jump} />
         ) : (
           <div className="flex flex-1 items-center justify-center gap-3 text-sm">
             {status === 'loading' ? <LoaderCircle className="animate-spin" aria-label={t('loading')} role="status" />
@@ -250,7 +222,6 @@ export default function MessageCalendar({ room, onClose, onReply }: CalendarProp
               : t('noMessages')}
           </div>
         )}
-        {date && <DayMessages key={date} room={room} date={date} onClose={onClose} onReply={onReply} />}
       </ModalContent>
     </Modal>
   );

@@ -33,6 +33,9 @@ export interface ClientPresenceEventInput {
   reason?: string;
 }
 
+export type MessageHistoryCursor = { date: string; timeZone: string } | { before: string } | { after: number };
+export type MessageContext = RoomMessagePage & { anchorId?: string; hasNewer: boolean };
+
 export interface RoomMessagePageOptions {
   // A complete agent turn counts as one unit. Messages without turnId each
   // count as one unit, so a page never splits an agent turn at its boundary.
@@ -883,7 +886,7 @@ export interface DurableRoomStore {
   readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string): Promise<Message | null>;
   readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]>;
   readMessageDates(roomId: string, timeZone: string): Promise<string[]>;
-  readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number): Promise<Message[]>;
+  readMessageContext(roomId: string, cursor: MessageHistoryCursor): Promise<MessageContext>;
   readMessagePageByRoom(roomId: string, options?: RoomMessagePageOptions): Promise<RoomMessagePage>;
   readRoomSnapshot?(roomId: string, options?: RoomMessagePageOptions): Promise<RoomSnapshot>;
   readRoomEvents?(roomId: string, options: RoomEventPageOptions): Promise<RoomEventPage>;
@@ -1487,8 +1490,8 @@ export class CompositeRoomStore implements RoomStore {
     return this.durableStore.readMessageDates(roomId, timeZone);
   }
 
-  readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
-    return this.durableStore.readMessagesOnDate(roomId, timeZone, date, after, limit);
+  readMessageContext(roomId: string, cursor: MessageHistoryCursor) {
+    return this.durableStore.readMessageContext(roomId, cursor);
   }
 
   readMessagePageByRoom(roomId: string, options?: RoomMessagePageOptions) {

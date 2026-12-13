@@ -62,8 +62,10 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   await expect(rows.first()).toBeInViewport();
 
   const header = page.locator('header').filter({ has: page.getByTestId('chat-room-title') });
-  await header.getByRole('button', { name: 'Export', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Export HTML' })).toBeVisible();
+  await expect(header.getByRole('button', { name: 'Export', exact: true })).toHaveCount(0);
+  await header.getByRole('button', { name: 'Room Actions' }).click();
+  await page.getByText('Export', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Export HTML' })).toBeVisible();
   await expect(page.getByText(/Cost:/).filter({ visible: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'AI Settings' }).click();

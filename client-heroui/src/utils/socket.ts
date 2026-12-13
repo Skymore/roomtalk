@@ -1963,16 +1963,27 @@ export const getMediaThumbnailUrl = async (params: {
   };
 };
 
-export const getRoomCalendar = async (roomId: string, signal: AbortSignal, date?: string, after?: number) => {
+export interface MessageContext {
+  messages: Message[];
+  turns?: import('./types').RoomAgentTurn[];
+  anchorId?: string;
+  hasMore: boolean;
+  hasNewer: boolean;
+}
+
+type MessageHistoryCursor = { date: string } | { before: string } | { after: number };
+
+export function getRoomCalendar(roomId: string, signal: AbortSignal): Promise<{ dates: string[] }>;
+export function getRoomCalendar(roomId: string, signal: AbortSignal, cursor: MessageHistoryCursor): Promise<MessageContext>;
+export async function getRoomCalendar(roomId: string, signal: AbortSignal, cursor?: MessageHistoryCursor) {
   const query = new URLSearchParams({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-  if (date) query.set('date', date);
-  if (after !== undefined) query.set('after', String(after));
+  if (cursor) Object.entries(cursor).forEach(([key, value]) => query.set(key, String(value)));
   const response = await fetch(apiPath(`/api/rooms/${encodeURIComponent(roomId)}/message-calendar?${query}`), {
     headers: clientAuthHeaders(), cache: 'no-store', signal,
   });
   if (!response.ok) throw new Error(await parseApiError(response, 'Failed to load room history'));
-  return response.json() as Promise<{ dates: string[] } | { messages: Message[]; next: number | null }>;
-};
+  return response.json();
+}
 
 export const getRoomMessagesForExport = async (roomId: string): Promise<Message[]> => {
   const response = await fetch(apiPath(`/api/rooms/${encodeURIComponent(roomId)}/messages`), {

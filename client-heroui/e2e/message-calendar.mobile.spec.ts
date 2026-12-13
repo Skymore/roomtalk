@@ -14,14 +14,16 @@ test('finds a chat day without loading the full transcript, previews a photo and
     expect(query.get('timeZone')).toBe('America/Los_Angeles');
     const date = query.get('date');
     calls.push(date ?? 'calendar');
-    if (!date) return route.fulfill({ json: { dates: [day, '2025-05-12'] } });
+    if (!date) return route.fulfill({ json: { dates: ['2025-05-07', day, '2025-05-12'] } });
     return route.fulfill({ json: {
       messages: [
+        { ...shared, id: 'previous', position: -1, timestamp: '2025-05-07T18:00:00Z', messageType: 'text', content: 'Previous day' },
         { ...shared, id: 'original', position: 0, messageType: 'text', content: 'A spring walk' },
         { ...shared, id: 'photo', position: 1, messageType: 'media', content: '',
           mediaAsset: { id: 'picture', kind: 'image', mimeType: 'image/png', byteSize: 128, width: 120, height: 90 } },
+        { ...shared, id: 'later', position: 2, timestamp: '2025-05-12T18:00:00Z', messageType: 'text', content: 'Next day' },
       ],
-      next: null,
+      anchorId: 'original', hasMore: false, hasNewer: false,
     } });
   });
   await page.route('**/api/media/picture/*', route => route.fulfill({
@@ -34,15 +36,20 @@ test('finds a chat day without loading the full transcript, previews a photo and
   await openRoomFromCard(page, room);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('Room Actions').tap();
-  await page.getByText('Find by date', { exact: true }).tap();
+  await page.getByText('Chat history', { exact: true }).tap();
   await expect(button('2025-05-09')).toBeDisabled();
   await button(day).tap();
   await expect(page.getByText('A spring walk')).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const timeline = page.getByTestId('message-list-scroll');
+  await expect(timeline.getByText('Previous day')).toBeVisible();
+  await expect(timeline.getByText('Next day')).toBeVisible();
+  await expect(timeline.getByText('A spring walk')).toBeInViewport();
   expect(calls).toEqual(['calendar', day]);
   await button('Open media viewer').tap();
   await expect(page.getByTestId('media-viewer-stage')).toBeVisible();
   await page.getByRole('dialog', { name: 'Images & videos' }).getByRole('button', { name: 'Close', exact: true }).tap();
-  await page.getByRole('dialog').getByRole('button', { name: 'Reply', exact: true }).first().tap();
+  await timeline.locator('[data-message-id="original"]').getByRole('button', { name: 'Reply', exact: true }).tap();
   await expect(button('Cancel reply')).toBeVisible();
-  await expect(page.getByText('A spring walk')).toBeVisible();
+  await expect(timeline.getByText('A spring walk')).toBeVisible();
 });

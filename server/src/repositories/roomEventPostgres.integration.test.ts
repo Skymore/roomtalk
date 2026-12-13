@@ -264,11 +264,32 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       ['after', '2026-11-02T08:00:00.000Z'],
     ]) assert.ok(await store.appendMessage(message(id, key, { timestamp })));
     assert.deepEqual(await store.readMessageDates(id, zone), ['2026-10-31', '2026-11-01', '2026-11-02']);
-    const page = await store.readMessagesOnDate(id, zone, '2026-11-01', -1, 2);
-    assert.deepEqual(page.map(m => m.id), ['first', 'second']);
-    const rest = await store.readMessagesOnDate(id, zone, '2026-11-01', page[1].position!, 2);
-    assert.deepEqual(rest.map(m => m.id), ['late']);
-    assert.deepEqual(await store.readMessagesOnDate(id, zone, '2026-10-30', -1, 2), []);
+    const page = await store.readMessageContext(id, { timeZone: zone, date: '2026-11-01' });
+    assert.equal(page.anchorId, 'first');
+    assert.deepEqual(page.messages.map(m => m.id), ['before', 'first', 'second', 'late', 'after']);
+    assert.deepEqual((await store.readMessageContext(id, { timeZone: zone, date: '2026-10-30' })).messages, []);
+  });
+
+  it('can page in both directions from a historical date without skipping a message', async () => {
+    const id = 'history';
+    assert.ok(await store.saveRoom(room(id)));
+    for (let i = 0; i < 185; i++) {
+      const timestamp = new Date(Date.UTC(2025, 0, 1 + i)).toISOString();
+      assert.ok(await store.appendMessage(message(id, 'day-' + i, { timestamp })));
+    }
+    const middle = await store.readMessageContext(id, { date: '2025-03-02', timeZone: 'UTC' });
+    assert.equal(middle.anchorId, 'day-60');
+    assert.ok(middle.hasMore && middle.hasNewer);
+    const earlier = await store.readMessageContext(id, { before: middle.messages[0].id });
+    assert.equal(earlier.hasMore, false);
+    const ids = new Set([...earlier.messages, ...middle.messages].map(m => m.id));
+    let page = middle;
+    for (let i = 0; i < 3 && page.hasNewer; i++) {
+      page = await store.readMessageContext(id, { after: page.messages[page.messages.length - 1].position! });
+      page.messages.forEach(m => ids.add(m.id));
+    }
+    assert.equal(page.hasNewer, false);
+    assert.deepEqual([...ids], Array.from({ length: 185 }, (_, i) => 'day-' + i));
   });
 
   it('builds one repeatable snapshot boundary and drops the retired version columns', async () => {

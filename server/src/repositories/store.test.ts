@@ -264,7 +264,7 @@ const audioTranscription = (overrides: Partial<AudioTranscriptionRecord> = {}): 
 
 const durableMediaAssetStubs = () => ({
   async readMessageDates() { return []; },
-  async readMessagesOnDate() { return []; },
+  async readMessageContext(roomId: string) { return { roomId, messages: [], hasMore: false, hasNewer: false }; },
   async appendMediaMessageWithAsset(newMessage: Message, asset: MediaAsset) {
     return {
       room: room(),
@@ -386,7 +386,7 @@ describe('CompositeRoomStore', () => {
       async clearRoomMessages(_roomId: string) { calls.push('durable.clearRoomMessages'); return 1; },
       async readMessagesByRoom(_roomId: string) { calls.push('durable.readMessagesByRoom'); return [message()]; },
       async readMessageDates() { calls.push('durable.readMessageDates'); return ['2026-05-03']; },
-      async readMessagesOnDate() { calls.push('durable.readMessagesOnDate'); return [message()]; },
+      async readMessageContext(roomId: string) { calls.push('durable.readMessageContext'); return { roomId, messages: [message()], hasMore: false, hasNewer: false }; },
       async readMessagePageByRoom(_roomId: string) { calls.push('durable.readMessagePageByRoom'); return { roomId: 'room-1', messages: [message()], hasMore: false }; },
       async saveMediaAsset(asset: MediaAsset) { calls.push('durable.saveMediaAsset'); return asset; },
       async replaceMessageMediaAsset(roomId: string, messageId: string, asset: MediaAsset) {
@@ -559,7 +559,7 @@ describe('CompositeRoomStore', () => {
     assert.equal(await store.clearRoomMessages('room-1'), 1);
     assert.deepEqual(await store.readMessagesByRoom('room-1'), [message()]);
     assert.deepEqual(await store.readMessageDates('room-1', 'UTC'), ['2026-05-03']);
-    assert.deepEqual(await store.readMessagesOnDate('room-1', 'UTC', '2026-05-03', -1, 81), [message()]);
+    assert.deepEqual((await store.readMessageContext('room-1', { timeZone: 'UTC', date: '2026-05-03' })).messages, [message()]);
     assert.deepEqual(await store.readMessagePageByRoom('room-1'), { roomId: 'room-1', messages: [message()], hasMore: false });
     assert.deepEqual(await store.saveMediaAsset(mediaAsset()), mediaAsset());
     assert.deepEqual(await store.replaceMessageMediaAsset('room-1', 'message-1', mediaAsset()), {
@@ -750,7 +750,7 @@ describe('CompositeRoomStore', () => {
       'durable.clearRoomMessages',
       'durable.readMessagesByRoom',
       'durable.readMessageDates',
-      'durable.readMessagesOnDate',
+      'durable.readMessageContext',
       'durable.readMessagePageByRoom',
       'durable.saveMediaAsset',
       'durable.replaceMessageMediaAsset',

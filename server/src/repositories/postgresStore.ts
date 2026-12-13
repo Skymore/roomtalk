@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { Logger } from '../logger';
 import { AICost, CodeAgentQueueState, MediaAsset, Message, MessageMediaAsset, PersonalAgentGoal, PersonalAgentWatch, PersonalAgentWatchOutcome, PersonalAgentNotification, PersonalAgentIdea, PersonalAgentIdeaSource, PersonalAgentIdeaSourceKind, PersonalAgentMemory, PersonalAgentProfile, PersonalAgentBrowserSession, PersonalAgentBrowserObservation, PersonalAgentResult, PersonalAgentFile, Room, RoomAgentTurn, RoomAICostTotal, RoomCodeAgentStatus, RoomEvent, RoomEventPage, RoomEventType, RoomMember, RoomMemberRole, RoomPostingSchedule, RoomSandboxStatus, RoomSnapshot, RoomType } from '../types';
 import { getAIStreamFence, getAIStreamOwnerId, InterruptedStreamingMessageRecoveryOptions, withAIStreamRecoveryMetadata } from '../services/aiStreamRecovery';
-import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput, AccountMembershipChangeInput, AccountRole, ActiveTaskDispatchQueryOptions, AIStreamClaimResult, AIStreamOwnership, AITerminalTransitionResult, AssistantRunClaim, AssistantRunClaimOptions, AssistantRunClaimToken, AssistantRunProjectionResult, AssistantRunRecord, AssistantRunTerminalPayloadV1, AudioTranscriptionRecord, AudioTranscriptionUpdate, ClientAccount, ClientAuthTokenRecord, ClientPresenceEventInput, CodeAgentCheckpointBoundary, CodeAgentCheckpointRestoreCommitInput, CodeAgentCheckpointRestoreCommitResult, CodeAgentCheckpointRestorePlan, CodeAgentCheckpointRestoreStep, CodeAgentMessageMutationResult, CodeAgentQueueMessageUpdate, CodeAgentRoomLease, CodeAgentTurnClaim, CodeAgentTurnStartInput, CodeAgentTurnStartResult, CodeAgentTurnTerminalInput, CodeAgentTurnTerminalResult, CodeAgentWorkspaceCheckpointRecord, CodeAgentWorkspaceRevisionRecord, CreateGoogleAccountInput, CreatePasswordAccountInput, DEFAULT_ROOM_MESSAGE_PAGE_LIMIT, DisconnectGoogleAccountInput, DisconnectGoogleAccountResult, DurableRoomStore, GoogleAccountProfile, GrantAccountRoleInput, IdempotentMessageAppendResult, MediaHistoryPage, MediaHistoryPageOptions, MediaMessageAppendResult, MessageUpdateResult, OutboxClaimOptions, OutboxClaimToken, OutboxEventRecord, OutboxFailOptions, PendingMediaUpload, PushSubscriptionRecord, RoomAIUsageInput, RoomAIUsageSettlement, RoomEventCursorAheadError, RoomEventCursorExpiredError, RoomEventPageOptions, RoomEventPayloadInvalidError, RoomEventRetentionOptions, RoomEventTooLargeError, RoomMessagePageOptions, RoomPaginationBoundaryExpiredError, RoomSandboxReplacement, RoomSettingsUpdate, SavePushSubscriptionInput, SetPasswordAccountCredentialsInput, TaskDispatchClaimOptions, TaskDispatchClaimToken, TaskDispatchMetrics, TaskDispatchRecord, UpdateAccountMembershipInput } from './store';
+import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput, AccountMembershipChangeInput, AccountRole, ActiveTaskDispatchQueryOptions, AIStreamClaimResult, AIStreamOwnership, AITerminalTransitionResult, AssistantRunClaim, AssistantRunClaimOptions, AssistantRunClaimToken, AssistantRunProjectionResult, AssistantRunRecord, AssistantRunTerminalPayloadV1, AudioTranscriptionRecord, AudioTranscriptionUpdate, ClientAccount, ClientAuthTokenRecord, ClientPresenceEventInput, CodeAgentCheckpointBoundary, CodeAgentCheckpointRestoreCommitInput, CodeAgentCheckpointRestoreCommitResult, CodeAgentCheckpointRestorePlan, CodeAgentCheckpointRestoreStep, CodeAgentMessageMutationResult, CodeAgentQueueMessageUpdate, CodeAgentRoomLease, CodeAgentTurnClaim, CodeAgentTurnStartInput, CodeAgentTurnStartResult, CodeAgentTurnTerminalInput, CodeAgentTurnTerminalResult, CodeAgentWorkspaceCheckpointRecord, CodeAgentWorkspaceRevisionRecord, CreateGoogleAccountInput, CreatePasswordAccountInput, DEFAULT_ROOM_MESSAGE_PAGE_LIMIT, DisconnectGoogleAccountInput, DisconnectGoogleAccountResult, DurableRoomStore, GoogleAccountProfile, GrantAccountRoleInput, IdempotentMessageAppendResult, MediaHistoryPage, MediaHistoryPageOptions, MediaMessageAppendResult, MessageUpdateResult, OutboxClaimOptions, OutboxClaimToken, OutboxEventRecord, OutboxFailOptions, PendingMediaUpload, PushSubscriptionRecord, RoomAIUsageInput, RoomAIUsageSettlement, RoomEventCursorAheadError, RoomEventCursorExpiredError, RoomEventPageOptions, RoomEventPayloadInvalidError, RoomEventRetentionOptions, RoomEventTooLargeError, MessageContext, MessageHistoryCursor, RoomMessagePageOptions, RoomPaginationBoundaryExpiredError, RoomSandboxReplacement, RoomSettingsUpdate, SavePushSubscriptionInput, SetPasswordAccountCredentialsInput, TaskDispatchClaimOptions, TaskDispatchClaimToken, TaskDispatchMetrics, TaskDispatchRecord, UpdateAccountMembershipInput } from './store';
 import { POSTGRES_MIGRATIONS, POSTGRES_SCHEMA_SQL } from './postgresSchema';
 import { PersonalAgentGoalConflictError, PersonalAgentMemoryConflictError } from './store';
 import { nextPersonalAgentGoalRunAt } from '../services/personalAgentSchedule';
@@ -3155,14 +3155,48 @@ export class PostgresStore implements DurableRoomStore {
     return result.rows.map(row => row.day);
   }
 
-  async readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
-    const result = await this.pool.query<MessageRow>(
-      `SELECT ${MESSAGE_COLUMNS} FROM room_messages
-       WHERE room_id = $1 AND position > $4 AND (timestamp AT TIME ZONE $2)::date = $3::date
-       ORDER BY position LIMIT $5`,
-      [roomId, timeZone, date, after, limit]
-    );
-    return this.attachMediaAssetsWithQueryable(this.pool, roomId, result.rows.map(mapMessage));
+  async readMessageContext(roomId: string, cursor: MessageHistoryCursor): Promise<MessageContext> {
+    return this.transaction(async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      const limit = 80;
+      if ('before' in cursor) {
+        const page = await this.readMessagePageWithQueryable(client, roomId, { beforeMessageId: cursor.before, limit });
+        return { ...page, hasNewer: true };
+      }
+
+      let anchorId: string | undefined;
+      let start: number;
+      if ('date' in cursor) {
+        const { rows } = await client.query<{ id: string; position: string }>(
+          `SELECT id, position FROM room_messages
+           WHERE room_id = $1 AND (timestamp AT TIME ZONE $2)::date = $3::date
+           ORDER BY position LIMIT 1`,
+          [roomId, cursor.timeZone, cursor.date]
+        );
+        if (!rows.length) return { roomId, messages: [], hasMore: false, hasNewer: false };
+        anchorId = rows[0].id;
+        start = Number(rows[0].position);
+      } else {
+        start = cursor.after + 1;
+      }
+
+      // Pick the exclusive upper bound in the same units as normal chat pagination.
+      // A date jump leaves half the page for the conversation before the anchor.
+      const boundary = await client.query<{ id: string }>(
+        `SELECT (array_agg(id ORDER BY position))[1] AS id
+         FROM room_messages WHERE room_id = $1 AND position >= $2
+         GROUP BY CASE
+           WHEN turn_id IS NOT NULL THEN 'turn:' || turn_id
+           WHEN client_batch_id IS NOT NULL THEN 'batch:' || client_id || ':' || client_batch_id
+           ELSE 'message:' || id
+         END
+         ORDER BY MIN(position) OFFSET $3 LIMIT 1`,
+        [roomId, start, anchorId ? limit / 2 : limit - 1]
+      );
+      const beforeMessageId = boundary.rows[0]?.id;
+      const page = await this.readMessagePageWithQueryable(client, roomId, { beforeMessageId, limit });
+      return { ...page, anchorId, hasNewer: Boolean(beforeMessageId) };
+    });
   }
 
   async readMessagePageByRoom(roomId: string, options: RoomMessagePageOptions = {}) {

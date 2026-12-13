@@ -5,7 +5,7 @@ import { Logger } from '../logger';
 import { AICost, CodeAgentQueueState, MediaAsset, Message, MessageMediaAsset, Room, RoomAgentTurn, RoomAICostTotal, RoomMember, RoomMemberRole, RoomOnlineMember, RoomSandboxStatus } from '../types';
 import { getAIStreamOwnerId, InterruptedStreamingMessageRecoveryOptions, stripAIStreamRecoveryMetadata } from '../services/aiStreamRecovery';
 import { orderMessageBatches } from '../services/messageDomain';
-import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput, AccountMembershipChangeInput, AccountRole, AudioTranscriptionRecord, AudioTranscriptionUpdate, ClientAccount, ClientAuthTokenRecord, CodeAgentQueueMessageUpdate, CodeAgentRoomLease, CreateGoogleAccountInput, CreatePasswordAccountInput, DEFAULT_ROOM_MESSAGE_PAGE_LIMIT, DisconnectGoogleAccountInput, DisconnectGoogleAccountResult, GoogleAccountProfile, GrantAccountRoleInput, MediaHistoryPage, MediaHistoryPageCursor, MediaHistoryPageOptions, MediaMessageAppendResult, OutboxClaimOptions, OutboxClaimToken, OutboxEventRecord, OutboxFailOptions, PendingMediaUpload, PushSubscriptionRecord, RoomAIUsageInput, RoomAIUsageSettlement, RoomMessageCacheStore, RoomMessagePageOptions, RoomSandboxReplacement, RoomSettingsUpdate, RoomStore, SavePushSubscriptionInput, SetPasswordAccountCredentialsInput, UpdateAccountMembershipInput } from './store';
+import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput, AccountMembershipChangeInput, AccountRole, AudioTranscriptionRecord, AudioTranscriptionUpdate, ClientAccount, ClientAuthTokenRecord, CodeAgentQueueMessageUpdate, CodeAgentRoomLease, CreateGoogleAccountInput, CreatePasswordAccountInput, DEFAULT_ROOM_MESSAGE_PAGE_LIMIT, DisconnectGoogleAccountInput, DisconnectGoogleAccountResult, GoogleAccountProfile, GrantAccountRoleInput, MediaHistoryPage, MediaHistoryPageCursor, MediaHistoryPageOptions, MediaMessageAppendResult, OutboxClaimOptions, OutboxClaimToken, OutboxEventRecord, OutboxFailOptions, PendingMediaUpload, PushSubscriptionRecord, RoomAIUsageInput, RoomAIUsageSettlement, RoomMessageCacheStore, MessageContext, MessageHistoryCursor, RoomMessagePageOptions, RoomPaginationBoundaryExpiredError, RoomSandboxReplacement, RoomSettingsUpdate, RoomStore, SavePushSubscriptionInput, SetPasswordAccountCredentialsInput, UpdateAccountMembershipInput } from './store';
 import { AccountEntitlement, FREE_MONTHLY_CREDIT_USD, resolveAssistantRunScheduling, resolveEffectiveMembershipTier } from '../services/accountEntitlements';
 
 const nanoid = customAlphabet('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', 10);
@@ -2140,12 +2140,27 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
     return [...new Set(messages.map(message => format.format(new Date(message.timestamp))))].sort();
   }
 
-  async readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
-    const format = new Intl.DateTimeFormat('sv-SE', { timeZone });
-    const messages = await this.readMessagesByRoom(roomId);
-    return messages.map((message, index) => ({ ...message, position: message.position ?? index }))
-      .filter(message => message.position > after && format.format(new Date(message.timestamp)) === date)
-      .slice(0, limit);
+  async readMessageContext(roomId: string, cursor: MessageHistoryCursor): Promise<MessageContext> {
+    const messages = (await this.readMessagesByRoom(roomId)).map((message, index) => ({
+      ...message, position: message.position ?? index,
+    }));
+    let start: number;
+    let anchorId: string | undefined;
+    if ('date' in cursor) {
+      const format = new Intl.DateTimeFormat('sv-SE', { timeZone: cursor.timeZone });
+      start = messages.findIndex(message => format.format(new Date(message.timestamp)) === cursor.date);
+      if (start < 0) return { roomId, messages: [], hasMore: false, hasNewer: false };
+      anchorId = messages[start].id;
+      start = Math.max(0, start - 40);
+    } else if ('after' in cursor) {
+      start = messages.findIndex(message => message.position > cursor.after);
+      if (start < 0) start = messages.length;
+    } else {
+      const end = messages.findIndex(message => message.id === cursor.before);
+      if (end < 0) throw new RoomPaginationBoundaryExpiredError(roomId, cursor.before);
+      return { roomId, messages: messages.slice(Math.max(0, end - 80), end), hasMore: end > 80, hasNewer: true };
+    }
+    return { roomId, anchorId, messages: messages.slice(start, start + 80), hasMore: start > 0, hasNewer: start + 80 < messages.length };
   }
 
   async readMessagePageByRoom(roomId: string, options: RoomMessagePageOptions = {}) {
