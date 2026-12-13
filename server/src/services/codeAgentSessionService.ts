@@ -288,6 +288,12 @@ class CodeAgentTurnInterruptedError extends Error {
   }
 }
 
+class CodeAgentSegmentSupersededError extends Error {
+  constructor(readonly outcome: 'stale' | 'obsolete', messageId: string) {
+    super(`Code-agent segment was superseded: ${messageId}`);
+  }
+}
+
 class OpenCodeInvalidToolLoopError extends Error {
   readonly code = OPENCODE_INVALID_TOOL_LOOP_ERROR_CODE;
   readonly count = OPENCODE_INVALID_TOOL_LOOP_THRESHOLD;
@@ -1327,6 +1333,7 @@ export class CodeAgentSessionService {
     } catch (error) {
       await deadlineTermination;
       freezeTurnDeadlineForTerminal();
+      if (error instanceof CodeAgentSegmentSupersededError && error.outcome === 'stale') markLeaseLost();
       const activeAtFailure = this.activeTurns.get(input.roomId);
       const terminationReason = activeAtFailure?.turnId === turnId
         ? activeAtFailure.terminationReason
@@ -1402,10 +1409,23 @@ export class CodeAgentSessionService {
         },
       });
       if (placeholderAnnounced && aiMessage) {
-        if (streamState && turnClaim && !leaseLost) {
-          if (streamState.segmentHasUnsealedText && streamState.segmentContent.trim()) {
+        // Never retry a rejected model step as a successful, unaccounted text segment.
+        let sealFailed = error instanceof CodeAgentSegmentSupersededError;
+        if (streamState && turnClaim && !leaseLost && !sealFailed) {
+          try {
             await this.sealCurrentSegment(input.roomId, turnClaim, aiMessage, streamState);
+          } catch (sealError) {
+            sealFailed = true;
+            if (sealError instanceof CodeAgentSegmentSupersededError && sealError.outcome === 'stale') markLeaseLost();
+            this.logger.warn('Unable to preserve partial text during code-agent failure', {
+              roomId: input.roomId,
+              turnId,
+              messageId: failedSegmentId,
+              reason: sealError instanceof CodeAgentSegmentSupersededError ? sealError.outcome : 'storage_error',
+            });
           }
+        }
+        if (streamState && turnClaim && !leaseLost) {
           await this.flushInterruptedToolCalls(
             input.roomId,
             turnId,
@@ -1426,7 +1446,9 @@ export class CodeAgentSessionService {
         }
         const content = visibleFailureMessage;
         const completedAt = this.now().toISOString();
-        const canFinalizeExistingSegment = !streamState || (
+        // Resolve an unsealed placeholder in the fenced terminal transaction.
+        // A recovered or removed message yields an obsolete turn, not a second error.
+        const canFinalizeExistingSegment = sealFailed || !streamState || (
           streamState.segmentIds.length === 1
           && streamState.nonEmptySegmentIds.size === 0
           && !streamState.hasToolHistory
@@ -3535,9 +3557,6 @@ export class CodeAgentSessionService {
         claim,
         this.modelGatewaySettlesRoomCost('code-agent') ? null : step.cost,
       );
-      if (completedResult.outcome !== 'applied') {
-        throw new Error(`Coco model-step message was superseded: ${event.stepId}`);
-      }
       const updatedRoom = completedResult.room;
       if (!updatedRoom) {
         throw new Error(`Unable to persist Coco model-step message: ${event.stepId}`);
@@ -3691,10 +3710,7 @@ export class CodeAgentSessionService {
       timestamp: state.activeMessageCreatedAt,
       updatedAt: this.now().toISOString(),
     };
-    const result = await this.finalizeFencedCodeAgentMessage(sealedMessage, claim);
-    if (result.outcome !== 'applied') {
-      throw new Error(`Unable to seal AI segment ${state.activeMessageId}`);
-    }
+    await this.finalizeFencedCodeAgentMessage(sealedMessage, claim);
     this.emitter.to(roomId).emit('ai_stream_end', {
       messageId: state.activeMessageId,
       roomId,
@@ -3732,16 +3748,18 @@ export class CodeAgentSessionService {
     message: Message,
     claim: CodeAgentTurnClaim,
     cost?: AICost | null,
-  ): Promise<CodeAgentMessageMutationResult> {
+  ) {
     if (!this.store.finalizeCodeAgentMessage) {
       throw new Error('Fenced code-agent message finalization is unavailable');
     }
-    return this.store.finalizeCodeAgentMessage(
+    const result = await this.store.finalizeCodeAgentMessage(
       message,
       this.aiStreamOwnership(message),
       claim,
       cost,
     );
+    if (result.outcome !== 'applied') throw new CodeAgentSegmentSupersededError(result.outcome, message.id);
+    return result;
   }
 
   private async requeuePendingSteers(active: ActiveCodeAgentTurn) {

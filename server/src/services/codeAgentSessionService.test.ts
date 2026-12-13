@@ -6205,6 +6205,97 @@ describe('CodeAgentSessionService', () => {
     assert.equal(serializedDiagnostics.includes(controlDetail), false);
   });
 
+  for (const lost of ['lease', 'message'] as const) {
+    it(`does not retry or overwrite a streamed segment after losing its ${lost} during model-step accounting`, async () => {
+      const runner = new FakeCodeAgentRunnerClient([
+        { schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION, type: 'text_delta', messageId: 'ai-1', delta: 'Partial text' },
+        cocoModelStep(1, true, [], { promptTokens: 10, completionTokens: 2, totalTokens: 12 }),
+      ]);
+      const { service, store, emitter } = createService({ runner });
+      const finalize = store.finalizeCodeAgentMessage.bind(store);
+      let seals = 0;
+      store.finalizeCodeAgentMessage = async (...args) => {
+        seals++;
+        if (lost === 'lease') {
+          const lease = store.roomLeases.get('room-1')!;
+          store.roomLeases.set('room-1', { ...lease, ownerId: 'next-owner', fence: lease.fence + 1 });
+        } else {
+          const messages = store.messages.get('room-1')!;
+          store.messages.set('room-1', messages.map(item => item.id === 'ai-1'
+            ? { ...item, status: 'error', content: 'Recovered elsewhere' } : item));
+        }
+        return finalize(...args);
+      };
+      const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+
+      assert.equal(result.success, false);
+      assert.equal(seals, 1);
+      assert.equal(store.roomCost.totalUsd, 0);
+      assert.equal(emitter.roomEmits.some(event => event.event === 'ai_stream_end'), false);
+      const messages = store.messages.get('room-1')!.filter(item => item.messageType === 'ai');
+      assert.equal(messages.length, 1);
+      if (lost === 'lease') {
+        assert.equal(store.roomLeases.get('room-1')?.ownerId, 'next-owner');
+        assert.equal(store.agentTurns.get('turn-1')?.status, 'running');
+        assert.equal(messages[0].status, 'streaming');
+        assert.equal(emitter.roomEmits.some(event => event.event === 'ai_stream_error'), false);
+      } else {
+        assert.equal(messages[0].content, 'Recovered elsewhere');
+        assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
+        assert.equal(store.roomLeases.has('room-1'), false);
+      }
+    });
+  }
+
+  it('does not recreate a deleted segment while closing an interrupted stream', async () => {
+    const runner = new FakeCodeAgentRunnerClient([
+      { schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION, type: 'text_delta', messageId: 'ai-1', delta: 'Partial text' },
+      { schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION, type: 'error', message: 'runner stopped', code: 'runner_exit', retryable: false },
+    ]);
+    const { service, store, emitter } = createService({ runner });
+    const finalize = store.finalizeCodeAgentMessage.bind(store);
+    store.finalizeCodeAgentMessage = async (...args) => {
+      const messages = store.messages.get('room-1')!;
+      store.messages.set('room-1', messages.filter(item => item.id !== 'ai-1'));
+      return finalize(...args);
+    };
+
+    const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+    assert.equal(result.success, false);
+    assert.equal(store.messages.get('room-1')!.some(item => item.messageType === 'ai'), false);
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
+    assert.equal(store.agentTurns.get('turn-1')?.finalMessageId, undefined);
+    assert.equal(store.roomLeases.has('room-1'), false);
+    assert.equal(emitter.roomEmits.some(event => event.event === 'ai_stream_end'), false);
+    const errors = emitter.roomEmits.filter(event => event.event === 'ai_stream_error');
+    assert.deepEqual(errors.map(event => (event.args[0] as any).persisted), [false]);
+  });
+
+  it('finishes a failed turn exactly once if saving its partial text also fails', async () => {
+    const runner = new FakeCodeAgentRunnerClient([
+      { schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION, type: 'text_delta', messageId: 'ai-1', delta: 'Partial text' },
+      { schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION, type: 'error', message: 'runner stopped', code: 'runner_exit', retryable: false },
+    ]);
+    const observability = createMemoryObservability();
+    const { service, store, emitter } = createService({ runner, observability: observability.recorder });
+    store.finalizeCodeAgentMessage = async () => { throw new Error('segment storage unavailable'); };
+    const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+
+    assert.equal(result.success, false);
+    const failed = observability.events.filter(event => event.event === 'code_agent.turn.failed');
+    assert.equal(failed.length, 1);
+    assert.equal((failed[0].payload as any).runnerErrorCode, 'runner_process_failure');
+    const messages = store.messages.get('room-1')!.filter(item => item.messageType === 'ai');
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].status, 'error');
+    assert.match(messages[0].content, /Coco task failed/);
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'error');
+    assert.equal(store.agentTurns.get('turn-1')?.finalMessageId, messages[0].id);
+    assert.equal(store.roomLeases.has('room-1'), false);
+    assert.equal(emitter.roomEmits.filter(event => event.event === 'ai_stream_error').length, 1);
+    assert.equal(emitter.roomEmits.some(event => event.event === 'ai_stream_end'), false);
+  });
+
   it('closes pending tool calls with failed results when the runner errors', async () => {
     const runner = new FakeCodeAgentRunnerClient([
       cocoModelStep(1, false, ['tool-1'], { promptTokens: 10, completionTokens: 2, totalTokens: 12 }),
