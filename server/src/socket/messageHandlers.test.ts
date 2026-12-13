@@ -817,8 +817,9 @@ describe('message socket handlers', () => {
     assert.deepEqual(failureResponse, { success: false, error: 'Failed to save message' });
   });
 
-  it('resolves quoted messages on the server and rejects missing quote targets', async () => {
+  it('resolves quoted messages on the server and rejects missing quote targets', async t => {
     const valid = createHarness('client-2');
+    const read = t.mock.method(valid.store, 'readMessagesByRoom');
     valid.store.messages = [message({ id: 'quoted', username: 'Ada', content: 'original' })];
     let validResponse: { success: boolean; message?: Message } | undefined;
 
@@ -831,6 +832,7 @@ describe('message socket handlers', () => {
       validResponse = response;
     });
 
+    assert.deepEqual(read.mock.calls[0].arguments, ['room-1', ['quoted']]);
     assert.deepEqual(validResponse?.message?.replyTo, {
       messageId: 'quoted',
       username: 'Ada',
@@ -1129,6 +1131,19 @@ describe('message socket handlers', () => {
     ]);
   });
 
+  it('acknowledges a committed clear even when the subsequent cost read fails', async () => {
+    const { socket, store, io } = createHarness();
+    store.readRoomAICost = async () => { throw new Error('read failed'); };
+    const responses: unknown[] = [];
+    await socket.invoke('clear_room_messages', { roomId: 'room-1', confirmation: 'Room 1' },
+      (response: unknown) => responses.push(response));
+
+    assert.deepEqual(responses, [{ success: true }]);
+    assert.deepEqual(store.messages, []);
+    assert.deepEqual(socket.emitted, []);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
   it('does not expose a ghost clear when persistence throws', async () => {
     const failing = createHarness();
     failing.store.clearRoomMessages = async (roomId: string) => {
@@ -1136,8 +1151,11 @@ describe('message socket handlers', () => {
       throw new Error('clear failed');
     };
 
-    await failing.socket.invoke('clear_room_messages', { roomId: 'room-1', confirmation: 'Room 1' });
+    const responses: unknown[] = [];
+    await failing.socket.invoke('clear_room_messages', { roomId: 'room-1', confirmation: 'Room 1' },
+      (response: unknown) => responses.push(response));
 
+    assert.deepEqual(responses, [{ success: false, error: 'Failed to clear room messages' }]);
     assert.deepEqual(failing.store.clearedRooms, ['room-1']);
     assert.deepEqual(failing.io.roomEmits, []);
     assert.deepEqual(failing.socket.emitted, [{ event: 'error', args: [{ message: 'Failed to clear room messages' }] }]);

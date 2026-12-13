@@ -1,7 +1,7 @@
 import { getAIModelAccessError } from '../services/accountEntitlements';
 import { v4 as uuidv4 } from 'uuid';
 import type { AssistantRunClaim, AssistantRunProjectionResult, AssistantRunTerminalPayloadV1, RoomStore } from '../repositories/store';
-import { MAX_CONTEXT_MESSAGES, MAX_CONTEXT_TOKENS, normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
+import { MAX_CONTEXT_MESSAGES, normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
 import { calculateAICost, DEFAULT_SYSTEM_MESSAGE, getMessageAIModel, normalizeUsage, supportsChatImages } from '../services/aiModels';
 import { mergeA2UIPayloads, normalizeA2UIPayload } from '../services/a2uiPayload';
 import {
@@ -1028,7 +1028,7 @@ export function registerAIHandlers({
     data: AIRequestData,
     clientId: string,
     callback?: (response: Parameters<SendMessageAndAskAIAckCallback>[0] & { messageId?: string }) => void,
-    context?: { prompt: Message } | { history: Message[] },
+    context?: { prompt: Message } | { newContent: string },
   ) => {
     const { roomId, systemPrompt = DEFAULT_SYSTEM_MESSAGE, roleName = 'AI Assistant', editedMessageId, retryForMessageId } = data;
     const resolvedRoleName = roleName || 'AI Assistant';
@@ -1045,7 +1045,8 @@ export function registerAIHandlers({
       provider: selectedModel.provider,
     });
 
-    if (context && 'prompt' in context && context.prompt.codeAgentImageMessageIds?.length && !supportsChatImages(selectedModel)) {
+    const prompt = context && 'prompt' in context ? context.prompt : undefined;
+    if (prompt?.codeAgentImageMessageIds?.length && !supportsChatImages(selectedModel)) {
       callback?.({ success: false, error: IMAGE_MODEL_REQUIRED });
       return;
     }
@@ -1072,103 +1073,40 @@ export function registerAIHandlers({
     }
     const maxContextMessages = normalizeAIContextMessageLimit(data.maxContextMessages, MAX_CONTEXT_MESSAGES);
 
-    if (retryForMessageId) {
-      const retryTarget = await getRoomMessage(store, roomId, retryForMessageId);
-      if (!retryTarget) {
+    const targetId = retryForMessageId || editedMessageId;
+    if (targetId) {
+      const target = await getRoomMessage(store, roomId, targetId);
+      if (!target) {
         callback?.({ success: false, error: 'Message not found' });
         return;
       }
-      const retryAuth = await authorizeRoomAction({
+      if (target.codeAgentQueuedInput) {
+        callback?.({ success: false, error: 'Queued agent inputs must be edited from their queue controls' });
+        return;
+      }
+      const auth = await authorizeRoomAction({
         store,
         roomId,
         clientId,
-        action: { type: 'message.delete', message: retryTarget, now: getNow?.() },
+        action: { type: retryForMessageId ? 'message.delete' : 'message.edit', message: target, now: getNow?.() },
       });
-      if (!retryAuth.ok) {
-        callback?.({ success: false, error: retryAuth.message });
+      if (!auth.ok) {
+        callback?.({ success: false, error: auth.message });
         return;
       }
     }
 
-    if (editedMessageId) {
-      const editTarget = await getRoomMessage(store, roomId, editedMessageId);
-      if (!editTarget) {
-        callback?.({ success: false, error: 'Message not found' });
-        return;
-      }
-      const editAuth = await authorizeRoomAction({
-        store,
-        roomId,
-        clientId,
-        action: { type: 'message.edit', message: editTarget, now: getNow?.() },
-      });
-      if (!editAuth.ok) {
-        callback?.({ success: false, error: editAuth.message });
-        return;
-      }
-    }
-
+    // Appends and replacements read context under the room lock in their write transaction.
     let contextMessages: Message[] = [];
-    let historyUsedForContext: Message[] = [];
-
-    try {
-      if (context && 'prompt' in context) {
-        // The store fills in prior history under the same room lock as the prompt and placeholder.
-        historyUsedForContext = [context.prompt];
-      } else if (context) {
-        historyUsedForContext = context.history;
-      } else if (retryForMessageId || editedMessageId) {
-        const truncation = retryForMessageId
-          ? await store.truncateBeforeMessage(roomId, retryForMessageId)
-          : await store.truncateAfterMessage(roomId, editedMessageId!);
-        if (!truncation) {
-          openaiLogger.error('Failed to truncate AI history', { roomId, retryForMessageId, editedMessageId });
-          io.to(roomId).emit('ai_stream_error', {
-            messageId: aiMessageId,
-            error: 'Sorry, unable to update message history before generating a response.',
-            roomId,
-            persisted: false,
-          });
-          callback?.({ success: false, error: 'Unable to update message history before generating a response' });
-          return;
-        }
-        if (!truncation.targetFound) {
-          callback?.({ success: false, error: 'Message not found' });
-          return;
-        }
-        historyUsedForContext = truncation.messages;
-        io.to(truncation.room.creatorId).emit('room_updated', truncation.room);
-        notifyMessageHistoryInvalidated(roomId, retryForMessageId ? 'ai-retry-truncated' : 'ai-edit-truncated');
-      } else {
-        historyUsedForContext = (await store.readMessagePageByRoom(roomId, {
-          limit: Math.max(1, maxContextMessages),
-        })).messages;
+    if (!prompt && !targetId) {
+      try {
+        const page = await store.readMessagePageByRoom(roomId, { limit: Math.max(1, maxContextMessages) });
+        contextMessages = selectAIHistory(page.messages, { maxContextMessages }).contextMessages;
+      } catch (error) {
+        openaiLogger.error('Error loading/processing context messages', { error, roomId });
+        callback?.({ success: false, error: 'Unable to load durable AI context' });
+        return;
       }
-
-      const selection = selectAIHistory(historyUsedForContext, {
-        maxContextMessages,
-        maxContextTokens: MAX_CONTEXT_TOKENS,
-      });
-      contextMessages = selection.contextMessages;
-
-      if (historyUsedForContext.length === 0) {
-        openaiLogger.warn('History for context is empty after processing.', { roomId, editedMessageId, retryForMessageId });
-      }
-
-      if (selection.truncationReason === 'max-context') {
-        openaiLogger.debug('Applying MAX_CONTEXT limit to determined history', {
-          roomId,
-          originalCount: historyUsedForContext.length,
-          limitedCount: contextMessages.length,
-          contextTokenEstimate: selection.contextTokenEstimate,
-          maxContextMessages,
-          maxContextTokens: MAX_CONTEXT_TOKENS,
-        });
-      }
-    } catch (error) {
-      openaiLogger.error('Error loading/processing context messages', { error, roomId });
-      callback?.({ success: false, error: 'Unable to load durable AI context' });
-      return;
     }
 
     const initialAiMessage = createAIPlaceholderMessage({
@@ -1182,7 +1120,7 @@ export function registerAIHandlers({
       id: aiRunId,
       roomId,
       requestedByClientId: clientId,
-      userMessageId: context || retryForMessageId || editedMessageId ? contextMessages.at(-1)?.id : undefined,
+      userMessageId: prompt?.id,
       aiMessageId,
       status: 'queued' as const,
       modelId: selectedModel.id,
@@ -1208,8 +1146,9 @@ export function registerAIHandlers({
       availableAt: now,
     };
 
-    if (context && 'prompt' in context) {
-      const saved = await store.appendMessageIdempotent(context.prompt, { placeholder: initialAiMessage, run });
+    const assistant = { placeholder: initialAiMessage, run };
+    if (prompt) {
+      const saved = await store.appendMessageIdempotent(prompt, assistant);
       if (!saved) {
         callback?.({ success: false, error: 'Failed to save message' });
         return;
@@ -1227,6 +1166,30 @@ export function registerAIHandlers({
         return;
       }
       callback?.({ success: true, userMessage: saved.message, aiMessageId: saved.aiMessageId, aiStarted: true });
+    } else if (targetId) {
+      const edit = context && 'newContent' in context ? context : undefined;
+      const replacement = retryForMessageId
+        ? await store.truncateBeforeMessage(roomId, targetId, assistant)
+        : edit
+          ? await store.updateMessageAndTruncateAfter(roomId, targetId, edit.newContent, now, assistant)
+          : await store.truncateAfterMessage(roomId, targetId, assistant);
+      if (replacement?.imageModelRequired) {
+        callback?.({ success: false, error: IMAGE_MODEL_REQUIRED });
+        return;
+      }
+      if (replacement && !replacement.targetFound) {
+        callback?.({ success: false, error: 'Message not found' });
+        return;
+      }
+      if (!replacement?.aiMessageId) {
+        callback?.({ success: false, error: 'Unable to update message history before generating a response' });
+        return;
+      }
+
+      io.to(replacement.room.creatorId).emit('room_updated', replacement.room);
+      notifyMessageHistoryInvalidated(roomId, retryForMessageId
+        ? 'ai-retry-truncated' : edit ? 'edit-and-ask-truncated' : 'ai-edit-truncated');
+      callback?.({ success: true, messageId: replacement.aiMessageId });
     } else {
       const recorded = await store.createAssistantRunWithMessage?.(initialAiMessage, run);
       if (!recorded) {
@@ -1601,8 +1564,18 @@ export function registerAIHandlers({
     }
 
     const room = await store.getRoomById(data.roomId);
-    const isCodeAgentRoom = room?.type === 'codeAgent';
-    if (isCodeAgentRoom && !codeAgentSessionService) {
+    if (room?.type !== 'codeAgent') {
+      await startChatAIResponse({
+        roomId: data.roomId,
+        systemPrompt: data.systemPrompt,
+        roleName: data.roleName,
+        model: data.model,
+        maxContextMessages: data.maxContextMessages,
+        editedMessageId: data.messageId,
+      }, clientId, callback, { newContent: data.newContent });
+      return;
+    }
+    if (!codeAgentSessionService) {
       callback?.({ success: false, error: 'Workspace is unavailable' });
       return;
     }
@@ -1628,8 +1601,8 @@ export function registerAIHandlers({
       return;
     }
 
-    const messagesBeforeEdit = isCodeAgentRoom ? await store.readMessagesByRoom(data.roomId) : [];
-    const requestedMode = isCodeAgentRoom ? findNextCodeAgentTurnMode(messagesBeforeEdit, data.messageId) : undefined;
+    const messagesBeforeEdit = await store.readMessagesByRoom(data.roomId);
+    const requestedMode = findNextCodeAgentTurnMode(messagesBeforeEdit, data.messageId);
     const editResult = await store.updateMessageAndTruncateAfter(data.roomId, data.messageId, data.newContent);
     if (!editResult) {
       callback?.({ success: false, error: 'Failed to save edited message' });
@@ -1644,30 +1617,19 @@ export function registerAIHandlers({
     io.to(editResult.room.creatorId).emit('room_updated', editResult.room);
     notifyMessageHistoryInvalidated(data.roomId, 'edit-and-ask-truncated');
 
-    if (isCodeAgentRoom) {
-      await codeAgentSessionService!.startTurn(buildCodeAgentTurnInput({
-        roomId: data.roomId,
-        clientId,
-        selectedModel: normalizeAIModel(data.model),
-        codexModel: data.codexModel,
-        codexReasoningEffort: data.codexReasoningEffort,
-        codexPermissionMode: data.codexPermissionMode,
-        codexServiceTier: data.codexServiceTier,
-        maxContextMessages: data.maxContextMessages,
-        socket,
-        requestedMode,
-        promptMessage: editResult.updatedMessage,
-      }), callback);
-      return;
-    }
-
-    await startChatAIResponse({
+    await codeAgentSessionService.startTurn(buildCodeAgentTurnInput({
       roomId: data.roomId,
-      systemPrompt: data.systemPrompt,
-      roleName: data.roleName,
-      model: data.model,
+      clientId,
+      selectedModel: normalizeAIModel(data.model),
+      codexModel: data.codexModel,
+      codexReasoningEffort: data.codexReasoningEffort,
+      codexPermissionMode: data.codexPermissionMode,
+      codexServiceTier: data.codexServiceTier,
       maxContextMessages: data.maxContextMessages,
-    }, clientId, callback, { history: editResult.messages });
+      socket,
+      requestedMode,
+      promptMessage: editResult.updatedMessage,
+    }), callback);
   });
 
   // A2UI follow-up wiring: when the user interacts with a component whose action the

@@ -330,12 +330,11 @@ export interface MessageTruncateResult {
   room: Room;
   messages: Message[];
   targetFound: boolean;
+  aiMessageId?: string;
+  imageModelRequired?: boolean;
 }
 
-export interface MessageUpdateAndTruncateResult {
-  room: Room;
-  messages: Message[];
-  targetFound: boolean;
+export interface MessageUpdateAndTruncateResult extends MessageTruncateResult {
   updatedMessage?: Message;
 }
 
@@ -873,9 +872,9 @@ export interface DurableRoomStore {
   deleteCodeAgentQueuedMessage?(roomId: string, messageId: string, expectedState?: CodeAgentQueueState): Promise<MessageDeleteResult | null>;
   findRoomsWithQueuedCodeAgentMessages?(): Promise<string[]>;
   deleteMessageById(roomId: string, messageId: string): Promise<MessageDeleteResult | null>;
-  truncateBeforeMessage(roomId: string, messageId: string): Promise<MessageTruncateResult | null>;
-  truncateAfterMessage(roomId: string, messageId: string): Promise<MessageTruncateResult | null>;
-  updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string): Promise<MessageUpdateAndTruncateResult | null>;
+  truncateBeforeMessage(roomId: string, messageId: string, assistant?: ChatPromptRun): Promise<MessageTruncateResult | null>;
+  truncateAfterMessage(roomId: string, messageId: string, assistant?: ChatPromptRun): Promise<MessageTruncateResult | null>;
+  updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string, assistant?: ChatPromptRun): Promise<MessageUpdateAndTruncateResult | null>;
   saveMessageHistory(roomId: string, messages: Message[]): Promise<Room | null>;
   clearRoomMessages(roomId: string): Promise<number>;
   readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]>;
@@ -1411,24 +1410,24 @@ export class CompositeRoomStore implements RoomStore {
     return result;
   }
 
-  async truncateBeforeMessage(roomId: string, messageId: string) {
-    const result = await this.durableStore.truncateBeforeMessage(roomId, messageId);
+  async truncateBeforeMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
+    const result = await this.durableStore.truncateBeforeMessage(roomId, messageId, assistant);
     if (result?.targetFound) {
       await this.invalidateRoomMessagesCache(roomId);
     }
     return result;
   }
 
-  async truncateAfterMessage(roomId: string, messageId: string) {
-    const result = await this.durableStore.truncateAfterMessage(roomId, messageId);
+  async truncateAfterMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
+    const result = await this.durableStore.truncateAfterMessage(roomId, messageId, assistant);
     if (result?.targetFound) {
       await this.invalidateRoomMessagesCache(roomId);
     }
     return result;
   }
 
-  async updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string) {
-    const result = await this.durableStore.updateMessageAndTruncateAfter(roomId, messageId, newContent, updatedAt);
+  async updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string, assistant?: ChatPromptRun) {
+    const result = await this.durableStore.updateMessageAndTruncateAfter(roomId, messageId, newContent, updatedAt, assistant);
     if (result?.targetFound) {
       await this.invalidateRoomMessagesCache(roomId);
     }

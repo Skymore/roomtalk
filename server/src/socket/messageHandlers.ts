@@ -449,8 +449,7 @@ export function registerMessageHandlers({ io, socket, store, socketLogger, resol
 
     let replyTo;
     if (messageData.replyToMessageId) {
-      const roomMessages = await store.readMessagesByRoom(messageData.roomId);
-      const quotedMessage = roomMessages.find(message => message.id === messageData.replyToMessageId);
+      const quotedMessage = await getRoomMessage(store, messageData.roomId, messageData.replyToMessageId);
       if (!quotedMessage) {
         callback?.({ success: false, error: 'Quoted message not found' });
         return;
@@ -733,13 +732,18 @@ export function registerMessageHandlers({ io, socket, store, socketLogger, resol
       } else {
         socketLogger.debug('No messages to clear or key did not exist', { socketId: socket.id, clientId, roomId });
       }
-
-      io.to(roomId).emit('ai_cost_total', await store.readRoomAICost(roomId));
-      callback?.({ success: true });
     } catch (error) {
       socketLogger.error('Error clearing room messages from store', { error, socketId: socket.id, clientId, roomId });
       socket.emit('error', { message: 'Failed to clear room messages' });
       callback?.({ success: false, error: 'Failed to clear room messages' });
+      return;
+    }
+
+    callback?.({ success: true });
+    try {
+      io.to(roomId).emit('ai_cost_total', await store.readRoomAICost(roomId));
+    } catch (error) {
+      socketLogger.error('Failed to load room AI cost after clearing messages', { error, socketId: socket.id, clientId, roomId });
     }
   });
 

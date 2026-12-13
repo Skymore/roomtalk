@@ -11,7 +11,9 @@ flowchart TD
   Check -->|新提问| Save["事务内按 clientMessageId 去重并写入提问"]
   Save -->|重复| Existing["返回原消息，本次不再启动"]
   Save -->|首次| Run["同一事务内截取上下文并写入占位、任务、事件和待派发记录"]
-  Check -->|已有历史| History["截取历史，事务写入占位、任务、事件和待派发记录"]
+  Check -->|直接提问| History["截取历史，事务写入占位、任务、事件和待派发记录"]
+  Check -->|编辑或重试| Replace["同一事务内修改历史并写入替代任务及待派发记录"]
+  Replace --> Relay
   History --> Relay
   Run --> Relay["TaskDispatchRelay → BullMQ"]
   Relay --> Worker["ai-worker 领取带代次的租约并调用模型"]
@@ -37,15 +39,15 @@ flowchart TD
 - 图片和引用消息按房间与消息 ID 查询，局部查询绕过整房间消息缓存。上下文和消息分页只加载本页所需的媒体元数据。
 - [aiHandlers](../server/src/socket/aiHandlers.ts) 处理 `send_message_and_ask_ai`。同一房间、同一发送者和同一 `clientMessageId` 命中原消息时，只确认原消息。本次回执的 `aiStarted: false` 表示本次没有新启动任务，不能据此判断原任务是否已完成。主动再问一次用新的请求。
 - 普通聊天和 A2UI 跟进通过 `appendMessageIdempotent` 在同一房间锁和事务下保存提问、截取历史、创建占位消息和任务。进程在提交前退出会整体回滚。如果明确捕获创建任务失败，回滚到保存点并单独提交提问，回执带 `aiError`。工作区仍分两步保存提问和启动轮次。
-- `ask_ai` 使用已有历史。重试会按目标截断，目标在鉴权后消失则停止。`edit_message_and_ask_ai` 先校验编辑权限并更新历史。普通聊天带新提问或 A2UI 跟进时，以刚保存的消息为截止点。上下文条数包含本次提问，设为 0 或 1 时只用当前提问。
+- `ask_ai` 使用已有历史。普通聊天重试和 `edit_message_and_ask_ai` 先检查权限和模型资格，再锁定房间，按目标截取历史。目标消失时停止。历史变更与替代任务一同提交，入队前失败会保留原提问、回答、附件和房间事件。入队后模型生成失败仍写入错误消息。普通聊天带新提问或 A2UI 跟进时，以刚保存的消息为截止点。上下文条数包含本次提问，设为 0 或 1 时只用当前提问。
 
 ## 普通聊天的执行和恢复
 
-1. [PostgresStore](../server/src/repositories/postgresStore.ts) 固化模型、角色和上下文。基于已有历史提问时走 `createAssistantRunWithMessage`。事务提交后服务端确认启动，并唤醒 [派发器](../server/src/services/taskDispatchRelay.ts)。队列只携带版本和 `runId`，以 `runId` 作为任务 ID。派发失败由数据库待派发记录重试，已派发但队列任务丢失时由 [对账器](../server/src/services/assistantRunQueueReconciler.ts) 修复。
+1. [PostgresStore](../server/src/repositories/postgresStore.ts) 固化模型、角色和上下文。不修改历史的 `ask_ai` 走 `createAssistantRunWithMessage`。事务提交后服务端确认启动，并唤醒 [派发器](../server/src/services/taskDispatchRelay.ts)。队列只携带版本和 `runId`，以 `runId` 作为任务 ID。派发失败由数据库待派发记录重试，已派发但队列任务丢失时由 [对账器](../server/src/services/assistantRunQueueReconciler.ts) 修复。
 2. [Worker](../server/src/aiWorker.ts) 先按模型提供商申请并发额度，再通过 [processAssistantRunJob](../server/src/services/assistantRunBullProcessor.ts) 原子领取任务，定期续租。旧代次失去写入权。进入执行阶段时重新检查模型使用资格，再由 `executeAssistantRun` 调用模型。若外部模型已接受请求而进程在暂存结果前退出，恢复时仍可能重复调用外部模型。
 3. 带图时，Worker 校验本轮提问与请求者、图片所属房间、上传者和格式。只为本次提问引用的 JPEG、PNG、WebP 或 GIF 生成 15 分钟有效的 HTTPS 读取地址。[messageDomain](../server/src/services/messageDomain.ts) 按选择顺序构造 `image_url` 或 Anthropic `image` 内容块。其他历史媒体仅保留文字标签。请求快照保存消息 ID，供应商报错也会去除临时地址。
 4. [事件桥](../server/src/services/assistantRunEvents.ts) 按目标顺序交付。等待同一房间鉴权时到达的片段留给下一批重新鉴权。浏览器通过 [AITransientStreamGate](../client-heroui/src/utils/aiTransientStreamGate.ts) 过滤旧代次和重复序号。[useRoomMessageEvents](../client-heroui/src/hooks/useRoomMessageEvents.ts) 暂存早于占位消息的片段，重连时通过持久房间事件或快照校准。
-5. `stageAssistantRunTerminal` 把结果暂存在 `finalizing`。遇到短暂断连、超时、死锁或序列化冲突时，当前 Worker 等待 250 毫秒，用同一代次的结果重试暂存一次。若首次提交成功但回执丢失，复用已暂存结果。随后 `projectAssistantRunTerminal` 在事务内更新消息、运行状态和费用。首次写最终消息失败时通知 `persisted: false`，队列重试只处理暂存结果，跳过模型并发额度申请。已提交后，单条临时通知失败不会触发重新生成，也不会阻断后续完成和费用通知。
+5. `stageAssistantRunTerminal` 把结果暂存在 `finalizing`。遇到短暂断连、超时、死锁或序列化冲突时，当前 Worker 等待 250 毫秒，用同一代次的结果重试暂存一次。若首次提交成功但回执丢失，复用已暂存结果。随后 `projectAssistantRunTerminal` 在事务内更新消息、运行状态和费用。首次写最终消息失败时通知 `persisted: false`，队列重试只处理暂存结果，跳过模型并发额度申请。投影先锁房间再锁任务，与删除消息时的锁顺序一致。已提交后，单条临时通知失败不会触发重新生成，也不会阻断后续完成和费用通知。
 
 ## 工作区的执行和恢复
 

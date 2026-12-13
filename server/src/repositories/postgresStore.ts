@@ -1,5 +1,6 @@
 import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
-import type { ChatPromptRun } from './store';
+import { supportsChatImages } from '../services/aiModels';
+import type { ChatPromptRun, MessageUpdateAndTruncateResult } from './store';
 import {PersonalAgentTaskControlError} from './store';
 import type { PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest } from '../types';
@@ -2126,6 +2127,37 @@ export class PostgresStore implements DurableRoomStore {
     return result?.room || null;
   }
 
+  // Read only the retained context, under the transaction's room lock. An
+  // explicit prompt always occupies the last slot, even with history disabled.
+  private async readChatHistory(
+    client: PostgresClient, roomId: string, position: number, limit: number | undefined, prompt?: Message,
+  ) {
+    const count = Math.max(1, normalizeAIContextMessageLimit(limit)) - (prompt ? 1 : 0);
+    const prior = count ? await client.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} FROM room_messages
+       WHERE room_id = $1 AND position < $2 ORDER BY position DESC LIMIT $3`,
+      [roomId, position, count],
+    ) : null;
+    const history = prior?.rows.length
+      ? orderMessageBatches(await this.attachMediaAssetsWithQueryable(client, roomId, prior.rows.reverse().map(mapMessage)))
+      : [];
+    if (prompt) history.push(prompt);
+    return history;
+  }
+
+  private async queueChatHistory(client: PostgresClient, assistant: ChatPromptRun, history: Message[], position: number) {
+    const { placeholder, run } = assistant;
+    if (!run.requestPayload) throw new Error('Missing assistant request');
+    const { contextMessages } = selectAIHistory(history, { maxContextMessages: run.maxContextMessages });
+    const queued = {
+      ...run,
+      userMessageId: contextMessages.at(-1)?.id,
+      requestPayload: { ...run.requestPayload, contextMessages },
+    };
+    this.validateAssistantRun(placeholder, queued);
+    return this.insertAssistantRun(client, placeholder, queued, position);
+  }
+
   async appendMessageIdempotent(message: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null> {
     try {
       return await this.transaction(async client => {
@@ -2174,24 +2206,12 @@ export class PostgresStore implements DurableRoomStore {
           // Keep an explicitly rejected prompt visible, but never commit half a run on process loss.
           await client.query('SAVEPOINT chat_prompt');
           try {
-            const { placeholder, run } = assistant;
-            if (run.userMessageId !== prompt.id || run.roomId !== prompt.roomId ||
-              run.requestedByClientId !== prompt.clientId || !run.requestPayload) {
+            const { run } = assistant;
+            if (run.userMessageId !== prompt.id || run.roomId !== prompt.roomId || run.requestedByClientId !== prompt.clientId) {
               throw new Error('Assistant run does not match the saved prompt');
             }
-            const limit = normalizeAIContextMessageLimit(run.maxContextMessages);
-            const prior = limit > 1 ? await client.query<MessageRow>(
-              `SELECT ${MESSAGE_COLUMNS} FROM room_messages
-               WHERE room_id = $1 AND position < $2 ORDER BY position DESC LIMIT $3`,
-              [prompt.roomId, position, limit - 1],
-            ) : null;
-            const history = prior?.rows.length
-              ? orderMessageBatches(await this.attachMediaAssetsWithQueryable(client, prompt.roomId, prior.rows.reverse().map(mapMessage)))
-              : [];
-            const { contextMessages } = selectAIHistory([...history, prompt], { maxContextMessages: limit });
-            const queued = { ...run, requestPayload: { ...run.requestPayload, contextMessages } };
-            this.validateAssistantRun(placeholder, queued);
-            const created = await this.insertAssistantRun(client, placeholder, queued, position + 1);
+            const history = await this.readChatHistory(client, prompt.roomId, position, run.maxContextMessages, prompt);
+            const created = await this.queueChatHistory(client, assistant, history, position + 1);
             return { room: created.room, message: prompt, inserted: true, aiMessageId: created.message.id };
           } catch (error) {
             await client.query('ROLLBACK TO SAVEPOINT chat_prompt');
@@ -2875,54 +2895,78 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
-  private async truncateMessages(roomId: string, messageId: string, mode: 'before' | 'after') {
+  private async truncateMessages(
+    roomId: string,
+    messageId: string,
+    mode: 'before' | 'after',
+    assistant?: ChatPromptRun,
+    edit?: { content: string; updatedAt: string },
+  ): Promise<MessageUpdateAndTruncateResult | null> {
     let orphanedObjectKeys: string[] = [];
     try {
       const result = await this.transaction(async client => {
         const room = await client.query<RoomRow>(
           `SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1 FOR UPDATE`,
-          [roomId]
+          [roomId],
         );
-        if (room.rows.length === 0) {
-          this.logger.warn('Cannot truncate messages for missing PostgreSQL room', { roomId, messageId, mode });
-          return null;
-        }
-
-        const target = await client.query<{ position: number | string }>(
-          'SELECT position FROM room_messages WHERE room_id = $1 AND id = $2',
-          [roomId, messageId]
+        if (!room.rows.length) return null;
+        const target = await client.query<MessageRow>(
+          `SELECT ${MESSAGE_COLUMNS} FROM room_messages WHERE room_id = $1 AND id = $2`,
+          [roomId, messageId],
         );
-        if (target.rows.length === 0) {
-          const messages = await this.readMessagesByRoomInTransaction(client, roomId);
+        if (!target.rows.length) {
+          const messages = assistant ? [] : await this.readMessagesByRoomInTransaction(client, roomId);
           return { room: mapRoom(room.rows[0]), messages, targetFound: false };
         }
 
-        const operator = mode === 'before' ? '>=' : '>';
-        // Strand-free order: drop the asset rows for the doomed messages before
-        // the messages themselves are removed.
+        const position = Number(target.rows[0].position);
+        const history = assistant ? await this.readChatHistory(
+          client, roomId, position, assistant.run.maxContextMessages,
+          mode === 'after' ? mapMessage(target.rows[0]) : undefined,
+        ) : undefined;
+        if (assistant) {
+          const { run } = assistant;
+          if (run.roomId !== roomId || !run.requestPayload) throw new Error('Invalid replacement request');
+          const prompt = history?.at(-1);
+          if (prompt?.codeAgentImageMessageIds?.length && prompt.clientId === run.requestedByClientId
+            && !supportsChatImages(run.requestPayload.model)) {
+            return { room: mapRoom(room.rows[0]), messages: [], targetFound: true, imageModelRequired: true };
+          }
+        }
+
+        let updatedMessage: Message | undefined;
+        if (edit) {
+          const updated = await client.query<MessageRow>(
+            `UPDATE room_messages SET content = $3, updated_at = $4, ui_payload = NULL
+             WHERE room_id = $1 AND id = $2 RETURNING ${MESSAGE_COLUMNS}`,
+            [roomId, messageId, edit.content, edit.updatedAt],
+          );
+          if (!updated.rows.length) throw new Error('Missing message during edit');
+          updatedMessage = mapMessage(updated.rows[0]);
+          if (history) history[history.length - 1] = updatedMessage;
+        }
+
+        const nextPosition = mode === 'before' ? position : position + 1;
+        // Delete assets before the FK clears message_id. Object deletion must wait for commit.
         const orphaned = await client.query<{ object_key: string }>(
           `DELETE FROM media_assets
           WHERE room_id = $1 AND message_id IN (
-            SELECT id FROM room_messages WHERE room_id = $1 AND position ${operator} $2
-          )
-          RETURNING object_key`,
-          [roomId, Number(target.rows[0].position)]
+            SELECT id FROM room_messages WHERE room_id = $1 AND position >= $2
+          ) RETURNING object_key`,
+          [roomId, nextPosition],
         );
         orphanedObjectKeys = orphaned.rows.map(row => row.object_key);
+        await client.query('DELETE FROM room_messages WHERE room_id = $1 AND position >= $2', [roomId, nextPosition]);
 
-        await client.query(
-          `DELETE FROM room_messages WHERE room_id = $1 AND position ${operator} $2`,
-          [roomId, Number(target.rows[0].position)]
-        );
-
-        const updatedRoom = await this.updateRoomLastActivityFromMessages(client, roomId, toIsoString(room.rows[0].created_at));
-        if (!updatedRoom) {
-          return null;
+        // A replacement must either queue successfully or roll back the entire edit and deletion.
+        if (assistant && history) {
+          const created = await this.queueChatHistory(client, assistant, history, nextPosition);
+          return { room: created.room, messages: history, updatedMessage, targetFound: true, aiMessageId: created.message.id };
         }
-
+        const updatedRoom = await this.updateRoomLastActivityFromMessages(client, roomId, toIsoString(room.rows[0].created_at));
+        if (!updatedRoom) throw new Error('Lost room during history truncation');
         const messages = await this.readMessagesByRoomInTransaction(client, roomId);
-        this.logger.debug('Messages truncated in PostgreSQL', { roomId, messageId, mode, count: messages.length });
-        return { room: updatedRoom, messages, targetFound: true };
+        return { room: updatedRoom, messages, targetFound: true, ...(updatedMessage ? { updatedMessage } : {}) };
       });
 
       await this.deleteOrphanedMediaObjects(orphanedObjectKeys);
@@ -2933,86 +2977,18 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
-  truncateBeforeMessage(roomId: string, messageId: string) {
-    return this.truncateMessages(roomId, messageId, 'before');
+  truncateBeforeMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
+    return this.truncateMessages(roomId, messageId, 'before', assistant);
   }
 
-  truncateAfterMessage(roomId: string, messageId: string) {
-    return this.truncateMessages(roomId, messageId, 'after');
+  truncateAfterMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
+    return this.truncateMessages(roomId, messageId, 'after', assistant);
   }
 
-  async updateMessageAndTruncateAfter(roomId: string, messageId: string, updatedContent: string, updatedAt = new Date().toISOString()) {
-    let orphanedObjectKeys: string[] = [];
-    try {
-      const result = await this.transaction(async client => {
-        const room = await client.query<RoomRow>(
-          `SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1 FOR UPDATE`,
-          [roomId]
-        );
-        if (room.rows.length === 0) {
-          this.logger.warn('Cannot update and truncate message for missing PostgreSQL room', { roomId, messageId });
-          return null;
-        }
-
-        const target = await client.query<{ position: number | string }>(
-          'SELECT position FROM room_messages WHERE room_id = $1 AND id = $2',
-          [roomId, messageId]
-        );
-        if (target.rows.length === 0) {
-          const messages = await this.readMessagesByRoomInTransaction(client, roomId);
-          return { room: mapRoom(room.rows[0]), messages, targetFound: false };
-        }
-
-        const updated = await client.query<MessageRow>(
-          `UPDATE room_messages
-          SET content = $3,
-            updated_at = $4,
-            ui_payload = NULL
-          WHERE room_id = $1 AND id = $2
-          RETURNING ${MESSAGE_COLUMNS}`,
-          [roomId, messageId, updatedContent, updatedAt]
-        );
-        if (updated.rows.length === 0) {
-          return null;
-        }
-
-        // Drop asset rows for the truncated tail before deleting those messages.
-        const orphaned = await client.query<{ object_key: string }>(
-          `DELETE FROM media_assets
-          WHERE room_id = $1 AND message_id IN (
-            SELECT id FROM room_messages WHERE room_id = $1 AND position > $2
-          )
-          RETURNING object_key`,
-          [roomId, Number(target.rows[0].position)]
-        );
-        orphanedObjectKeys = orphaned.rows.map(row => row.object_key);
-
-        await client.query(
-          'DELETE FROM room_messages WHERE room_id = $1 AND position > $2',
-          [roomId, Number(target.rows[0].position)]
-        );
-
-        const updatedRoom = await this.updateRoomLastActivityFromMessages(client, roomId, toIsoString(room.rows[0].created_at));
-        if (!updatedRoom) {
-          return null;
-        }
-
-        const messages = await this.readMessagesByRoomInTransaction(client, roomId);
-        this.logger.debug('Message updated and history truncated in PostgreSQL', { roomId, messageId, count: messages.length });
-        return {
-          room: updatedRoom,
-          messages,
-          targetFound: true,
-          updatedMessage: mapMessage(updated.rows[0]),
-        };
-      });
-
-      await this.deleteOrphanedMediaObjects(orphanedObjectKeys);
-      return result;
-    } catch (error) {
-      this.logger.error('Error updating and truncating message in PostgreSQL', { error, roomId, messageId });
-      return null;
-    }
+  updateMessageAndTruncateAfter(
+    roomId: string, messageId: string, content: string, updatedAt = new Date().toISOString(), assistant?: ChatPromptRun,
+  ) {
+    return this.truncateMessages(roomId, messageId, 'after', assistant, { content, updatedAt });
   }
 
   async saveMessageHistory(roomId: string, messages: Message[]): Promise<Room | null> {
@@ -3055,7 +3031,13 @@ export class PostgresStore implements DurableRoomStore {
     let orphanedCheckpointObjectKeys: string[] = [];
     try {
       const deleted = await this.transaction(async client => {
-        // Clearing removes every message, so every asset in the room is orphaned.
+        // Lock the room before collecting assets, just as appends lock it before
+        // inserting messages. A concurrent append must be entirely in or out of the clear.
+        await client.query(
+          'UPDATE rooms SET code_agent_workspace_revision_id = NULL WHERE id = $1',
+          [roomId],
+        );
+
         const orphaned = await client.query<{ object_key: string }>(
           'DELETE FROM media_assets WHERE room_id = $1 RETURNING object_key',
           [roomId]
@@ -3072,10 +3054,6 @@ export class PostgresStore implements DurableRoomStore {
         );
         orphanedCheckpointObjectKeys = checkpoints.rows.map(row => row.object_key);
 
-        await client.query(
-          'UPDATE rooms SET code_agent_workspace_revision_id = NULL WHERE id = $1',
-          [roomId],
-        );
         await client.query('DELETE FROM code_agent_workspace_revisions WHERE room_id = $1', [roomId]);
         await client.query('DELETE FROM personal_agent_browser_sessions WHERE room_id = $1', [roomId]);
         await client.query('DELETE FROM room_agent_turns WHERE room_id = $1', [roomId]);
@@ -3098,7 +3076,7 @@ export class PostgresStore implements DurableRoomStore {
       return deleted;
     } catch (error) {
       this.logger.error('Error clearing PostgreSQL room messages', { error, roomId });
-      return 0;
+      throw error;
     }
   }
 
@@ -5346,6 +5324,12 @@ export class PostgresStore implements DurableRoomStore {
     claim: AssistantRunClaimToken,
   ): Promise<AssistantRunProjectionResult> {
     return this.transaction(async client => {
+      // Deleting or truncating messages takes the room lock first, then cancels
+      // runs via a delete trigger. Lock in the same order before checking the lease.
+      await client.query(
+        'SELECT id FROM rooms WHERE id = (SELECT room_id FROM assistant_runs WHERE id = $1) FOR UPDATE',
+        [runId],
+      );
       const locked = await client.query<AssistantRunRow>(
         `SELECT ${ASSISTANT_RUN_COLUMNS}
         FROM assistant_runs

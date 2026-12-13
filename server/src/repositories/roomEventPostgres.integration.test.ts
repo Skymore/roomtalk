@@ -4,10 +4,11 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { MediaAsset, Message, Room, RoomAgentTurn } from '../types';
 import { createPostgresPool } from './postgresPool';
 import { POSTGRES_MIGRATIONS, POSTGRES_SCHEMA_SQL } from './postgresSchema';
-import { PostgresPool, PostgresStore } from './postgresStore';
+import { PostgresClient, PostgresPool, PostgresStore } from './postgresStore';
 import { getAIStreamFence, getAIStreamOwnerId, withAIStreamRecoveryMetadata } from '../services/aiStreamRecovery';
 import { PostgresMigrationTarget, RedisDurableGlobalData } from '../scripts/migrateRedisToPostgres';
 import {
+  type ChatPromptRun,
   RoomEventCursorAheadError,
   RoomEventCursorExpiredError,
   RoomEventPayloadInvalidError,
@@ -157,6 +158,44 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
   after(async () => {
     await pool?.end?.();
   });
+
+  // Make the second transaction reach the first writer's lock before allowing
+  // the writer to continue. Avoid relying on relative query timings.
+  const raceRoomWrite = async <T>(
+    roomId: string,
+    write: (client: PostgresClient) => Promise<void>,
+    concurrent: () => Promise<T>,
+  ): Promise<T> => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM rooms WHERE id = $1 FOR UPDATE', [roomId]);
+      const finish = async () => {
+        const deadline = Date.now() + 5000;
+        while (true) {
+          const blocked = await client.query(
+            `SELECT 1 FROM pg_locks WHERE locktype = 'transactionid'
+             AND transactionid = pg_current_xact_id()::xid AND NOT granted`,
+          );
+          if (blocked.rows.length) break;
+          assert.ok(Date.now() < deadline, 'expected a concurrent writer waiting for the room lock');
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        await write(client);
+        await client.query('COMMIT');
+      };
+      const competing = Promise.allSettled([concurrent()]);
+      await finish();
+      const [result] = await competing;
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
 
   const createFundedAssistantRun: PostgresStore['createAssistantRunWithMessage'] = async (placeholder, run) => {
     if (!(await store.getAccountByClientId(run.requestedByClientId))) {
@@ -394,6 +433,23 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
         .map(event => event.payload.turns?.[0]?.status),
       ['running', 'complete'],
     );
+  });
+
+  it('clears media that commits while the room clear is waiting for its lock', async () => {
+    const roomId = 'media-concurrent-clear';
+    assert.ok(await store.saveRoom(room(roomId)));
+    const removed = await raceRoomWrite(roomId, async client => {
+      await client.query(
+        `INSERT INTO room_messages (id, room_id, client_id, content, timestamp, message_type, position)
+         VALUES ('photo', $1, 'event-test-owner', 'asset-photo', NOW(), 'media', 0)`, [roomId],
+      );
+      await client.query(
+        `INSERT INTO media_assets (id, room_id, message_id, object_key, kind, mime_type, byte_size, created_at)
+         VALUES ('asset-photo', $1, 'photo', 'photo.png', 'image', 'image/png', 123, NOW())`, [roomId],
+      );
+    }, () => store.clearRoomMessages(roomId));
+    assert.equal(removed, 1);
+    assert.deepEqual(await store.readMediaAssetsByRoom(roomId), []);
   });
 
   it('loads only requested room messages with media resolved by message or asset ID', async () => {
@@ -1909,6 +1965,104 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       ['older', 'recent', first.message.id, first.aiMessageId, 'prompt-collision']);
   });
 
+  const replacementRun = (roomId: string, id: string): ChatPromptRun => ({
+    placeholder: message(roomId, id, {
+      clientId: 'ai_assistant', messageType: 'ai', content: '', status: 'streaming', aiModel: assistantMessageModel,
+    }),
+    run: {
+      id, roomId, requestedByClientId: 'event-test-owner', aiMessageId: id, status: 'queued',
+      modelId: 'test-model', apiModel: 'test-model', provider: 'openai', requestPayload: assistantRequest(roomId),
+      maxContextMessages: 1, createdAt, queuedAt: createdAt, updatedAt: createdAt,
+      generation: 0, attempt: 0, availableAt: createdAt,
+    },
+  });
+
+  it('rolls back edit, asset removal, cancellation and events when a replacement cannot queue', async () => {
+    const roomId = 'replacement-rollback';
+    await store.saveRoom(room(roomId));
+    await store.appendMessage(message(roomId, 'original'));
+    const old = replacementRun(roomId, 'first-answer');
+    assert.ok(await createFundedAssistantRun(old.placeholder, old.run));
+    await store.appendMediaMessageWithAsset(message(roomId, 'tail'), mediaAsset(roomId, 'tail'));
+    const head = await store.readRoomEventHead(roomId);
+    const conflict = replacementRun(roomId, 'new-answer');
+    conflict.run.id = old.run.id;
+
+    assert.equal(await store.updateMessageAndTruncateAfter(roomId, 'original', 'changed', createdAt, conflict), null);
+    assert.equal(await store.truncateBeforeMessage(roomId, 'first-answer', conflict), null);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+    assert.equal((await store.getAssistantRun(old.run.id))?.status, 'queued');
+    const history = await store.readMessagesByRoom(roomId);
+    assert.deepEqual(history.map(item => item.id), ['original', 'first-answer', 'tail']);
+    assert.equal(history[0].content, 'original');
+    assert.equal(history[2].mediaAsset?.id, 'asset-tail');
+
+    const replacement = replacementRun(roomId, 'new-answer');
+    const edit = await store.updateMessageAndTruncateAfter(roomId, 'original', 'changed', createdAt, replacement);
+    assert.equal(edit?.aiMessageId, 'new-answer');
+    assert.equal((await store.getAssistantRun(old.run.id))?.status, 'cancelled');
+    const queued = await store.getAssistantRun(replacement.run.id);
+    assert.equal(queued?.userMessageId, 'original');
+    assert.deepEqual(queued?.requestPayload?.contextMessages.map(item => item.content), ['changed']);
+    const { events } = await store.readRoomEvents(roomId, { afterSeq: head, limit: 10 });
+    assert.deepEqual(events.map(event => event.seq), events.map((_, index) => head + index + 1));
+    const changed = events.flatMap(event => event.payload.messages || []);
+    assert.deepEqual(changed.map(item => item.id), ['original', 'new-answer']);
+    assert.deepEqual(events.filter(event => event.type === 'messages.deleted')
+      .flatMap(event => event.payload.messageIds || []).sort(), ['first-answer', 'tail']);
+  });
+
+  it('does not discard the old answer if credits run out after the socket check', async () => {
+    const roomId = 'replacement-credit-check';
+    await store.saveRoom(room(roomId));
+    await store.appendMessage(message(roomId, 'prompt'));
+    const old = replacementRun(roomId, 'old');
+    assert.ok(await createFundedAssistantRun(old.placeholder, old.run));
+    const head = await store.readRoomEventHead(roomId);
+    await pool.query(
+      'UPDATE account_credit_balances SET available_usd = 0, monthly_credit_remaining_usd = 0 WHERE account_id = $1',
+      ['account:event-test-owner'],
+    );
+    assert.equal(await store.truncateBeforeMessage(roomId, 'old', replacementRun(roomId, 'retry')), null);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+    assert.equal((await store.getAssistantRun('old'))?.status, 'queued');
+    assert.equal(await store.getAssistantRun('retry'), null);
+  });
+
+  it('queues one replacement for concurrent retries and retains only the configured context', async () => {
+    const roomId = 'replacement-retry';
+    await store.saveRoom(room(roomId));
+    await store.appendMessage(message(roomId, 'earlier'));
+    await store.appendMessage(message(roomId, 'prompt'));
+    const old = replacementRun(roomId, 'old');
+    assert.ok(await createFundedAssistantRun(old.placeholder, old.run));
+    const results = await Promise.all(['retry-one', 'retry-two'].map(id =>
+      store.truncateBeforeMessage(roomId, 'old', replacementRun(roomId, id))));
+    assert.equal(results.filter(item => item?.targetFound === false).length, 1);
+    const winner = results.find(item => item?.aiMessageId)?.aiMessageId;
+    assert.ok(winner);
+    const queued = await store.getAssistantRun(winner);
+    assert.equal(queued?.userMessageId, 'prompt');
+    assert.deepEqual(queued?.requestPayload?.contextMessages.map(item => item.id), ['prompt']);
+    assert.deepEqual((await store.readMessagesByRoom(roomId)).map(item => item.id), ['earlier', 'prompt', winner]);
+    const dispatched = await pool.query("SELECT run_id FROM task_dispatch_outbox WHERE status = 'pending'");
+    assert.deepEqual(dispatched.rows, [{ run_id: winner }]);
+  });
+
+  it('keeps an image answer when an edit or retry selects a text-only model', async () => {
+    const roomId = 'replacement-images';
+    await store.saveRoom(room(roomId));
+    await store.appendMessage(message(roomId, 'prompt', { codeAgentImageMessageIds: ['image-id'] }));
+    const old = replacementRun(roomId, 'old');
+    assert.ok(await createFundedAssistantRun(old.placeholder, old.run));
+    const head = await store.readRoomEventHead(roomId);
+    const replacement = replacementRun(roomId, 'retry');
+    assert.ok((await store.truncateBeforeMessage(roomId, 'old', replacement))?.imageModelRequired);
+    assert.ok((await store.updateMessageAndTruncateAfter(roomId, 'prompt', 'edit', createdAt, replacement))?.imageModelRequired);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+    assert.deepEqual((await store.readMessagesByRoom(roomId)).map(item => item.id), ['prompt', 'old']);
+  });
+
   it('creates one durable assistant-run aggregate with its placeholder and no AI outbox job', async () => {
     const roomId = 'atomic-assistant-run-room';
     const messageId = 'atomic-assistant-message';
@@ -3183,10 +3337,9 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       outcome: 'complete',
       message: { ...placeholder, content: 'must not return', status: 'complete', timestamp: createdAt },
     }));
-    assert.equal((await store.deleteMessageById(roomId, messageId))?.deleted, true);
-    assert.equal((await store.getAssistantRun(runId))?.status, 'cancelled');
-
-    const projected = await store.projectAssistantRunTerminal(runId, execution.token);
+    const projected = await raceRoomWrite(roomId, async client => {
+      await client.query('DELETE FROM room_messages WHERE room_id = $1 AND id = $2', [roomId, messageId]);
+    }, () => store.projectAssistantRunTerminal(runId, execution.token));
     assert.equal(projected.outcome, 'stale');
     assert.equal((await store.getAssistantRun(runId))?.status, 'cancelled');
     assert.equal((await store.readMessagesByRoom(roomId)).some(item => item.id === messageId), false);

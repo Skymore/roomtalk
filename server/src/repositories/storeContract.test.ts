@@ -1121,6 +1121,12 @@ class StatefulPostgresPool implements PostgresPool, PostgresClient {
       return { rows: (deleted ? [{ id: messageId }] : []) as T[], rowCount: deleted ? 1 : 0 };
     }
 
+    if (/^SELECT id, room_id, client_id, .+, position, reactions FROM room_messages WHERE room_id = \$1 AND id = \$2$/.test(compactSql)) {
+      const [roomId, messageId] = params.map(String);
+      const row = (this.messages.get(roomId) || []).find(item => item.id === messageId);
+      return { rows: (row ? [row] : []) as T[], rowCount: row ? 1 : 0 };
+    }
+
     if (/SELECT position(?:, turn_id, client_id, client_batch_id)? FROM room_messages WHERE room_id = \$1 AND id = \$2/.test(compactSql)) {
       const [roomId, messageId] = params.map(String);
       const row = (this.messages.get(roomId) || []).find(item => item.id === messageId);

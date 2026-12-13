@@ -304,46 +304,41 @@ const createHarness = (options: {
       const created = await this.createAssistantRunWithMessage(placeholder, run);
       return created ? { ...result, aiMessageId: created.message.id } : { ...result, aiError: 'Unable to queue AI response' };
     },
-    async truncateBeforeMessage(roomId: string, messageId: string) {
-      this.truncateBeforeCalls.push({ roomId, messageId });
+    async replaceHistory(
+      roomId: string, messageId: string, mode: 'before' | 'after', assistant?: ChatPromptRun,
+      edit?: { content: string; updatedAt: string },
+    ) {
       const roomMessages = this.messages.filter(item => item.roomId === roomId);
-      const targetIndex = roomMessages.findIndex(item => item.id === messageId);
-      if (targetIndex === -1) {
-        return { room: roomActivityForMessages(roomMessages), messages: roomMessages, targetFound: false };
+      const index = roomMessages.findIndex(item => item.id === messageId);
+      if (index < 0) return { room: room(), messages: roomMessages, targetFound: false };
+      const retained = roomMessages.slice(0, mode === 'before' ? index : index + 1);
+      const updatedMessage = edit ? { ...roomMessages[index], ...edit } : undefined;
+      if (updatedMessage) retained[index] = updatedMessage;
+      if (assistant && options.rejectSaves) return null;
+      this.messages = this.messages.filter(item => item.roomId !== roomId).concat(retained);
+      if (assistant) {
+        assistant.run.requestPayload!.contextMessages = retained.slice(-Math.max(1, assistant.run.maxContextMessages || 0));
+        assistant.run.userMessageId = retained.at(-1)?.id;
+        await this.createAssistantRunWithMessage(assistant.placeholder, assistant.run);
       }
-
-      const remainingMessages = roomMessages.slice(0, targetIndex);
-      this.messages = this.messages.filter(item => item.roomId !== roomId).concat(remainingMessages);
-      return { room: roomActivityForMessages(remainingMessages), messages: remainingMessages, targetFound: true };
-    },
-    async truncateAfterMessage(roomId: string, messageId: string) {
-      this.truncateAfterCalls.push({ roomId, messageId });
-      const roomMessages = this.messages.filter(item => item.roomId === roomId);
-      const targetIndex = roomMessages.findIndex(item => item.id === messageId);
-      if (targetIndex === -1) {
-        return { room: roomActivityForMessages(roomMessages), messages: roomMessages, targetFound: false };
-      }
-
-      const remainingMessages = roomMessages.slice(0, targetIndex + 1);
-      this.messages = this.messages.filter(item => item.roomId !== roomId).concat(remainingMessages);
-      return { room: roomActivityForMessages(remainingMessages), messages: remainingMessages, targetFound: true };
-    },
-    async updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt = '2026-05-03T00:00:10.000Z') {
-      this.editAndTruncateCalls.push({ roomId, messageId, newContent });
-      const roomMessages = this.messages.filter(item => item.roomId === roomId);
-      const targetIndex = roomMessages.findIndex(item => item.id === messageId);
-      if (targetIndex === -1) {
-        return { room: roomActivityForMessages(roomMessages), messages: roomMessages, targetFound: false };
-      }
-
-      const updatedMessage = {
-        ...roomMessages[targetIndex],
-        content: newContent,
-        updatedAt,
+      return {
+        room: roomActivityForMessages(retained), messages: retained, targetFound: true,
+        updatedMessage, aiMessageId: assistant?.placeholder.id,
       };
-      const remainingMessages = [...roomMessages.slice(0, targetIndex), updatedMessage];
-      this.messages = this.messages.filter(item => item.roomId !== roomId).concat(remainingMessages);
-      return { room: roomActivityForMessages(remainingMessages), messages: remainingMessages, targetFound: true, updatedMessage };
+    },
+    async truncateBeforeMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
+      this.truncateBeforeCalls.push({ roomId, messageId });
+      return this.replaceHistory(roomId, messageId, 'before', assistant);
+    },
+    async truncateAfterMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
+      this.truncateAfterCalls.push({ roomId, messageId });
+      return this.replaceHistory(roomId, messageId, 'after', assistant);
+    },
+    async updateMessageAndTruncateAfter(
+      roomId: string, messageId: string, newContent: string, updatedAt = '2026-05-03T00:00:10.000Z', assistant?: ChatPromptRun,
+    ) {
+      this.editAndTruncateCalls.push({ roomId, messageId, newContent });
+      return this.replaceHistory(roomId, messageId, 'after', assistant, { content: newContent, updatedAt });
     },
     async upsertMessage(newMessage: Message) {
       this.upsertedMessages.push(newMessage);
@@ -1486,6 +1481,53 @@ describe('AI socket handlers', () => {
     assert.equal(store.messages[2].status, 'complete');
     assert.equal(store.messages[2].content, expectedE2EFakeContent('edited prompt'));
   });
+
+  it('checks posting permission before edit-and-ask can truncate history', async () => {
+    const { socket, store } = createHarness({
+      currentRoom: room({ postingSchedule: { enabled: true, timezone: 'UTC', windows: [] } }),
+    });
+    const replies: unknown[] = [];
+    await socket.invoke('edit_message_and_ask_ai', {
+      roomId: 'room-1', messageId: 'message-1', newContent: 'replacement',
+    }, (reply: unknown) => replies.push(reply));
+
+    assert.deepEqual(replies, [{ success: false, error: 'Posting closed' }]);
+    assert.deepEqual(store.editAndTruncateCalls, []);
+  });
+
+  it('leaves both the prompt and answer untouched if edit-and-ask cannot spend credits', async () => {
+    const { socket, store, io } = createHarness();
+    const original = [message(), message({ id: 'answer', clientId: 'ai_assistant', messageType: 'ai' })];
+    store.messages = original;
+    const account = await store.getAccountEntitlementByClientId();
+    store.getAccountEntitlementByClientId = async () => ({ ...account, creditBalanceUsd: -5 });
+    const replies: any[] = [];
+    await socket.invoke('edit_message_and_ask_ai', {
+      roomId: 'room-1', messageId: 'message-1', newContent: 'replacement',
+    }, (reply: unknown) => replies.push(reply));
+
+    assert.match(replies[0].error, /-\$5 limit/);
+    assert.deepEqual(store.editAndTruncateCalls, []);
+    assert.deepEqual(store.messages, original);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
+  for (const edit of [true, false]) {
+    it(`preserves existing history if queueing the ${edit ? 'edited' : 'retried'} answer fails`, async () => {
+      const { socket, store, io } = createHarness({ rejectSaves: true });
+      const original = [message(), message({ id: 'answer', clientId: 'ai_assistant', messageType: 'ai' })];
+      store.messages = original;
+      const replies: any[] = [];
+      await socket.invoke(edit ? 'edit_message_and_ask_ai' : 'ask_ai', {
+        roomId: 'room-1',
+        ...(edit ? { messageId: 'message-1', newContent: 'replacement' } : { retryForMessageId: 'answer' }),
+      }, (reply: unknown) => replies.push(reply));
+      assert.equal(replies[0].success, false);
+      assert.deepEqual(store.messages, original);
+      assert.deepEqual(store.assistantRuns, []);
+      assert.equal(io.roomEmits.some(item => item.event === 'message_history_invalidated'), false);
+    });
+  }
 
   it('edits, truncates, and starts AI generation in one event', async () => {
     const { io, socket, store } = createHarness();

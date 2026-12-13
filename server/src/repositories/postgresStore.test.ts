@@ -1583,9 +1583,9 @@ describe('PostgresStore', () => {
       { rows: [roomRow({ last_activity_at: '2026-05-04T00:00:00.000Z' })] },
       { rowCount: 0 },
       { rowCount: 0, assertCall: call => assert.equal(call.sql, 'BEGIN') },
+      { rowCount: 1, assertCall: call => assert.match(call.sql, /SET code_agent_workspace_revision_id = NULL/) },
       { rows: [], assertCall: call => assert.match(call.sql, /DELETE FROM media_assets WHERE room_id = \$1 RETURNING object_key/) },
       { rows: [], assertCall: call => assert.match(call.sql, /workspace_checkpoint->>'objectKey'/) },
-      { rowCount: 1, assertCall: call => assert.match(call.sql, /SET code_agent_workspace_revision_id = NULL/) },
       { rowCount: 0, assertCall: call => assert.match(call.sql, /DELETE FROM code_agent_workspace_revisions/) },
       { rowCount: 0, assertCall: call => assert.match(call.sql, /DELETE FROM personal_agent_browser_sessions/) },
       { rowCount: 0, assertCall: call => assert.match(call.sql, /DELETE FROM room_agent_turns/) },
@@ -1622,16 +1622,26 @@ describe('PostgresStore', () => {
     assert.equal(await store.clearRoomMessages('room-1'), 2);
   });
 
+  it('reports a rolled-back room clear instead of returning an empty count', async () => {
+    const client = new ScriptedClient([
+      { assertCall: call => assert.equal(call.sql, 'BEGIN') },
+      { error: new Error('write failed') },
+      { assertCall: call => assert.equal(call.sql, 'ROLLBACK') },
+    ]);
+    const store = new PostgresStore(new ScriptedPool([], client), logger as any);
+    await assert.rejects(store.clearRoomMessages('room-1'), /write failed/);
+  });
+
   it('deletes checkpoint archives when clearing a room history', async () => {
     const checkpointObjectKey = 'code-agent-checkpoints/v1/room-1/turn-1.tar.gz';
     const client = new ScriptedClient([
       { rowCount: 0, assertCall: call => assert.equal(call.sql, 'BEGIN') },
+      { rowCount: 1, assertCall: call => assert.match(call.sql, /code_agent_workspace_revision_id = NULL/) },
       { rows: [], assertCall: call => assert.match(call.sql, /DELETE FROM media_assets/) },
       {
         rows: [{ object_key: checkpointObjectKey }],
         assertCall: call => assert.match(call.sql, /workspace_checkpoint->>'objectKey'/),
       },
-      { rowCount: 1, assertCall: call => assert.match(call.sql, /code_agent_workspace_revision_id = NULL/) },
       { rowCount: 2, assertCall: call => assert.match(call.sql, /DELETE FROM code_agent_workspace_revisions/) },
       { rowCount: 0, assertCall: call => assert.match(call.sql, /DELETE FROM personal_agent_browser_sessions/) },
       { rowCount: 1, assertCall: call => assert.match(call.sql, /DELETE FROM room_agent_turns/) },
