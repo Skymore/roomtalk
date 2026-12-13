@@ -1731,6 +1731,20 @@ describe('PostgresStore', () => {
     assert.deepEqual(messages[0]?.uiPayload, uiPayload);
   });
 
+  it('locks the dispatch outbox before assistant runs during a test reset, like the relay', async () => {
+    const pool = new ScriptedPool();
+    await new PostgresStore(pool, logger as any).resetAllDataForTests();
+
+    assert.match(pool.calls[0].sql, /TRUNCATE\b[^;]*\btask_dispatch_outbox\b[^;]*\bassistant_runs\b/);
+  });
+
+  it('locks rooms before messages and messages before assets during a test reset, like media appends', async () => {
+    const pool = new ScriptedPool();
+    await new PostgresStore(pool, logger as any).resetAllDataForTests();
+
+    assert.match(pool.calls[0].sql, /TRUNCATE\b[^;]*\brooms\b[^;]*\broom_messages\b[^;]*\bmedia_assets\b/);
+  });
+
   it('tracks AI cost totals and resets test data', async () => {
     const pool = new ScriptedPool([
       { rows: [{ total_usd: '0' }] },
