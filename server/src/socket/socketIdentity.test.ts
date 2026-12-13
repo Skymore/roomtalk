@@ -36,6 +36,12 @@ describe('resolveAuthenticatedSocketIdentity', () => {
       'member:room-1:client-1',
       'browser:room-1:browser-1',
     ]);
+
+    calls.length = 0;
+    const background = createSocket({ data: { ...socket.data, roomtalkRoomViewActive: false } });
+    await resolveAuthenticatedSocketIdentity({ socket: background as any, store: store as any, logger: console as any });
+    await flushMicrotasks();
+    assert.deepEqual(calls, ['session:client-1', 'rooms:room-1', 'member:room-1:client-1']);
   });
 
   it('fails closed on conflicting identities and only requests registration once', async () => {

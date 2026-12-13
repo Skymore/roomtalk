@@ -422,6 +422,20 @@ export function registerRoomHandlers({
     }
   }));
 
+  socket.on('room_view_active', (active: unknown) => serializeRoomMembershipMutation(async () => {
+    if (typeof active !== 'boolean' || socket.data.roomtalkRoomViewActive === active) return;
+    socket.data.roomtalkRoomViewActive = active;
+    const { roomtalkClientId: userId, roomtalkBrowserInstanceId: browserId } = socket.data;
+    if (!userId || !browserId) return;
+    // Use only this socket's actual subscriptions. Other tabs of the same
+    // browser keep their own entries in the active-browser set.
+    for (const roomId of socket.rooms) {
+      if (roomId !== socket.id && roomId !== userId) {
+        await store.updateRoomBrowserPresence(roomId, browserId, socket.id, active);
+      }
+    }
+  }));
+
   socket.on('set_username', async (rawUsername: unknown) => {
     const nickname = normalizeNickname(rawUsername);
     if (!nickname) {
@@ -699,7 +713,7 @@ export function registerRoomHandlers({
     const browserInstanceId = await store.getBrowserInstanceId(socket.id);
     socket.join(roomId);
     const memberCount = await store.updateRoomMemberCount(roomId, userId, socket.id, true);
-    if (browserInstanceId) {
+    if (browserInstanceId && socket.data.roomtalkRoomViewActive !== false) {
       await store.updateRoomBrowserPresence(roomId, browserInstanceId, socket.id, true);
     }
 

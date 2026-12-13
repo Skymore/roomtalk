@@ -398,6 +398,29 @@ const createHarness = (
 };
 
 describe('room socket handlers', () => {
+  it('uses room focus for push suppression without changing socket membership', async () => {
+    const { socket, store } = createHarness('client-1');
+    await socket.invoke('room_view_active', false);
+    await socket.invoke('register', { clientId: 'client-1', browserInstanceId: 'browser-1' });
+    await socket.invoke('join_room', 'room-1', () => {});
+    assert.deepEqual(store.browserPresenceUpdates.filter(update => update.isJoining), []);
+    const count = store.memberCountUpdates.length;
+    store.browserPresenceUpdates.length = 0;
+    await socket.invoke('room_view_active', true);
+    await socket.invoke('room_view_active', true);
+    await socket.invoke('room_view_active', { roomId: 'unrelated' });
+    await socket.invoke('room_view_active', false);
+    assert.deepEqual(store.browserPresenceUpdates, [true, false].map(isJoining => ({
+      roomId: 'room-1', browserInstanceId: 'browser-1', socketId: socket.id, isJoining,
+    })));
+    assert.equal(store.memberCountUpdates.length, count);
+    assert.deepEqual(store.socketRooms, ['room-1']);
+    await socket.invoke('leave_room', 'room-1', () => {});
+    store.browserPresenceUpdates.length = 0;
+    await socket.invoke('room_view_active', true);
+    assert.deepEqual(store.browserPresenceUpdates, []);
+  });
+
   it('registers clients and joins their private socket room without pushing list snapshots', async () => {
     const { socket, store } = createHarness(null);
     let response: unknown;

@@ -976,6 +976,30 @@ describe('MessagePage room session restore', () => {
     expect(messageCacheMock.invalidateCachedRoomMessageWindow).toHaveBeenCalledWith('room-1');
   });
 
+  it('reports focus changes and restores background notification state on reconnect', async ({ onTestFinished }) => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    onTestFinished(() => { focus.mockRestore(); });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    renderPage();
+    const activeReports = () => socketMock.emit.mock.calls.filter(([event]) => event === 'room_view_active').map(([, active]) => active);
+    await waitFor(() => expect(activeReports().at(-1)).toBe(true));
+    focus.mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    expect(activeReports().at(-1)).toBe(false);
+    const count = activeReports().length;
+    act(() => socketMock.trigger('disconnect', 'transport close'));
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    expect(activeReports()).toHaveLength(count);
+    act(() => socketMock.trigger('connect'));
+    expect(activeReports().at(-1)).toBe(false);
+    expect(activeReports().length).toBeGreaterThan(count);
+    focus.mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(activeReports().at(-1)).toBe(true);
+  });
+
   it('routes resume signals through the controller without duplicating an in-flight initial join', async () => {
     localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
     localStorage.setItem('roomtalk_current_view', 'chat');

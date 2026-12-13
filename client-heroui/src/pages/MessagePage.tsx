@@ -1029,6 +1029,30 @@ export const MessagePage: React.FC = () => {
     };
   }, [applyRoomRemoval, applySavedRoom, applyServerRoom, commitRoomPermissions, handleRoomPermissionsInvalidated, removeSavedRoom]);
 
+  // A joined background tab still receives socket events, but should not
+  // suppress push notifications for this browser.
+  const viewingRoom = Boolean(currentRoom && (view === "chat" || (
+    view === "personal" && currentRoom.personalAgentOwnerId && personalChatId === currentRoom.id
+  )));
+  useEffect(() => {
+    const reportFocus = () => {
+      if (socket.connected) {
+        socket.emit("room_view_active", viewingRoom && document.visibilityState === "visible" && document.hasFocus());
+      }
+    };
+    reportFocus();
+    socket.on("connect", reportFocus);
+    document.addEventListener("visibilitychange", reportFocus);
+    window.addEventListener("focus", reportFocus);
+    window.addEventListener("blur", reportFocus);
+    return () => {
+      socket.off("connect", reportFocus);
+      document.removeEventListener("visibilitychange", reportFocus);
+      window.removeEventListener("focus", reportFocus);
+      window.removeEventListener("blur", reportFocus);
+    };
+  }, [viewingRoom]);
+
   // 添加页面可见性、BFCache 和网络恢复处理
   useEffect(() => {
     const restoreCurrentRoom = (source: "visibility" | "pageshow" | "online") => {

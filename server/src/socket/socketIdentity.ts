@@ -39,7 +39,7 @@ const scheduleRealtimeIdentityRepair = (
       await store.storeUserRooms(socket.id, roomIds);
       await Promise.all(roomIds.map(async roomId => {
         await store.updateRoomMemberCount(roomId, clientId, socket.id, true);
-        if (browserInstanceId) {
+        if (browserInstanceId && socket.data.roomtalkRoomViewActive !== false) {
           await store.updateRoomBrowserPresence(roomId, browserInstanceId, socket.id, true);
         }
       }));
