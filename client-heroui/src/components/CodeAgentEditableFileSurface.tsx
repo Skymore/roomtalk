@@ -57,6 +57,7 @@ function updateWorkspaceFileContents(
 }
 
 interface EditableFileSurfaceProps {
+  editable: boolean;
   roomId: string;
   workspaceScopeKey?: string;
   file: CodeWorkspaceFile;
@@ -81,6 +82,7 @@ interface FileSelectionOverride {
 }
 
 export function CodeAgentEditableFileSurface({
+  editable,
   roomId,
   workspaceScopeKey = '',
   file,
@@ -133,11 +135,8 @@ export function CodeAgentEditableFileSurface({
   );
 
   useEffect(() => {
-    onSaveStateChange(filePath, 'idle', null);
     latestDraftContentsRef.current = file.content;
-    // Reset persistence state only when a different file surface mounts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath]);
+  }, [file.content]);
 
   useEffect(() => {
     const previousPersistedCommentIds = previousPersistedCommentIdsRef.current;
@@ -185,13 +184,8 @@ export function CodeAgentEditableFileSurface({
     if (latestDraftContentsRef.current !== contents) {
       return false;
     }
-    const confirmed = confirmCodeAgentProjectFileQueryData(roomId, filePath, contents, null, workspaceScopeKey);
-    if (!confirmed) {
-      return false;
-    }
-    onFileChange((current) => updateWorkspaceFileContents(current, filePath, contents));
-    return true;
-  }, [filePath, onFileChange, roomId, workspaceScopeKey]);
+    return confirmCodeAgentProjectFileQueryData(roomId, filePath, contents, null, workspaceScopeKey);
+  }, [filePath, roomId, workspaceScopeKey]);
 
   const handlePendingChange = useCallback((pending: boolean) => {
     onSaveStateChange(filePath, pending ? 'pending' : 'saved', null);
@@ -200,6 +194,7 @@ export function CodeAgentEditableFileSurface({
 
   const saveCoordinator = useMemo(
     () => new FileSaveCoordinator({
+      fileKey: `${roomId}:${filePath}`,
       debounceMs: FILE_SAVE_DEBOUNCE_MS,
       onPendingChange: handlePendingChange,
       persist: async (contents) => {
@@ -208,10 +203,10 @@ export function CodeAgentEditableFileSurface({
           await writeCodeWorkspaceFile(roomId, filePath, contents, 'utf-8');
           return { _tag: 'Success' };
         } catch (error) {
-          onSaveStateChange(filePath, 'error', error instanceof Error ? error.message : 'File save failed.');
-          return { _tag: 'Failure' };
+          return { _tag: 'Failure', error: error instanceof Error ? error.message : 'File save failed.' };
         }
       },
+      onError: (error) => onSaveStateChange(filePath, 'error', error),
       onConfirmed: (contents) => {
         if (confirmFileContents(contents)) {
           onEntriesChanged();
@@ -333,6 +328,7 @@ export function CodeAgentEditableFileSurface({
   const editor = useMemo(() => {
     return new Editor<FileCommentAnnotationGroup>({
       onChange: (nextFile, nextLineAnnotations) => {
+        if (!editable) return;
         setDraftFileContents(nextFile.contents);
         saveCoordinator.change(nextFile.contents);
         if (nextLineAnnotations) {
@@ -356,7 +352,7 @@ export function CodeAgentEditableFileSurface({
         }
       },
     });
-  }, [filePath, onAddReviewComment, saveCoordinator, setDraftFileContents]);
+  }, [editable, filePath, onAddReviewComment, saveCoordinator, setDraftFileContents]);
 
   useEffect(() => () => {
     editor.cleanUp();
@@ -456,7 +452,7 @@ export function CodeAgentEditableFileSurface({
               </div>
             )}
             className="min-h-full"
-            contentEditable
+            contentEditable={editable}
           />
         </Virtualizer>
         {mobileLayout ? (

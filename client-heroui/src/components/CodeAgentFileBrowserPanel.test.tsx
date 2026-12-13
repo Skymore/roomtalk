@@ -346,12 +346,14 @@ vi.mock('@pierre/diffs/react', () => ({
   EditorProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Virtualizer: ({ children }: { children: React.ReactNode }) => <div data-testid="virtualizer">{children}</div>,
   File: ({
+    contentEditable,
     file,
     options,
     selectedLines,
     lineAnnotations = [],
     renderAnnotation,
   }: {
+    contentEditable?: boolean;
     file: { name: string; contents: string; cacheKey?: string };
     options: {
       overflow?: 'scroll' | 'wrap';
@@ -385,6 +387,7 @@ vi.mock('@pierre/diffs/react', () => ({
       <button
         type="button"
         data-testid="diff-file"
+        data-editable={contentEditable}
         data-cache-key={file.cacheKey}
         data-overflow={options.overflow}
         onClick={() => editorOptionsRef.current?.onChange?.({ ...file, contents: nextEditorContentsRef.current })}
@@ -606,6 +609,13 @@ describe('CodeAgentFileBrowserPanel', () => {
     await screen.findByText('1 files');
     fireEvent.click(screen.getByLabelText('codeAgentWorkspaceFiles'));
     await screen.findByTestId('diff-file');
+
+    expect(screen.getByTestId('diff-file').dataset.editable).toBe('false');
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId('diff-file'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(writeCodeWorkspaceFileMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
 
     const desktopActions = within(screen.getByTestId('code-agent-desktop-file-tree-header'))
       .getByTestId('code-agent-desktop-file-tree-actions');
@@ -3029,6 +3039,11 @@ describe('CodeAgentFileBrowserPanel', () => {
       );
     });
     expect(screen.queryByText('save failed for app')).toBeNull();
+
+    fileTreeSelectionPathRef.current = 'src/App.tsx';
+    fireEvent.click(screen.getByLabelText('codeAgentWorkspaceFiles'));
+    await screen.findByText('src/App.tsx:export const changed = true;');
+    expect(screen.queryByText('save failed for app')).toBeTruthy();
   });
 
   it('keeps the T3-style current file breadcrumb scrolled into view', async () => {
@@ -3235,7 +3250,8 @@ describe('CodeAgentFileBrowserPanel', () => {
       />,
     );
 
-    expect(await screen.findByText('Workspace sandbox is not ready')).toBeTruthy();
+    await screen.findByTestId('code-agent-file-surface-empty');
+    expect(screen.getByText('Workspace sandbox is not ready')).toBeTruthy();
 
     rerender(
       <CodeAgentFileBrowserPanel
@@ -3315,6 +3331,8 @@ describe('CodeAgentFileBrowserPanel', () => {
   });
 
   it('does not carry optimistic file edits into a refreshed sandbox', async () => {
+    const pendingWrite = deferred<{ path: string; name: string; type: 'file' }>();
+    writeCodeWorkspaceFileMock.mockReturnValueOnce(pendingWrite.promise);
     const nextFile = deferred<{
       path: string;
       content: string;
@@ -3380,6 +3398,11 @@ describe('CodeAgentFileBrowserPanel', () => {
     });
 
     expect((await screen.findByTestId('diff-file')).textContent).toBe('src/App.tsx:new sandbox content');
+
+    await act(async () => {
+      pendingWrite.resolve({ path: 'src/App.tsx', name: 'App.tsx', type: 'file' });
+    });
+    expect(screen.getByTestId('diff-file').textContent).toBe('src/App.tsx:new sandbox content');
   });
 
   it('scopes workspace asset preview URLs to the current sandbox refresh', async () => {
@@ -3469,6 +3492,8 @@ describe('CodeAgentFileBrowserPanel', () => {
     expect(writeCodeWorkspaceFileMock).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
 
+    expect(screen.queryByTestId('diff-file')).toBe(diffFile);
+    expect(writeCodeWorkspaceFileMock).toHaveBeenCalledTimes(1);
     expect(writeCodeWorkspaceFileMock).toHaveBeenCalledWith(
       'room-1',
       'src/App.tsx',
@@ -3931,10 +3956,49 @@ describe('CodeAgentFileBrowserPanel', () => {
       expect(screen.getByTestId('diff-file').textContent).toBe('src/App.tsx:export const pending = true;');
     });
 
+    expect(screen.queryByTestId('code-agent-file-tab-pending-indicator')).toBeTruthy();
     await act(async () => {
       pendingWrite.resolve({ path: 'src/App.tsx', name: 'App.tsx', type: 'file' });
       await Promise.resolve();
     });
+  });
+
+  it('does not replay an older draft after editing the same file in a reopened tab', async () => {
+    const firstWrite = deferred<{ path: string; name: string; type: 'file' }>();
+    const entry = { path: 'src/App.tsx', name: 'App.tsx', type: 'file' as const };
+    loadCodeWorkspaceEntriesMock.mockResolvedValue({ entries: [entry], truncated: false });
+    loadCodeWorkspaceFileMock.mockResolvedValue({
+      path: entry.path, content: 'initial', byteSize: 7, truncated: false, encoding: 'utf-8',
+    });
+    writeCodeWorkspaceFileMock.mockReturnValueOnce(firstWrite.promise).mockResolvedValue(entry);
+
+    render(<CodeAgentFileBrowserPanel roomId="room-1" projectName="Code Agent" />);
+    await screen.findByText('1 files');
+    fireEvent.click(screen.getByLabelText('codeAgentWorkspaceFiles'));
+    await screen.findByTestId('diff-file');
+
+    vi.useFakeTimers();
+    nextEditorContentsRef.current = 'first';
+    fireEvent.click(screen.getByTestId('diff-file'));
+    await vi.advanceTimersByTimeAsync(500);
+    nextEditorContentsRef.current = 'second';
+    fireEvent.click(screen.getByTestId('diff-file'));
+    vi.useRealTimers();
+    fireEvent.click(screen.getByLabelText('close src/App.tsx'));
+    fireEvent.click(within(screen.getByTestId('code-agent-file-surface-empty')).getByText('codeAgentWorkspaceFiles'));
+    fireEvent.click(await screen.findByLabelText('codeAgentWorkspaceFiles'));
+    await screen.findByText('src/App.tsx:second');
+
+    vi.useFakeTimers();
+    nextEditorContentsRef.current = 'third';
+    fireEvent.click(screen.getByTestId('diff-file'));
+    await vi.advanceTimersByTimeAsync(500);
+    await act(async () => {
+      firstWrite.resolve(entry);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(writeCodeWorkspaceFileMock.mock.calls.map((call) => call[2])).toEqual(['first', 'third']);
+    expect(screen.getByTestId('diff-file').textContent).toBe('src/App.tsx:third');
   });
 
   it('keeps confirmed optimistic file contents when the refreshed workspace read is still stale', async () => {
@@ -4116,12 +4180,46 @@ describe('CodeAgentFileBrowserPanel', () => {
     expect(writeCodeWorkspaceFileMock).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
 
+    expect(writeCodeWorkspaceFileMock).toHaveBeenCalledTimes(1);
     expect(writeCodeWorkspaceFileMock).toHaveBeenCalledWith(
       'room-1',
       'README.md',
       '- [x] First\n- [x] Second\n',
       'utf-8',
     );
+  });
+
+  it.each([
+    { workspaceEditable: true, truncated: true },
+    { workspaceEditable: false, truncated: false },
+  ])('does not write a Markdown preview with editable=$workspaceEditable and truncated=$truncated', async ({
+    workspaceEditable,
+    truncated,
+  }) => {
+    fileTreeSelectionPathRef.current = 'README.md';
+    loadCodeWorkspaceEntriesMock.mockResolvedValue({
+      entries: [{ path: 'README.md', name: 'README.md', type: 'file' }],
+      truncated: false,
+    });
+    loadCodeWorkspaceFileMock.mockResolvedValue({
+      path: 'README.md',
+      content: '- [ ] First',
+      byteSize: truncated ? 2_000_000 : 11,
+      truncated,
+      encoding: 'utf-8',
+    });
+
+    render(<CodeAgentFileBrowserPanel roomId="room-1" projectName="Code Agent" workspaceEditable={workspaceEditable} />);
+    await screen.findByText('1 files');
+    fireEvent.click(screen.getByLabelText('codeAgentWorkspaceFiles'));
+    await screen.findByTestId('diff-file');
+    fireEvent.click(screen.getByLabelText('codeAgentShowRenderedMarkdown'));
+    const checkbox = await screen.findByRole('checkbox') as HTMLInputElement;
+    vi.useFakeTimers();
+    fireEvent.click(checkbox);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(writeCodeWorkspaceFileMock).not.toHaveBeenCalled();
+    expect(checkbox.checked).toBe(false);
   });
 
   it('opens workspace links from rendered markdown in the file viewer', async () => {

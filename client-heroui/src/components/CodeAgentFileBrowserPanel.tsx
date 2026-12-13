@@ -155,7 +155,6 @@ interface CodeAgentFileBrowserPanelProps {
 
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 type SaveStatus = {
-  path: string | null;
   state: SaveState;
   error: string | null;
 };
@@ -2178,12 +2177,7 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
   const [workspaceEntryDialog, setWorkspaceEntryDialog] = useState<WorkspaceEntryDialogState | null>(null);
   const [workspaceDeletePath, setWorkspaceDeletePath] = useState<string | null>(null);
   const [externallySelectedFilePath, setExternallySelectedFilePath] = useState<string | null>(null);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>({
-    path: null,
-    state: 'idle',
-    error: null,
-  });
-  const [pendingFileSurfaceIds, setPendingFileSurfaceIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [fileSaves, setFileSaves] = useState<ReadonlyMap<string, SaveStatus>>(() => new Map());
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
   const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
   const [mobileDiffFileListOpen, setMobileDiffFileListOpen] = useState(false);
@@ -2453,8 +2447,7 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
     ? renderMarkdown
     : Boolean(supportsWorkspaceAssetPreview && (isImagePreview || sourceView.path !== relativePath));
   const browserPreviewPending = false;
-  const activeSaveState = saveStatus.path === relativePath ? saveStatus.state : 'idle';
-  const activeSaveError = saveStatus.path === relativePath ? saveStatus.error : null;
+  const activeSave = relativePath ? fileSaves.get(relativePath) : undefined;
   const fileQuery = useCodeWorkspaceFileQuery(
     roomId,
     relativePath,
@@ -3140,27 +3133,11 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
   }, [openBrowserPreviewPath, relativePath]);
 
   const handleSaveStateChange = useCallback((path: string, state: SaveState, error: string | null = null) => {
-    setSaveStatus({
-      path,
-      state,
-      error,
-    });
     const normalizedPath = normalizeWorkspacePath(path);
-    if (!normalizedPath) {
-      return;
-    }
-    const surfaceId = `file:${normalizedPath}`;
-    const pending = state === 'pending' || state === 'saving';
-    setPendingFileSurfaceIds((current) => {
-      if (current.has(surfaceId) === pending) {
-        return current;
-      }
-      const next = new Set(current);
-      if (pending) {
-        next.add(surfaceId);
-      } else {
-        next.delete(surfaceId);
-      }
+    setFileSaves((current) => {
+      const next = new Map(current);
+      if (state === 'saved' || state === 'idle') next.delete(normalizedPath);
+      else next.set(normalizedPath, { state, error });
       return next;
     });
   }, []);
@@ -3493,6 +3470,7 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
       />
     </aside>
   ) : null;
+  const panelError = operationError || (rightPanelSurfaces.length === 0 && entriesQuery.error);
   const showMobileDiffFileList = isMobileSurface && mobileDiffFileListOpen && changedFileEntries.length > 0;
   const diffSurfaceBodyClassName = isMobileSurface
     ? `flex-col ${showMobileDiffFileList ? 'p-2' : 'p-0'}`
@@ -3582,7 +3560,8 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
                   : surface.kind === 'preview'
                     ? surface.relativePath ?? surface.url ?? title
                     : title;
-                const pending = pendingFileSurfaceIds.has(surface.id);
+                const saveState = surface.kind === 'file' ? fileSaves.get(surface.relativePath)?.state : undefined;
+                const pending = saveState === 'pending' || saveState === 'saving';
                 return (
                   <div
                     key={surface.id}
@@ -3916,9 +3895,9 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
           projectName={projectName}
           workspaceRoot={workspaceRoot}
           relativePath={relativePath}
-          file={fileQuery.data}
+          file={fileQuery.data && normalizeWorkspacePath(fileQuery.data.path) === relativePath ? fileQuery.data : null}
           fileError={fileQuery.error}
-          filePending={fileQuery.isPending}
+          workspaceEditable={workspaceEditable}
           onFileChange={fileQuery.setData}
           assetPreviewError={assetUrlQuery.error}
           assetPreviewPending={assetUrlQuery.isPending}
@@ -3930,8 +3909,8 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
           wordWrap={wordWrap}
           revealLine={effectiveRevealLine}
           revealRequestId={effectiveRevealRequestId}
-          saveState={activeSaveState}
-          saveError={activeSaveError}
+          saveState={activeSave?.state ?? 'idle'}
+          saveError={activeSave?.error ?? null}
           mobileLayout={isMobileSurface}
           explorerOpen={effectiveExplorerOpen}
           explorer={fileExplorer}
@@ -3959,9 +3938,9 @@ export const CodeAgentFileBrowserPanel: React.FC<CodeAgentFileBrowserPanelProps>
           onRemoveReviewComment={onRemoveReviewComment}
         />
       )}
-      {operationError ? (
+      {panelError ? (
         <div className="border-t border-[#dedbd0] px-3 py-2 text-[11px] text-[#9f462c] dark:border-[#30302e] dark:text-[#ff9b78]">
-          {operationError}
+          {panelError}
         </div>
       ) : null}
       <input ref={uploadInputRef} type="file" className="hidden" multiple disabled={!workspaceEditable} onChange={handleUpload} />

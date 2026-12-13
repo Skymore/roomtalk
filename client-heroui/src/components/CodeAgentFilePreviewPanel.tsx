@@ -674,6 +674,7 @@ function ReadOnlyFileSurface({
 }
 
 interface RenderedMarkdownSurfaceProps {
+  editable: boolean;
   roomId: string;
   workspaceScopeKey?: string;
   file: CodeWorkspaceFile;
@@ -687,6 +688,7 @@ interface RenderedMarkdownSurfaceProps {
 }
 
 function RenderedMarkdownSurface({
+  editable,
   roomId,
   workspaceScopeKey = '',
   file,
@@ -721,13 +723,8 @@ function RenderedMarkdownSurface({
     if (latestDraftContentsRef.current !== contents) {
       return false;
     }
-    const confirmed = confirmCodeAgentProjectFileQueryData(roomId, filePath, contents, fileRef.current, workspaceScopeKey);
-    if (!confirmed) {
-      return false;
-    }
-    onFileChange((current) => updateWorkspaceFileContents(current, filePath, contents));
-    return true;
-  }, [filePath, onFileChange, roomId, workspaceScopeKey]);
+    return confirmCodeAgentProjectFileQueryData(roomId, filePath, contents, fileRef.current, workspaceScopeKey);
+  }, [filePath, roomId, workspaceScopeKey]);
 
   const handlePendingChange = useCallback((pending: boolean) => {
     onSaveStateChange(filePath, pending ? 'pending' : 'saved', null);
@@ -736,6 +733,7 @@ function RenderedMarkdownSurface({
 
   const saveCoordinator = useMemo(
     () => new FileSaveCoordinator({
+      fileKey: `${roomId}:${filePath}`,
       debounceMs: FILE_SAVE_DEBOUNCE_MS,
       onPendingChange: handlePendingChange,
       persist: async (contents) => {
@@ -744,10 +742,10 @@ function RenderedMarkdownSurface({
           await writeCodeWorkspaceFile(roomId, filePath, contents, 'utf-8');
           return { _tag: 'Success' };
         } catch (error) {
-          onSaveStateChange(filePath, 'error', error instanceof Error ? error.message : 'File save failed.');
-          return { _tag: 'Failure' };
+          return { _tag: 'Failure', error: error instanceof Error ? error.message : 'File save failed.' };
         }
       },
+      onError: (error) => onSaveStateChange(filePath, 'error', error),
       onConfirmed: (contents) => {
         if (confirmFileContents(contents)) {
           onEntriesChanged();
@@ -768,7 +766,7 @@ function RenderedMarkdownSurface({
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             onOpenWorkspaceFileInBrowserPreview={onOpenWorkspaceFileInBrowserPreview}
             workspaceRoot={workspaceRoot}
-            onTaskListChange={({ markerOffset, checked }) => {
+            onTaskListChange={editable ? ({ markerOffset, checked }) => {
               const currentContents = getOptimisticCodeAgentProjectFileQueryData(roomId, filePath, workspaceScopeKey)?.content
                 ?? fileRef.current.content;
               const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
@@ -782,7 +780,7 @@ function RenderedMarkdownSurface({
               };
               setDraftFileContents(nextContents);
               saveCoordinator.change(nextContents);
-            }}
+            } : undefined}
           />
         </React.Suspense>
       </div>
@@ -797,7 +795,7 @@ interface FilePreviewSurfaceProps {
   relativePath: string | null;
   workspaceRoot?: string | null;
   fileError: string | null;
-  filePending: boolean;
+  workspaceEditable: boolean;
   onFileChange: React.Dispatch<React.SetStateAction<CodeWorkspaceFile | null>>;
   assetPreviewError: string | null;
   assetPreviewPending: boolean;
@@ -831,7 +829,7 @@ function FilePreviewSurface({
   relativePath,
   workspaceRoot,
   fileError,
-  filePending,
+  workspaceEditable,
   onFileChange,
   assetPreviewError,
   assetPreviewPending,
@@ -865,12 +863,6 @@ function FilePreviewSurface({
       onAssetPreviewChanged(relativePath);
     }
   }, [onAssetPreviewChanged, onEntriesChanged, relativePath]);
-
-  useEffect(() => {
-    if (relativePath) {
-      onSaveStateChange(relativePath, 'idle', null);
-    }
-  }, [onSaveStateChange, relativePath]);
 
   if (!relativePath) {
     return null;
@@ -958,7 +950,7 @@ function FilePreviewSurface({
     );
   }
 
-  if (filePending || !file) {
+  if (!file) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center text-[#5e5d59] dark:text-[#8f8d86]">
         <LoaderCircle className="h-5 w-5 animate-spin" />
@@ -988,6 +980,7 @@ function FilePreviewSurface({
         </div>
       ) : renderPreview && isMarkdownPreviewFile(file.path) ? (
         <RenderedMarkdownSurface
+          editable={workspaceEditable && !file.truncated}
           roomId={roomId}
           workspaceScopeKey={workspaceScopeKey}
           file={file}
@@ -1010,6 +1003,7 @@ function FilePreviewSurface({
         />
       ) : (
         <CodeAgentEditableFileSurface
+          editable={workspaceEditable}
           key={`${file.path}:${resolvedTheme}`}
           roomId={roomId}
           workspaceScopeKey={workspaceScopeKey}
@@ -1041,7 +1035,7 @@ interface CodeAgentFilePreviewPanelProps {
   workspaceRoot?: string | null;
   file: CodeWorkspaceFile | null;
   fileError: string | null;
-  filePending: boolean;
+  workspaceEditable: boolean;
   onFileChange: React.Dispatch<React.SetStateAction<CodeWorkspaceFile | null>>;
   assetPreviewError: string | null;
   assetPreviewPending: boolean;
@@ -1090,7 +1084,7 @@ export function CodeAgentFilePreviewPanel({
   workspaceRoot,
   file,
   fileError,
-  filePending,
+  workspaceEditable,
   onFileChange,
   assetPreviewError,
   assetPreviewPending,
@@ -1189,7 +1183,7 @@ export function CodeAgentFilePreviewPanel({
             relativePath={relativePath}
             workspaceRoot={workspaceRoot}
             fileError={fileError}
-            filePending={filePending}
+            workspaceEditable={workspaceEditable}
             onFileChange={onFileChange}
             assetPreviewError={assetPreviewError}
             assetPreviewPending={assetPreviewPending}

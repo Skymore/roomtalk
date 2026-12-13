@@ -21,6 +21,7 @@ describe('FileSaveCoordinator', () => {
     const onPendingChange = vi.fn();
     const onConfirmed = vi.fn();
     const coordinator = new FileSaveCoordinator({
+      fileKey: 'room-1:App.tsx',
       debounceMs: 500,
       persist,
       onPendingChange,
@@ -40,6 +41,29 @@ describe('FileSaveCoordinator', () => {
     expect(onPendingChange.mock.calls).toEqual([[true], [true], [false]]);
   });
 
+  it('flushes an outstanding edit on close without rewriting a previously saved file', async () => {
+    vi.useFakeTimers();
+    const persist = vi.fn().mockResolvedValue({ _tag: 'Success' });
+    const create = () => new FileSaveCoordinator({
+      fileKey: 'room-1:App.tsx',
+      debounceMs: 500,
+      persist,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+
+    const saved = create();
+    saved.change('saved');
+    await vi.advanceTimersByTimeAsync(500);
+    saved.dispose();
+
+    const pending = create();
+    pending.change('pending');
+    pending.dispose();
+    await vi.runAllTimersAsync();
+    expect(persist.mock.calls).toEqual([['saved'], ['pending']]);
+  });
+
   it('keeps pending state until an edit made during a write is also saved', async () => {
     vi.useFakeTimers();
     const firstWrite = deferred();
@@ -48,6 +72,7 @@ describe('FileSaveCoordinator', () => {
       .mockResolvedValueOnce({ _tag: 'Success' });
     const onPendingChange = vi.fn();
     const coordinator = new FileSaveCoordinator({
+      fileKey: 'room-1:App.tsx',
       debounceMs: 500,
       persist,
       onPendingChange,
@@ -71,6 +96,7 @@ describe('FileSaveCoordinator', () => {
     vi.useFakeTimers();
     const onPendingChange = vi.fn();
     const coordinator = new FileSaveCoordinator({
+      fileKey: 'room-1:App.tsx',
       debounceMs: 500,
       persist: vi.fn().mockResolvedValue({ _tag: 'Failure' }),
       onPendingChange,
