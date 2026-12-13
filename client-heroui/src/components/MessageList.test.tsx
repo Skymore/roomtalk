@@ -1158,6 +1158,23 @@ describe('MessageList optimistic messages', () => {
     return { container, original, layout };
   };
 
+  it('unlocks the next cursor when a fast history page finishes in the same render batch', async () => {
+    const { container } = await renderQuotedConversation(true);
+    container.scrollTop = 0;
+    await act(async () => {
+      socketMock.trigger('message_history', {
+        roomId: 'room-1', snapshotSeq: 3, mode: 'prepend', hasMore: true, oldestMessageId: 'older',
+        messages: [message({ id: 'older', position: 1, content: 'first older page' })],
+      });
+      fireEvent.scroll(container);
+      fireEvent.scroll(container);
+    });
+    expect(screen.getByText('first older page')).toBeTruthy();
+    expect(socketMock.requestHistory).toHaveBeenCalledTimes(2);
+    await act(async () => { fireEvent.scroll(container); });
+    expect(socketMock.requestHistory).toHaveBeenLastCalledWith(expect.objectContaining({ beforeMessageId: 'older' }));
+  });
+
   it('waits for an explicit retry after a failed older page while the sentinel stays visible', async () => {
     const observed: Array<() => void> = [];
     vi.stubGlobal('IntersectionObserver', class {

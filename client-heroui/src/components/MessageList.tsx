@@ -505,11 +505,12 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     });
   }, [captureReadingAnchor, historyCursor, historyPageFailed, isLoadingMore, isRoomSessionReady]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
+    // A fast prepend can batch both loading updates. Unlock when the new cursor commits too.
     if (!isLoadingMore) {
       loadMoreInFlightRef.current = false;
     }
-  }, [isLoadingMore]);
+  }, [historyCursor, isLoadingMore]);
 
   useEffect(() => {
     const container = containerRef.current;
