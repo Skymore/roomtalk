@@ -345,6 +345,29 @@ describe('PersonalAgentView', () => {
     expect(callbacks.showSuccess).toHaveBeenCalledWith('personalAgentProfileSaved');
   });
 
+  it('opens the chat without waiting for notification, review or connection services', async () => {
+    const pending = new Promise(() => {});
+    api.getCodexConnectionStatus.mockReturnValueOnce(pending);
+    api.readPersonalAgentNotifications.mockReturnValueOnce(pending);
+    api.personalGoogleRequest.mockReturnValueOnce(pending);
+    const callbacks = props();
+    render(<PersonalAgentView {...callbacks} />);
+    await screen.findByText('Muse');
+    expect(callbacks.onRoomSelect).toHaveBeenCalledWith(snapshot.rooms[0]);
+  });
+
+  it('keeps the latest profile when an older focus refresh finishes last', async () => {
+    let finish!: (value: PersonalAgentSnapshot) => void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<PersonalAgentView {...props()} />);
+    api.getPersonalAgent.mockResolvedValueOnce({ ...snapshot, profile: { ...snapshot.profile, name: 'Current name' } });
+    fireEvent.focus(window);
+    await screen.findByText('Current name');
+    await act(async () => { finish(snapshot); });
+    expect(screen.queryByText('Muse')).toBeNull();
+    expect(screen.getByText('Current name')).toBeTruthy();
+  });
+
   it('does not show an unavailable connection as connected', async () => {
     api.getCodexConnectionStatus.mockRejectedValue(new Error('unavailable'));
     render(<PersonalAgentView {...props()} />);

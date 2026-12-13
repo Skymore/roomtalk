@@ -1,7 +1,7 @@
 import { default as io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
 import { v4 as uuidv4 } from 'uuid';
-import { clearStoredUsername, saveUsername } from './appPersistence';
+import { clearStoredUsername, saveCurrentRoom, saveUsername } from './appPersistence';
 import { apiPath } from './apiBase';
 import {
   A2UIActionEvent,
@@ -1021,12 +1021,27 @@ export const disconnectGoogleAccount = async (
   return response.json() as Promise<ClientAccountStatus>;
 };
 
+// The room controller can replay a protected join, including the password, on reconnect.
+// A different account must start with a new socket and no pending room selection.
+const disconnectAccount = () => {
+  const { roomId } = roomSessionController.getSnapshot();
+  if (roomId) roomSessionController.leaveRoom(roomId);
+  socket.disconnect();
+  roomMemberCounts.clear();
+};
+
+const clearAccountSession = async (previousClientId: string) => {
+  await clearPersistentCachesForClient(previousClientId);
+  disconnectAccount();
+  saveCurrentRoom(null);
+  localStorage.removeItem('roomtalk.personalAgent.activeChat');
+};
+
 const adoptAuthenticatedClient = async (response: ClientAuthResponse) => {
   const previousClientId = getClientId();
   if (previousClientId !== response.clientId) {
-    await clearPersistentCachesForClient(previousClientId);
+    await clearAccountSession(previousClientId);
   }
-  localStorage.setItem('clientId', response.clientId);
   const nickname = typeof response.nickname === 'string' ? response.nickname.trim() : '';
   if (nickname) {
     currentUsername = nickname;
@@ -1037,7 +1052,9 @@ const adoptAuthenticatedClient = async (response: ClientAuthResponse) => {
     clearStoredUsername();
   }
   setClientAuthToken(response.clientAuthToken);
-  roomSessionController.refreshRegistration();
+  // Changing clientId tells other tabs to reload with the new credentials.
+  localStorage.setItem('clientId', response.clientId);
+  if (previousClientId === response.clientId) roomSessionController.refreshRegistration();
 };
 
 export const setClientPassword = async (password: string, currentPassword?: string): Promise<ClientAuthStatus> => {
@@ -1079,7 +1096,7 @@ export const logoutClientPasswordSession = async (): Promise<void> => {
     }).catch(() => undefined);
   }
   clearClientAuthToken();
-  await clearPersistentCachesForClient(currentClientId);
+  await clearAccountSession(currentClientId);
 };
 
 const putMediaObject = async (
@@ -2115,7 +2132,7 @@ export const roomSessionController = new RoomSessionController({
     return () => socket.off('disconnect', callback);
   },
   emitRegister: (callback) => {
-    const registeringClientId = getClientId();
+    const registeringClientId = clientId;
     const registeringBrowserInstanceId = getBrowserInstanceId();
     logRoomSessionDiagnostic('registration-emitted', {
       socketId: socket.id ?? null,
@@ -2123,6 +2140,10 @@ export const roomSessionController = new RoomSessionController({
       clientId: registeringClientId,
       browserInstanceId: registeringBrowserInstanceId,
     });
+    if (getClientId() !== clientId) {
+      callback({ success: false, code: 'CLIENT_LOGIN_REQUIRED', error: 'Account changed' });
+      return;
+    }
     socket.emit('register', {
       clientId: registeringClientId,
       browserInstanceId: registeringBrowserInstanceId,
@@ -2170,3 +2191,10 @@ roomSessionController.start();
 
 export const clientId = getClientId();
 export const browserInstanceId = getBrowserInstanceId();
+
+window.addEventListener('storage', event => {
+  if (event.key === 'clientId' && event.newValue !== clientId) {
+    disconnectAccount();
+    window.location.reload();
+  }
+});

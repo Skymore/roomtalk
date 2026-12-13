@@ -53,6 +53,12 @@ const socketMock = vi.hoisted(() => {
       return socket;
     }),
     emit: vi.fn(defaultEmit),
+    disconnect: vi.fn(() => {
+      socket.active = false;
+      socket.connected = false;
+      handlers.get('disconnect')?.forEach(handler => handler('io client disconnect'));
+      return socket;
+    }),
     connect: vi.fn(() => {
       socket.active = true;
       socket.connected = true;
@@ -115,6 +121,8 @@ const {
   requestResolveCodeWorkspacePreviewTarget,
   requestCodeWorkspaceRefs,
   resetRoomJoinStateForTests,
+  roomSessionController,
+  logoutClientPasswordSession,
   setClientPassword,
   setClientAuthToken,
   setUsername,
@@ -180,6 +188,45 @@ describe('socket message acknowledgement helpers', () => {
     localStorage.removeItem('clientAuthToken');
     localStorage.removeItem('roomtalk_username');
     resetRoomJoinStateForTests();
+  });
+
+  it.each(['password', 'google', 'logout'])('releases the previous room and its password on %s account change', async mode => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk.personalAgent.activeChat', 'other-private-chat');
+    await joinRoom('room-1', 'room-password');
+    socketMock.emit.mockClear();
+    fetchMock.mockResolvedValueOnce(Response.json({ clientId: 'client-2', clientAuthToken: 'token-2', hasPassword: true }));
+    if (mode === 'google') await loginWithGoogleCredential('credential');
+    else if (mode === 'logout') await logoutClientPasswordSession();
+    else await loginWithClientPassword('client-2', 'password');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(socketMock.emit.mock.calls.filter(([event]) => event === 'join_room')).toEqual([]);
+    expect(roomSessionController.getSnapshot().roomId).toBeNull();
+    expect(socketMock.connected).toBe(false);
+    expect(localStorage.getItem('roomtalk_current_room')).toBeNull();
+    expect(localStorage.getItem('roomtalk.personalAgent.activeChat')).toBeNull();
+  });
+
+  it('preserves a protected room on sign-in to the same account', async () => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    await joinRoom('room-1', 'room-password');
+    fetchMock.mockResolvedValueOnce(Response.json({ clientId: 'client-uuid', clientAuthToken: 'new-token', hasPassword: true }));
+    await loginWithClientPassword('client-uuid', 'password');
+    await vi.waitFor(() => expect(roomSessionController.isReady('room-1')).toBe(true));
+    expect(localStorage.getItem('roomtalk_current_room')).toBeTruthy();
+    expect(socketMock.disconnect).not.toHaveBeenCalled();
+    localStorage.removeItem('roomtalk_current_room');
+  });
+
+  it('never registers a replacement socket with another tab’s account before reload', async () => {
+    await joinRoom('room-1', 'room-password');
+    socketMock.emit.mockClear();
+    localStorage.setItem('clientId', 'client-2');
+    socketMock.disconnect();
+    socketMock.id = 'replacement';
+    socketMock.connect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(socketMock.emit.mock.calls.filter(([event]) => event === 'register' || event === 'join_room')).toEqual([]);
   });
 
   it('listens for reconnect lifecycle events on the Socket.IO manager', () => {

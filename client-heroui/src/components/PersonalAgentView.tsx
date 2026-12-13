@@ -81,24 +81,38 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
   React.useEffect(()=>{if(tab !== 'memory')setEditingProfile(false);},[tab]);
   React.useEffect(()=>{if(conversationSelection)setTab('chats');},[conversationSelection]);
 
+  const refreshVersion = React.useRef(0);
   const refresh = React.useCallback(async () => {
-    const results = await Promise.allSettled([getPersonalAgent(clientId),getCodexConnectionStatus(clientId),readPersonalAgentNotifications(clientId),personalGoogleRequest<{actions:PersonalGoogleAction[]}>(clientId,'/actions')]);
-    const agent = results[0];
-    if (agent.status === 'fulfilled') {
+    const version = ++refreshVersion.current;
+    const isCurrent = () => version === refreshVersion.current;
+    // The conversation is usable before account status and badges arrive.
+    void getCodexConnectionStatus(clientId).then(
+      status => { if (isCurrent()) setConnection(status); },
+      () => { if (isCurrent()) setConnection(null); },
+    );
+    void readPersonalAgentNotifications(clientId).then(
+      result => { if (isCurrent()) setPendingNotifications(result.unread); },
+      () => {},
+    );
+    void personalGoogleRequest<{ actions: PersonalGoogleAction[] }>(clientId, '/actions').then(
+      result => { if (isCurrent()) setPendingReviews(result.actions.filter(action => action.status === 'awaiting_review').length); },
+      () => {},
+    );
+    try {
+      const agent = await getPersonalAgent(clientId);
+      if (!isCurrent()) return;
       setRequiresSignIn(false);
-      setSnapshot(agent.value);
-      if (!profileDirty.current) {
-        setProfileDraft(agent.value.profile);
-      }
-    } else {
-      setRequiresSignIn(agent.reason?.status === 401);
-      showError(agent.reason instanceof Error ? agent.reason.message : t('personalAgentLoadFailed'));
+      setSnapshot(agent);
+      if (!profileDirty.current) setProfileDraft(agent.profile);
+    } catch (error) {
+      if (!isCurrent()) return;
+      const unauthorized = error instanceof Error && 'status' in error && error.status === 401;
+      setRequiresSignIn(unauthorized);
+      if (unauthorized) setSnapshot(null);
+      showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
+    } finally {
+      if (isCurrent()) setIsLoading(false);
     }
-    if(results[2].status==='fulfilled')setPendingNotifications(results[2].value.unread);
-    if(results[3].status==='fulfilled')setPendingReviews(results[3].value.actions.filter(action=>action.status==='awaiting_review').length);
-    const codex = results[1];
-    setConnection(codex.status === 'fulfilled' ? codex.value : null);
-    setIsLoading(false);
   }, [clientId, showError, t]);
 
   React.useEffect(()=>{if(tab === 'goals' || tab === 'activity')void refresh();},[tab,refresh]);
@@ -108,7 +122,11 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
     const interval = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 30000);
     const onFocus = () => { void refresh(); };
     window.addEventListener('focus', onFocus);
-    return () => { window.clearInterval(interval); window.removeEventListener('focus', onFocus); };
+    return () => {
+      refreshVersion.current += 1;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [refresh]);
 
   const rooms = React.useMemo(() => sortRoomsByLastActivityDesc((snapshot?.rooms ?? []).map(room => {

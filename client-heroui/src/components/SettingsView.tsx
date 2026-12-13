@@ -552,7 +552,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const result = await loginWithGoogleCredential(credential);
       await rebindExistingPushSubscription().catch(warnPushRebindFailure);
-      const status = await getClientAccountStatus(result.clientId);
+      // Login already changed local credentials. A failed status read must not
+      // leave the previous account's page running with the new account.
+      const status = await getClientAccountStatus(result.clientId).finally(() => {
+        window.setTimeout(() => window.location.reload(), 150);
+      });
       if (!status) {
         throw new Error(t('googleSignInUnknownError'));
       }
@@ -563,7 +567,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         hasAccount: true,
       });
       setGoogleAuthMessage(t('googleSignInSuccess'));
-      window.setTimeout(() => window.location.reload(), 150);
     } catch (error) {
       setGoogleAuthError(error instanceof Error ? error.message : t('googleSignInUnknownError'));
     } finally {

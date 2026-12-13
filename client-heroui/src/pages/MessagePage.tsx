@@ -375,6 +375,17 @@ export const MessagePage: React.FC = () => {
     setSearchParams(newParams);
   }, [searchParams, setSearchParams]);
 
+  const discardRoom = useCallback((roomId: string) => {
+    setRooms(previous => previous.filter(room => room.id !== roomId));
+    setSavedRooms(previous => previous.filter(room => room.id !== roomId));
+    setPersonalChatId(previous => previous === roomId ? null : previous);
+    const ordinaryKey = `roomtalk.chat.activeRoom.${clientId}`;
+    for (const key of [ordinaryKey, 'roomtalk.personalAgent.activeChat']) {
+      if (localStorage.getItem(key) === roomId) localStorage.removeItem(key);
+    }
+    void invalidatePersistentRoomCache(roomId);
+  }, []);
+
   const applyRoomSessionResult = useCallback((
     roomId: string,
     result: RoomJoinResult,
@@ -388,6 +399,8 @@ export const MessagePage: React.FC = () => {
 
     const baseline = currentRoomRef.current?.id === roomId ? currentRoomRef.current : null;
     const roomToApply = pickNewerRoom(joinedRoom, baseline);
+    // A rejected switch can rejoin the previous conversation through the controller.
+    if (roomToApply.personalAgentOwnerId) setPersonalChatId(roomId);
     currentRoomRef.current = roomToApply;
     setCurrentRoom((current) => (
       current?.id === roomId ? pickNewerRoom(roomToApply, current) : roomToApply
@@ -530,9 +543,7 @@ export const MessagePage: React.FC = () => {
         commitRoomPermissions(null);
       }
       if (definitiveRemoval) {
-        setRooms((previous) => previous.filter(room => room.id !== roomId));
-        setSavedRooms((previous) => previous.filter(room => room.id !== roomId));
-        void invalidatePersistentRoomCache(roomId);
+        discardRoom(roomId);
       }
 
       if (isSwitchingRoom && previousRoom) {
@@ -576,7 +587,7 @@ export const MessagePage: React.FC = () => {
         foregroundCounts.delete(roomId);
       }
     }
-  }, [clearRoomUrlParam, commitRoomPermissions, consumeRoomSessionResult]);
+  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, consumeRoomSessionResult]);
 
   const ensureActiveRoomSession = useCallback((options: {
     roomId: string;
@@ -664,9 +675,7 @@ export const MessagePage: React.FC = () => {
     const removedRoomId = roomSession.roomId;
     leaveRoom(removedRoomId);
     commitRoomPermissions(null);
-    setRooms((previous) => previous.filter(room => room.id !== removedRoomId));
-    setSavedRooms((previous) => previous.filter(room => room.id !== removedRoomId));
-    void invalidatePersistentRoomCache(removedRoomId);
+    discardRoom(removedRoomId);
     currentRoomRef.current = null;
     setCurrentRoom(null);
     setMemberCount(null);
@@ -674,7 +683,7 @@ export const MessagePage: React.FC = () => {
     saveCurrentRoom(null);
     clearRoomUrlParam();
     setError(translationRef.current("errorRoomNoLongerExists"));
-  }, [clearRoomUrlParam, commitRoomPermissions, roomSession.error, roomSession.phase, roomSession.roomId]);
+  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, roomSession.error, roomSession.phase, roomSession.roomId]);
 
   // 初次加载时加载已保存房间和用户名
   useEffect(() => {
@@ -870,9 +879,7 @@ export const MessagePage: React.FC = () => {
   }, [refreshRoomPermissions]);
 
   const applyRoomRemoval = useCallback((roomId: string) => {
-    setRooms((previous) => previous.filter(room => room.id !== roomId));
-    setSavedRooms((previous) => previous.filter(room => room.id !== roomId));
-    void invalidatePersistentRoomCache(roomId);
+    discardRoom(roomId);
 
     const currentRoomAtRemoval = currentRoomRef.current;
     const removedPendingTarget = roomSessionController.getSnapshot().roomId === roomId;
@@ -905,7 +912,7 @@ export const MessagePage: React.FC = () => {
     setMemberCount(null);
     setView("rooms");
     saveCurrentRoom(null);
-  }, [clearRoomUrlParam, commitRoomPermissions, ensureActiveRoomSession]);
+  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, ensureActiveRoomSession]);
 
   // 列表请求返回初始快照，之后靠增量事件维护。快照在途时仍可能收到
   // broadcast，所以记录并重放请求开始后的 delta，避免迟到快照覆盖新状态。
@@ -1276,9 +1283,7 @@ export const MessagePage: React.FC = () => {
         console.log('Server confirmed PERMANENT room deletion:', roomId);
         // A deleted room's cached shell is invalid regardless of which room is
         // active when the acknowledgement arrives.
-        void invalidatePersistentRoomCache(roomId);
-        setRooms((previous) => previous.filter(room => room.id !== roomId));
-        setSavedRooms((previous) => previous.filter(room => room.id !== roomId));
+        discardRoom(roomId);
 
         // If currently in the deleted room, navigate away
         if (currentRoomRef.current?.id === roomId) {
@@ -1297,7 +1302,7 @@ export const MessagePage: React.FC = () => {
         setError(response.message || t('errorDeletingRoom')); // Use a new key? e.g., errorDeletingRoomPermanently
       }
     });
-  }, [setView, clearRoomUrlParam, commitRoomPermissions, showSuccess, t]); // Dependencies
+  }, [setView, clearRoomUrlParam, commitRoomPermissions, discardRoom, showSuccess, t]); // Dependencies
 
   const handleRenameRoom = useCallback(async (roomId: string, name: string) => {
     if (currentRoomRef.current?.id === roomId && !roomSessionController.isReady(roomId)) {

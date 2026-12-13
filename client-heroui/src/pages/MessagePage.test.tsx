@@ -308,11 +308,16 @@ vi.mock('../components/SettingsView', async () => {
 
 vi.mock('../components/PersonalAgentView', async () => {
   const React = await vi.importActual<typeof import('react')>('react');
-  return { PersonalAgentView: ({ selectedRoomId, conversation }: { selectedRoomId?: string; conversation?: unknown }) => React.createElement('div', {
+  return { PersonalAgentView: ({ selectedRoomId, conversation, onRoomSelect }: {
+    selectedRoomId?: string; conversation?: unknown; onRoomSelect: (room: Room) => void;
+  }) => React.createElement('div', {
     'data-testid': 'personal-agent-view',
     'data-selected-room-id': selectedRoomId,
     'data-conversation-ready': String(Boolean(conversation)),
-  }) };
+  }, React.createElement('button', {
+    'data-testid': 'select-personal-side',
+    onClick: () => onRoomSelect(room({ id: 'personal-side', personalAgentOwnerId: 'client-1' })),
+  })) };
 });
 
 vi.mock('../components/RoomJoinModal', async () => {
@@ -618,6 +623,32 @@ describe('MessagePage room session restore', () => {
     expect(screen.getByTestId('personal-agent-view').getAttribute('data-selected-room-id')).toBe('personal-side');
     expect(socketApiMock.joinRoom).toHaveBeenCalledWith('personal-side', undefined);
     expect(socketApiMock.joinRoom).not.toHaveBeenCalledWith('personal-main', undefined);
+  });
+
+  it('resumes the previous personal chat if a side chat is unavailable', async () => {
+    const main = room({ id: 'personal-main', personalAgentOwnerId: 'client-1', personalAgentThreadKind: 'main' });
+    localStorage.setItem('roomtalk_current_view', 'personal');
+    localStorage.setItem('roomtalk.personalAgent.activeChat', main.id);
+    socketApiMock.joinRoom.mockImplementation(async id => {
+      if (id === 'personal-side') throw new RoomSessionProtocolError('ROOM_NOT_FOUND', 'Chat missing');
+      return { room: main, permissions: permissions({ roomId: main.id }), memberCount: 1 };
+    });
+    renderPage();
+    const view = await screen.findByTestId('personal-agent-view');
+    await waitFor(() => expect(view.getAttribute('data-conversation-ready')).toBe('true'));
+    fireEvent.click(screen.getByTestId('select-personal-side'));
+    await waitFor(() => expect(socketApiMock.joinRoom).toHaveBeenCalledTimes(3));
+    expect(view.getAttribute('data-selected-room-id')).toBe(main.id);
+    expect(view.getAttribute('data-conversation-ready')).toBe('true');
+  });
+
+  it('forgets a deleted personal chat instead of trying to restore it every time', async () => {
+    localStorage.setItem('roomtalk_current_view', 'personal');
+    localStorage.setItem('roomtalk.personalAgent.activeChat', 'gone');
+    socketApiMock.joinRoom.mockRejectedValueOnce(new RoomSessionProtocolError('ROOM_NOT_FOUND', 'Chat missing'));
+    renderPage();
+    await waitFor(() => expect(messageCacheMock.invalidateCachedRoomMessageWindow).toHaveBeenCalledWith('gone'));
+    expect(localStorage.getItem('roomtalk.personalAgent.activeChat')).toBeNull();
   });
 
   it('restores ordinary chat independently of the saved personal conversation', async () => {
