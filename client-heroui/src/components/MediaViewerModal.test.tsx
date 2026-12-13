@@ -153,14 +153,14 @@ describe('Media viewer', () => {
     Object.defineProperty(grid, 'clientHeight', { configurable: true, value: 400 });
     Object.defineProperty(second, 'offsetHeight', { configurable: true, value: 80 });
     vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 400));
-    vi.spyOn(second, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 1160 - grid.scrollTop, 80, 80));
-    grid.scrollTop = 150;
+    vi.spyOn(second, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, -40 - grid.scrollTop, 80, 80));
+    grid.scrollTop = -1050;
     fireEvent.click(first);
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     if (exit === 'back') fireEvent.click(screen.getByLabelText('backToMediaHistory'));
     else fireEvent.keyDown(window, { key: 'Escape' });
     expect(second.getAttribute('aria-current')).toBe('true');
-    expect(grid.scrollTop).toBe(1000);
+    expect(grid.scrollTop).toBe(-200);
   });
 
   it('does not announce a delayed share on a different photo', async () => {
@@ -226,12 +226,16 @@ describe('Media viewer', () => {
     fireEvent.click(screen.getByLabelText('openMediaHistory'));
     const grid = screen.getByTestId('media-history-scroll-container');
     const selected = within(grid).getByLabelText('openMediaItem');
-    Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 900 });
-    grid.scrollTop = 850;
+    Object.defineProperty(grid, 'scrollHeight', {
+      configurable: true,
+      get: () => grid.querySelectorAll('[data-media-cell]').length === 1 ? 900 : 1200,
+    });
+    grid.scrollTop = -50;
     await act(async () => { fireEvent.scroll(grid); });
     expect(history).toHaveBeenLastCalledWith({ roomId: 'room', after: 'newer', limit: 36 });
     expect(within(grid).getAllByLabelText('openMediaItem')).toHaveLength(2);
     expect(selected.getAttribute('aria-current')).toBe('true');
+    expect(grid.scrollTop).toBe(-350);
   });
 
   it.each(['back', 'escape'])('restores the carousel when leaving an empty video filter via %s', async exit => {
@@ -301,28 +305,30 @@ describe('Media viewer', () => {
     }
   });
 
-  it('preserves the visible cell when older photos reflow a partially filled row', async () => {
+  it('keeps the same columns across month boundaries, repeated older pages and overlaps', async () => {
     history.mockResolvedValueOnce({
-      items: [photo('four', 4), photo('three', 3), photo('two', 2), photo('one', 1)],
-      hasMore: true, nextCursor: 'previous',
+      items: [photo('three', 3), photo('two', 2)], hasMore: true, nextCursor: 'older',
+    }).mockResolvedValueOnce({
+      items: [photo('two', 2), photo('one', 1), photo('zero', 0)], hasMore: true, nextCursor: 'oldest',
+    }).mockResolvedValueOnce({
+      items: [photo('minus-one', -1), photo('minus-two', -2)], hasMore: false,
     });
-    let finishPage!: () => void;
-    history.mockImplementationOnce(() => new Promise(resolve => {
-      finishPage = () => resolve({ items: [{ ...photo('zero', 1), createdAt: new Date(2026, 0, 1, 0).toISOString() }], hasMore: false });
-    }));
     render(<MediaViewerModal {...props} />);
     fireEvent.click(await screen.findByLabelText('openMediaHistory'));
     const grid = await screen.findByTestId('media-history-scroll-container');
-    const [first] = await within(grid).findAllByLabelText('openMediaItem');
-    // Prepending one item can add a whole row at the bottom without moving the first row.
-    Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 600 });
-    vi.spyOn(first, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 88 - grid.scrollTop, 80, 80));
-    grid.scrollTop = 40;
-    fireEvent.scroll(grid);
-    grid.scrollTop = 60;
-    Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 680 });
-    await act(async () => finishPage());
-    expect(grid.scrollTop).toBe(60);
+    const cells = () => within(grid).getAllByLabelText('openMediaItem');
+    const [second] = await within(grid).findAllByLabelText('openMediaItem');
+    const january = second.parentElement!;
+    await act(async () => { fireEvent.scroll(grid); });
+    expect(cells()).toHaveLength(4);
+    expect(cells()[2]).toBe(second);
+    expect(january.style.getPropertyValue('--start-4')).toBe('4');
+    expect(january.style.getPropertyValue('--start-6')).toBe('6');
+    await act(async () => { fireEvent.scroll(grid); });
+    expect(cells()).toHaveLength(6);
+    expect(january.style.getPropertyValue('--start-4')).toBe('4');
+    expect(cells()[0].parentElement!.style.getPropertyValue('--start-4')).toBe('3');
+    expect(cells()[0].parentElement!.style.getPropertyValue('--start-8')).toBe('7');
   });
 
   it('allows paging a new filter while the old filter is still pending', async () => {

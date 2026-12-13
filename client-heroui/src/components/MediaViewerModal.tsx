@@ -112,8 +112,10 @@ interface MediaHistoryGridItemProps {
 }
 
 type HistoryLoad = "reset" | "more" | "newer";
-type HistoryWindow = Pick<RoomMediaHistoryPage, "items" | "nextCursor" | "hasMore" | "newerCursor">;
-const EMPTY_HISTORY: HistoryWindow = { items: [], hasMore: false };
+type HistoryWindow = Pick<RoomMediaHistoryPage, "items" | "nextCursor" | "hasMore" | "newerCursor"> & {
+  monthPrepends: Record<string, number>;
+};
+const EMPTY_HISTORY: HistoryWindow = { items: [], hasMore: false, monthPrepends: {} };
 const HISTORY_PAGE_SIZE = 36;
 const SWIPE_DOWN_THRESHOLD = 64;
 const TAP_THRESHOLD = 8;
@@ -371,7 +373,7 @@ const MediaHistoryGridItem = React.memo(function MediaHistoryGridItem({
       style={{ aspectRatio: "1 / 1" }}
       aria-current={isActive ? "true" : undefined}
       aria-label={openMediaLabel}
-      className={`relative block w-full min-w-0 cursor-pointer overflow-hidden rounded-md bg-white/[0.06] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757] ring-offset-1 ring-offset-black" : ""}`}
+      className={`relative block w-full min-w-0 cursor-pointer overflow-hidden rounded-md first:col-start-[var(--start-4)] sm:first:col-start-[var(--start-6)] lg:first:col-start-[var(--start-8)] bg-white/[0.06] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${isActive ? "ring-2 ring-[#d97757] ring-offset-1 ring-offset-black" : ""}`}
       onClick={() => onSelect(item, thumbnailUrl)}
     >
       {item.mimeType === LIVE_PHOTO_MIME ? (
@@ -483,6 +485,12 @@ const formatMonthLabel = (timestamp: string, language?: string) => {
     year: "numeric",
     month: "long",
   }).format(date);
+};
+
+// Place a partial row at the start of a month so prepending never changes an existing column.
+const monthGridStyle = (prepended = 0) => {
+  const start = (columns: number) => 1 + (columns - prepended % columns) % columns;
+  return { "--start-4": start(4), "--start-6": start(6), "--start-8": start(8) } as React.CSSProperties;
 };
 
 const groupHistoryByMonth = (items: RoomMediaHistoryItem[], language?: string) => {
@@ -1413,7 +1421,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   const pendingSwipeRef = React.useRef<{ offset: -1 | 1; waitingForOtherEdge: boolean } | null>(null);
   const historyMoreInFlightRef = React.useRef(false);
   const unfilteredHistoryRef = React.useRef<HistoryWindow | null>(null);
-  const historyScrollRestoreRef = React.useRef<{ anchor: HTMLElement | null; offset: number } | null>(null);
+  const newerExtentRef = React.useRef<number | null>(null);
   const positionHistoryRef = React.useRef(false);
   // Cache resolution may change the trigger URL for the same asset mid-swipe.
   const [activeMedia, setActiveMedia] = React.useState<ActiveMedia>(() => ({
@@ -1473,18 +1481,6 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     if (!historyEnabled) return;
     if (mode !== "reset" && (isHistoryLoading || historyMoreInFlightRef.current)) return;
     historyMoreInFlightRef.current = mode !== "reset";
-    const grid = historyScrollContainerRef.current;
-    if (mode !== "reset" && grid) {
-      // A partial row can grow at the bottom even when a photo near the top never moved.
-      const top = grid.getBoundingClientRect().top;
-      const anchor = Array.from(grid.querySelectorAll<HTMLElement>("[data-media-cell]"))
-        .find(cell => cell.getBoundingClientRect().bottom > top) ?? null;
-      historyScrollRestoreRef.current = {
-        anchor,
-        offset: anchor ? anchor.getBoundingClientRect().top + grid.scrollTop - top : grid.scrollHeight,
-      };
-    }
-
     const requestSequence = historyRequestSequenceRef.current + 1;
     historyRequestSequenceRef.current = requestSequence;
     const nextFilter = filterOverride ?? historyFilter;
@@ -1502,6 +1498,10 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       if (historyRequestSequenceRef.current !== requestSequence) {
         return;
       }
+      const grid = historyScrollContainerRef.current;
+      if (mode === "newer" && grid) {
+        newerExtentRef.current = grid.scrollHeight - grid.clientHeight;
+      }
       setHistoryWindow(prev => {
         // Pages arrive newest first. Keep one chronological sequence for both the grid and slides.
         const incoming = [...page.items].reverse();
@@ -1513,9 +1513,18 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
           seen.add(item.assetId);
           return true;
         });
+        // Only the month overlapping the old boundary can have existing rows to preserve.
+        let monthPrepends = mode === "reset" ? {} : prev.monthPrepends;
+        if (mode === "more" && prev.items.length) {
+          const month = getMonthKey(prev.items[0].createdAt);
+          const added = items.slice(0, items.length - prev.items.length)
+            .filter(item => getMonthKey(item.createdAt) === month).length;
+          if (added) monthPrepends = { ...monthPrepends, [month]: (monthPrepends[month] || 0) + added };
+        }
         // Advancing one edge of the loaded range must not discard the opposite cursor.
         return {
           items,
+          monthPrepends,
           nextCursor: mode === "newer" ? prev.nextCursor : page.nextCursor,
           hasMore: mode === "newer" ? prev.hasMore : page.hasMore,
           newerCursor: mode === "more" ? prev.newerCursor : page.newerCursor,
@@ -1526,7 +1535,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
         return;
       }
       console.error("Failed to load media history:", error);
-      historyScrollRestoreRef.current = null;
+      newerExtentRef.current = null;
       setHistoryError(mode);
     } finally {
       if (historyRequestSequenceRef.current === requestSequence) {
@@ -1558,23 +1567,19 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   React.useLayoutEffect(() => {
     const grid = historyScrollContainerRef.current;
     if (!grid || !historyItems.length) return;
-    const restore = historyScrollRestoreRef.current;
+    // The reversed scroll container grows upward without interrupting touch momentum.
+    // Its single child keeps DOM, keyboard and carousel order chronological.
     if (positionHistoryRef.current) {
-      // The history runs oldest to newest. Start at the current photo or the latest row.
       const selected = grid.querySelector<HTMLElement>('[aria-current="true"]');
       grid.scrollTop = selected
         ? selected.getBoundingClientRect().top - grid.getBoundingClientRect().top + grid.scrollTop
           - (grid.clientHeight - selected.offsetHeight) / 2
-        : grid.scrollHeight;
+        : 0;
       positionHistoryRef.current = false;
-    } else if (restore) {
-      // Preserve further scrolling during the request, including in the hidden preview grid.
-      const offset = restore.anchor
-        ? restore.anchor.getBoundingClientRect().top + grid.scrollTop - grid.getBoundingClientRect().top
-        : grid.scrollHeight;
-      grid.scrollTop += offset - restore.offset;
+    } else if (newerExtentRef.current !== null) {
+      grid.scrollTop -= grid.scrollHeight - grid.clientHeight - newerExtentRef.current;
     }
-    historyScrollRestoreRef.current = null;
+    newerExtentRef.current = null;
   }, [historyItems, isHistoryOpen]);
 
   React.useLayoutEffect(() => {
@@ -1599,8 +1604,10 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
 
     const extent = scrollContainer.scrollHeight - scrollContainer.clientHeight;
     const markers = (older?.offsetHeight || 0) + (newer?.offsetHeight || 0);
+    // Fetch up to a screen ahead, without overlapping the two edges on a short first page.
+    const prefetch = Math.max(MEDIA_HISTORY_PREFETCH_PX, scrollContainer.clientHeight);
     const lead = extent > 0
-      ? Math.min(MEDIA_HISTORY_PREFETCH_PX, Math.max(0, Math.floor((extent - markers) / 3)))
+      ? Math.min(prefetch, Math.max(0, Math.floor((extent - markers) / 3)))
       : MEDIA_HISTORY_PREFETCH_PX;
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -1619,8 +1626,8 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   const handleHistoryScroll = React.useCallback((event: React.UIEvent<HTMLDivElement>) => {
     if (typeof IntersectionObserver !== "undefined") return;
     const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
-    if (scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory("more");
-    if (scrollHeight - clientHeight - scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory("newer");
+    if (scrollHeight - clientHeight + scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory("more");
+    if (-scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory("newer");
   }, [requestMoreHistory]);
 
   React.useEffect(() => {
@@ -1733,7 +1740,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   React.useLayoutEffect(() => {
     if (isHistoryOpen) return;
     setIsHistoryPreviewOpen(false);
-    historyScrollRestoreRef.current = null;
+    newerExtentRef.current = null;
     if (historyFilter === "all") return;
     // Back and Escape both leave the unfiltered carousel intact, even during a filter request.
     historyRequestSequenceRef.current++;
@@ -1894,7 +1901,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
 
   const handleHistoryFilterChange = (nextFilter: MediaHistoryFilter) => {
     if (nextFilter === historyFilter) return;
-    historyScrollRestoreRef.current = null;
+    newerExtentRef.current = null;
     positionHistoryRef.current = true;
     if (historyFilter === "all" && historyItems.length) unfilteredHistoryRef.current = historyWindow;
     setHistoryFilter(nextFilter);
@@ -2037,7 +2044,9 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
       <div
         ref={older ? historyLoadMoreSentinelRef : historyNewerSentinelRef}
         data-testid={older ? "media-history-load-more-sentinel" : "media-history-load-newer-sentinel"}
-        className="flex h-8 items-center justify-center text-white/60"
+        className={older && historyItems.length
+          ? "pointer-events-none absolute end-1 top-0 z-20 flex h-10 w-8 items-center justify-center text-white/60"
+          : "flex h-8 items-center justify-center text-white/60"}
         role={loading ? "status" : undefined}
         aria-label={loading ? t("loadingMore") : undefined}
       >
@@ -2158,40 +2167,45 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
                 data-testid="media-history-scroll-container"
                 data-media-grid=""
                 style={{ overflowAnchor: "none" }}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 sm:px-4"
+                className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain px-2 sm:px-4"
                 onScroll={handleHistoryScroll}
               >
-                {renderHistoryEdge("more")}
-                {historyGroups.map(group => (
-                  <section key={group.key} className="mb-4 last:mb-0">
-                    <h3 className="sticky top-0 z-10 flex h-10 items-center gap-2 bg-[#111110] px-1 text-sm font-semibold">
-                      {group.label}
-                      <span className="text-xs font-normal tabular-nums text-white/60">{group.items.length}</span>
-                    </h3>
-                    <div className="grid grid-cols-4 gap-1 sm:grid-cols-6 lg:grid-cols-8">
-                      {group.items.map(item => (
-                        <MediaHistoryGridItem
-                          key={item.assetId}
-                          item={item}
-                          roomId={roomId}
-                          isActive={item.assetId === activeMedia.assetId}
-                          paused={isHistoryPreviewOpen}
-                          sharedImageLabel={t("sharedImage")}
-                          openMediaLabel={t("openMediaItem")}
-                          onSelect={handleSelectHistoryItem}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                ))}
+                <div className="relative min-h-full shrink-0 pb-2">
+                  {renderHistoryEdge("more")}
+                  {historyGroups.map(group => (
+                    <section key={group.key} className="mb-4 last:mb-0">
+                      <h3 className="sticky top-0 z-10 flex h-10 items-center gap-2 bg-[#111110] px-1 text-sm font-semibold">
+                        {group.label}
+                        <span className="text-xs font-normal tabular-nums text-white/60">{group.items.length}</span>
+                      </h3>
+                      <div
+                        className="grid grid-cols-4 gap-1 sm:grid-cols-6 lg:grid-cols-8"
+                        style={monthGridStyle(historyWindow.monthPrepends[group.key])}
+                      >
+                        {group.items.map(item => (
+                          <MediaHistoryGridItem
+                            key={item.assetId}
+                            item={item}
+                            roomId={roomId}
+                            isActive={item.assetId === activeMedia.assetId}
+                            paused={isHistoryPreviewOpen}
+                            sharedImageLabel={t("sharedImage")}
+                            openMediaLabel={t("openMediaItem")}
+                            onSelect={handleSelectHistoryItem}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  ))}
 
-                {renderHistoryEdge("newer")}
-                {!isHistoryLoading && historyItems.length === 0 && !historyError && (
-                  <div className="flex min-h-[220px] flex-col items-center justify-center text-center text-white/60">
-                    <Icon icon="lucide:images" className="mb-3 h-8 w-8" />
-                    <p className="text-sm font-medium">{t("noMediaHistory")}</p>
-                  </div>
-                )}
+                  {renderHistoryEdge("newer")}
+                  {!isHistoryLoading && historyItems.length === 0 && !historyError && (
+                    <div className="flex min-h-[220px] flex-col items-center justify-center text-center text-white/60">
+                      <Icon icon="lucide:images" className="mb-3 h-8 w-8" />
+                      <p className="text-sm font-medium">{t("noMediaHistory")}</p>
+                    </div>
+                  )}
+                </div>
               </div>
           </div>
         </section>

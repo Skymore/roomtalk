@@ -1946,7 +1946,7 @@ describe('MessageItem replies', () => {
     expect(screen.queryByText('loadMoreMedia')).toBeNull();
 
     Object.defineProperty(scrollContainer, 'scrollHeight', { configurable: true, value: 600 });
-    scrollContainer.scrollTop = 40;
+    scrollContainer.scrollTop = -560;
     act(() => {
       observerCallback?.(
         [{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry],
@@ -1965,7 +1965,7 @@ describe('MessageItem replies', () => {
       limit: 36,
     });
 
-    scrollContainer.scrollTop = 125; // The user kept scrolling while the page was in flight.
+    scrollContainer.scrollTop = -475; // The user kept scrolling while the page was in flight.
     Object.defineProperty(scrollContainer, 'scrollHeight', { configurable: true, value: 900 });
     resolveNextPage({
       roomId: 'room-1',
@@ -1984,7 +1984,8 @@ describe('MessageItem replies', () => {
     });
 
     await waitFor(() => expect(screen.getAllByLabelText('openMediaItem')).toHaveLength(2));
-    expect(scrollContainer.scrollTop).toBe(425);
+    // The native scroll origin is the bottom. Prepending must not write a new scroll position.
+    expect(scrollContainer.scrollTop).toBe(-475);
   });
 
   it('keeps the current gallery and retries the failed cursor when loading earlier media', async () => {
