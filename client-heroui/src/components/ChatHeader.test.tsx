@@ -86,7 +86,7 @@ describe('ChatHeader room notification indicator', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    notificationMocks.getRoomNotificationsMuted.mockResolvedValue(false);
+    notificationMocks.getRoomNotificationsMuted.mockReset();
   });
 
   it('keeps the member list and room ID accessible from the compact header', async () => {
@@ -127,6 +127,19 @@ describe('ChatHeader room notification indicator', () => {
 
     await waitFor(() => expect(notificationMocks.getRoomNotificationsMuted).toHaveBeenCalledWith('room-1'));
     expect(screen.queryByTestId('room-notifications-muted-icon')).toBeNull();
+  });
+
+  it('retries a failed mute read without writing an assumed preference', async () => {
+    notificationMocks.getRoomNotificationsMuted.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(true);
+    render(header());
+    const toggle = screen.getByRole('button', { name: 'Toggle mute' }) as HTMLButtonElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    await act(async () => { fireEvent.click(toggle); });
+    expect(notificationMocks.setRoomNotificationsMuted).not.toHaveBeenCalled();
+    expect(notificationMocks.getRoomNotificationsMuted).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('room-notifications-muted-icon')).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(notificationMocks.setRoomNotificationsMuted).toHaveBeenCalledWith(room.id, false));
   });
 
   it('ignores a late mute confirmation from the previous room', async () => {

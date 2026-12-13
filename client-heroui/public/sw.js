@@ -45,15 +45,18 @@ self.addEventListener('notificationclick', (event) => {
       includeUncontrolled: true,
     });
 
-    for (const client of windowClients) {
-      const clientUrl = new URL(client.url);
-      if (clientUrl.origin === targetUrl.origin && 'focus' in client) {
-        await client.focus();
-        if ('navigate' in client && clientUrl.href !== targetUrl.href) {
-          await client.navigate(targetUrl.href);
-        }
-        return;
+    // Published sites also live on this origin. Only reuse RoomTalk tabs.
+    const chatWindows = windowClients.filter(client => {
+      const url = new URL(client.url);
+      return url.origin === targetUrl.origin && url.pathname === '/' && 'focus' in client;
+    });
+    const client = chatWindows.find(tab => tab.url === targetUrl.href) || chatWindows[0];
+    if (client) {
+      await client.focus();
+      if ('navigate' in client && client.url !== targetUrl.href) {
+        await client.navigate(targetUrl.href);
       }
+      return;
     }
 
     await self.clients.openWindow(targetUrl.href);

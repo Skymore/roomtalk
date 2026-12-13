@@ -93,6 +93,25 @@ describe('browser push subscriptions', () => {
     return { save, pushManager, subscription, register, requestPermission };
   };
 
+  it('asks for permission directly on the enable gesture, before waiting for the network', async () => {
+    const { enablePushNotifications } = await import('./pushNotifications');
+    const { requestPermission, save } = setup();
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission });
+    save.mockResolvedValueOnce({ ok: true });
+    const pending = enablePushNotifications();
+    const promptedBeforeYield = requestPermission.mock.calls.length;
+    await pending;
+    expect(promptedBeforeYield).toBe(1);
+  });
+
+  it('uses the existing browser grant without asking again', async () => {
+    const { enablePushNotifications } = await import('./pushNotifications');
+    const { save, requestPermission } = setup();
+    save.mockResolvedValueOnce({ ok: true });
+    await enablePushNotifications();
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('removes a local subscription on a failed registration request (existing: %s)', async existing => {
     const { enablePushNotifications, getPushNotificationStatus } = await import('./pushNotifications');
     const { save, pushManager, subscription } = setup(existing);

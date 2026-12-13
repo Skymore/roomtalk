@@ -101,7 +101,7 @@ interface RoomSettingsModalProps {
   codeAgentAvailableBackends?: CodeAgentBackend[];
   codeAgentDefaultBackend?: CodeAgentBackend;
   onRoomUpdated?: (room: Room) => void;
-  roomNotificationsMuted?: boolean;
+  roomNotificationsMuted?: boolean | null;
   isUpdatingRoomNotifications?: boolean;
   onToggleRoomNotifications?: () => void;
 }
@@ -676,12 +676,17 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             <Button
               variant="flat"
               className="h-11 w-full justify-start rounded-lg px-3 text-sm font-semibold"
-              startContent={<Icon icon={roomNotificationsMuted ? 'lucide:bell' : 'lucide:bell-off'} className="h-4 w-4" />}
+              startContent={(
+                <Icon
+                  icon={roomNotificationsMuted === null ? 'lucide:refresh-cw' : roomNotificationsMuted ? 'lucide:bell' : 'lucide:bell-off'}
+                  className="h-4 w-4"
+                />
+              )}
               isDisabled={!onToggleRoomNotifications || isUpdatingRoomNotifications}
               isLoading={isUpdatingRoomNotifications}
               onPress={onToggleRoomNotifications}
             >
-              {t(roomNotificationsMuted ? 'unmuteRoomNotifications' : 'muteRoomNotifications')}
+              {t(roomNotificationsMuted === null ? 'retry' : roomNotificationsMuted ? 'unmuteRoomNotifications' : 'muteRoomNotifications')}
             </Button>
           </div>
 

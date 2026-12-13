@@ -94,14 +94,17 @@ export const enablePushNotifications = async () => {
     throw new Error('Push notifications are not supported in this browser');
   }
 
+  // Settings already checked server support. Ask on the tap, before any network wait.
+  const permission = Notification.permission === 'default'
+    ? await Notification.requestPermission()
+    : Notification.permission;
+  if (permission !== 'granted') {
+    throw new Error('Notification permission was not granted');
+  }
+
   const publicKey = await getPushPublicKey();
   if (!publicKey.enabled || !publicKey.publicKey) {
     throw new Error('Push notifications are not enabled on this server');
-  }
-
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') {
-    throw new Error('Notification permission was not granted');
   }
 
   const registration = await getServiceWorkerRegistration();

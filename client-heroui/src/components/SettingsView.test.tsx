@@ -157,7 +157,69 @@ describe('SettingsView Codex connection controls', () => {
 
   afterEach(() => {
     cleanup();
+    pushApiMock.getPushNotificationStatus.mockReset();
     vi.unstubAllGlobals();
+  });
+
+  it('shows a single action to enable push even before dismissing the intro', async () => {
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('default');
+    render(<SettingsView {...baseProps} />);
+
+    expect(await screen.findByText('notificationIntroTitle')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'enableNotifications' })).toHaveLength(1);
+  });
+
+  it('keeps the enable error visible after refreshing status and clears it on success', async () => {
+    localStorage.setItem('ftue:push-notifications', 'dismissed');
+    pushApiMock.getPushNotificationStatus
+      .mockResolvedValueOnce('default')
+      .mockResolvedValueOnce('unsubscribed');
+    pushApiMock.enablePushNotifications.mockRejectedValueOnce(new Error('Could not save subscription'));
+    render(<SettingsView {...baseProps} />);
+
+    await screen.findByText('notificationStatusOff');
+    const enable = screen.getByRole('button', { name: 'enableNotifications' });
+    await act(async () => { fireEvent.click(enable); });
+    expect(pushApiMock.getPushNotificationStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert').textContent).toContain('Could not save subscription');
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('subscribed');
+    fireEvent.click(enable);
+    expect(await screen.findByText('notificationStatusOn')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('refreshes a changed browser permission when returning to settings', async () => {
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('denied');
+    render(<SettingsView {...baseProps} />);
+
+    await screen.findByText('notificationStatusDenied');
+    expect(document.visibilityState).toBe('visible');
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('default');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(screen.getByText('notificationStatusOff')).toBeTruthy();
+  });
+
+  it('ignores a late permission read after a newer visibility refresh', async () => {
+    let resolveInitial!: (status: string) => void;
+    pushApiMock.getPushNotificationStatus.mockReturnValueOnce(new Promise(resolve => { resolveInitial = resolve; }));
+    render(<SettingsView {...baseProps} />);
+
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('subscribed');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await act(async () => { resolveInitial('denied'); });
+    expect(screen.getByText('notificationStatusOn')).toBeTruthy();
+  });
+
+  it('can retry a failed notification status read from settings', async () => {
+    pushApiMock.getPushNotificationStatus.mockRejectedValueOnce(new Error('Offline'));
+    render(<SettingsView {...baseProps} />);
+
+    expect(await screen.findByText('Offline')).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'retry' });
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('subscribed');
+    fireEvent.click(retry);
+    expect(await screen.findByText('notificationStatusOn')).toBeTruthy();
+    expect(screen.queryByText('Offline')).toBeNull();
   });
 
   it('hides Codex controls when the feature is disabled', () => {

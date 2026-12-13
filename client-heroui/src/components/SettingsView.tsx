@@ -173,7 +173,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const usernameLabelId = React.useId();
   const usernameBeforeEditRef = React.useRef(username);
   const currentLanguage = getLanguageOption(i18n.language);
-  const [pushStatus, setPushStatus] = React.useState<PushNotificationStatus>('unsupported');
+  const [pushStatus, setPushStatus] = React.useState<PushNotificationStatus | null>(null);
+  const pushReadVersion = React.useRef(0);
   const [pushError, setPushError] = React.useState('');
   const [isUpdatingPush, setIsUpdatingPush] = React.useState(false);
   const [clientAuthStatus, setClientAuthStatus] = React.useState<ClientAuthStatus | null>(null);
@@ -223,17 +224,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [setShowEditUsername, setUsername]);
 
   const refreshPushStatus = React.useCallback(async () => {
+    const version = ++pushReadVersion.current;
     try {
-      setPushStatus(await getPushNotificationStatus());
+      const status = await getPushNotificationStatus();
+      if (pushReadVersion.current !== version) return;
+      setPushStatus(status);
       setPushError('');
     } catch (error) {
-      setPushStatus('server-disabled');
+      if (pushReadVersion.current !== version) return;
+      setPushStatus(null);
       setPushError(error instanceof Error ? error.message : t('notificationUnknownError'));
     }
   }, [t]);
 
   React.useEffect(() => {
     void refreshPushStatus();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshPushStatus();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [refreshPushStatus]);
 
   const refreshClientAuthStatus = React.useCallback(async () => {
@@ -350,27 +360,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => window.clearInterval(interval);
   }, [codexDeviceAuth?.expiresAt]);
 
-  const handleEnablePush = React.useCallback(async () => {
+  const handlePushAction = async () => {
     setIsUpdatingPush(true);
     setPushError('');
     try {
-      await enablePushNotifications();
+      if (pushStatus === 'subscribed') await disablePushNotifications();
+      if (pushStatus === 'default' || pushStatus === 'unsubscribed') await enablePushNotifications();
       await refreshPushStatus();
     } catch (error) {
-      setPushError(error instanceof Error ? error.message : t('notificationUnknownError'));
       await refreshPushStatus();
-    } finally {
-      setIsUpdatingPush(false);
-    }
-  }, [refreshPushStatus, t]);
-
-  const handleDisablePush = async () => {
-    setIsUpdatingPush(true);
-    setPushError('');
-    try {
-      await disablePushNotifications();
-      await refreshPushStatus();
-    } catch (error) {
       setPushError(error instanceof Error ? error.message : t('notificationUnknownError'));
     } finally {
       setIsUpdatingPush(false);
@@ -685,14 +683,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         featureKey: 'push-notifications',
         title: t('notificationIntroTitle'),
         description: t('notificationIntroDescription'),
-        actionLabel: t('enableNotifications'),
-        onAction: handleEnablePush,
-        actionIcon: 'lucide:bell',
       };
     }
 
     return null;
-  }, [handleEnablePush, pushStatus, t]);
+  }, [pushStatus, t]);
 
   const codexStatusLabel = React.useMemo(() => {
     if (codexStatus?.status === 'connected') return t('codexConnectionStatusConnected');
@@ -1397,26 +1392,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   featureKey={notificationIntro.featureKey}
                   title={notificationIntro.title}
                   description={notificationIntro.description}
-                  actionLabel={notificationIntro.actionLabel}
-                  onAction={notificationIntro.onAction}
-                  actionIcon={notificationIntro.actionIcon}
                 />
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <Chip
-                  size="sm"
-                  variant="flat"
-                  color={pushStatus === 'subscribed' ? 'success' : pushStatus === 'denied' ? 'danger' : 'default'}
-                >
-                  {pushStatusLabel}
-                </Chip>
-                {pushStatus === 'subscribed' ? (
+                {pushStatus && (
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    color={pushStatus === 'subscribed' ? 'success' : pushStatus === 'denied' ? 'danger' : 'default'}
+                  >
+                    {pushStatusLabel}
+                  </Chip>
+                )}
+                {pushStatus === null ? (
+                  pushError && (
+                    <Button size="sm" variant="flat" onPress={handlePushAction}>
+                      {t("retry")}
+                    </Button>
+                  )
+                ) : pushStatus === 'subscribed' ? (
                   <Button
                     size="sm"
                     variant="flat"
                     isLoading={isUpdatingPush}
                     startContent={!isUpdatingPush ? <Icon icon="lucide:bell-off" /> : undefined}
-                    onPress={handleDisablePush}
+                    onPress={handlePushAction}
                   >
                     {t("disableNotifications")}
                   </Button>
@@ -1428,7 +1428,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     isDisabled={pushStatus === 'unsupported' || pushStatus === 'ios-install-required' || pushStatus === 'server-disabled' || pushStatus === 'denied'}
                     isLoading={isUpdatingPush}
                     startContent={!isUpdatingPush ? <Icon icon="lucide:bell" /> : undefined}
-                    onPress={handleEnablePush}
+                    onPress={handlePushAction}
                   >
                     {t("enableNotifications")}
                   </Button>

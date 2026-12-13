@@ -96,7 +96,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   const [onlineMembers, setOnlineMembers] = useState<RoomOnlineMember[]>([]);
   const [isLoadingMembers, setIsLoadingMembers] = useState(false);
   const [copiedRoomId, setCopiedRoomId] = useState(false);
-  const [roomNotificationsMuted, setRoomNotificationsMutedState] = useState(false);
+  const [roomNotificationsMuted, setRoomNotificationsMutedState] = useState<boolean | null>(null);
   const [isUpdatingRoomNotifications, setIsUpdatingRoomNotifications] = useState(false);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const membersRequestGenerationRef = useRef(0);
@@ -117,7 +117,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
 
   useEffect(() => {
     const session = notificationSessionRef.current;
-    setRoomNotificationsMutedState(false);
+    setRoomNotificationsMutedState(null);
     setIsUpdatingRoomNotifications(false);
     if (!canUseRetainedRoomAccess) return;
 
@@ -183,12 +183,16 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   const handleToggleRoomNotifications = async () => {
     if (!canUseRetainedRoomAccess || isUpdatingRoomNotifications) return;
     const session = notificationSessionRef.current;
-    const nextMuted = !roomNotificationsMuted;
     setIsUpdatingRoomNotifications(true);
     try {
       await ensureRoomSessionReady(currentRoom.id);
       if (notificationSessionRef.current !== session) return;
-      const savedMuted = await setRoomNotificationsMuted(currentRoom.id, nextMuted);
+      if (roomNotificationsMuted === null) {
+        const muted = await getRoomNotificationsMuted(currentRoom.id);
+        if (notificationSessionRef.current === session) setRoomNotificationsMutedState(muted);
+        return;
+      }
+      const savedMuted = await setRoomNotificationsMuted(currentRoom.id, !roomNotificationsMuted);
       if (notificationSessionRef.current !== session) return;
       setRoomNotificationsMutedState(savedMuted);
       showSuccess?.(t(savedMuted ? 'roomNotificationsMuted' : 'roomNotificationsUnmuted'));
