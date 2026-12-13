@@ -104,10 +104,6 @@ export const shouldResetPasteCount = (
   idleMs = PASTE_RESET_IDLE_MS
 ) => now - lastPasteAt >= idleMs;
 
-export const hasClipboardImageItem = (items: ClipboardLikeItem[]) => {
-  return items.some(item => item.type.includes("image"));
-};
-
 export const getFirstClipboardImageFile = (items: ClipboardLikeItem[]) => {
   const imageItem = items.find(item => item.type.includes("image"));
   return imageItem?.getAsFile?.() ?? null;

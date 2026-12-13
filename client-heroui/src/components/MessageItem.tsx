@@ -1,3 +1,4 @@
+import { formatByteSize } from '../utils/formatByteSize';
 import { LivePhoto } from "./LivePhoto";
 import { LIVE_PHOTO_MIME } from "../utils/imageInput";
 import React, { useState } from "react";
@@ -70,24 +71,6 @@ const tooltipClassNames = {
   content: "border border-[#dedbd0] bg-[#faf9f5] px-2 py-1 text-xs font-medium text-[#141413] shadow-lg dark:border-[#30302e] dark:bg-[#1d1d1b] dark:text-[#faf9f5]",
 };
 
-const formatByteSize = (byteSize?: number, language?: string) => {
-  if (typeof byteSize !== 'number' || !Number.isFinite(byteSize) || byteSize <= 0) {
-    return '';
-  }
-
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = byteSize;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-
-  return `${new Intl.NumberFormat(language || 'en', {
-    maximumFractionDigits: value < 10 && unitIndex > 0 ? 1 : 0,
-  }).format(value)} ${units[unitIndex]}`;
-};
-
 const importMarkdownContent = () => import("./MarkdownContent");
 
 const MarkdownContent = React.lazy(() =>
@@ -100,25 +83,27 @@ export const preloadMarkdownContent = () => {
   void importMarkdownContent();
 };
 
-// Helper to copy image to clipboard
-async function copyImageToClipboard(imageSource: string): Promise<boolean> {
-  if (!imageSource.startsWith('data:image') && !imageSource.startsWith('http') && !imageSource.startsWith('/')) {
-    console.error("Invalid image data for clipboard");
-    return false;
-  }
+async function copyImageToClipboard(image: HTMLImageElement): Promise<boolean> {
   try {
-    const response = await fetch(imageSource);
-    const blob = await response.blob();
-    // ClipboardItem requires a secure context (HTTPS or localhost)
-    if (typeof ClipboardItem === "undefined") {
-        console.warn("ClipboardItem API is not available in this context (non-secure?). Falling back to text copy.");
-        // Fallback: copy the signed image URL as text.
-        await navigator.clipboard.writeText(imageSource);
-        return true; // Indicate success for text copy
+    if (typeof ClipboardItem === 'undefined') {
+      if (image.src.startsWith('blob:')) return false;
+      await navigator.clipboard.writeText(image.src);
+      return true;
     }
-    const item = new ClipboardItem({ [blob.type]: blob });
-    await navigator.clipboard.write([item]);
-    console.log("Image copied to clipboard");
+    // Start the clipboard write inside the user gesture, before decoding finishes.
+    const png = async () => {
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Image conversion unavailable');
+      context.drawImage(image, 0, 0);
+      return new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Image conversion failed')), 'image/png');
+      });
+    };
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png() })]);
     return true;
   } catch (error) {
     console.error("Failed to copy image:", error);
@@ -460,6 +445,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const disliked = ownReaction === 'dislike';
   const likeCount = message.reactions?.filter(reaction => reaction.type === 'like').length || 0;
   const dislikeCount = message.reactions?.filter(reaction => reaction.type === 'dislike').length || 0;
+  const imageRef = React.useRef<HTMLImageElement>(null);
   const copyResetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileDownloadResetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const a2uiInteractionRootRef = React.useRef<HTMLDivElement | null>(null);
@@ -957,6 +943,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               onClick={handleOpenMediaViewer}
             >
               <img
+                ref={imageRef}
                 src={displayMediaUrl}
                 alt={t('sharedImage')}
                 crossOrigin="anonymous"
@@ -1104,11 +1091,12 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     }
   }
 
+  const copyLabel = copyStatus === 'success' ? t('copied') : copyStatus === 'error' ? t('copyFailed') : isImage ? t('copyImage') : t('copy');
   const handleCopyMessage = async () => {
     if (interactionDisabledRef.current) return;
     const success = isImage
-      ? displayMediaUrl
-        ? await copyImageToClipboard(displayMediaUrl)
+      ? imageRef.current
+        ? await copyImageToClipboard(imageRef.current)
         : false
       : await navigator.clipboard.writeText(message.content).then(() => true).catch((error) => {
         console.error("Failed to copy message:", error);
@@ -1461,7 +1449,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                       size="sm"
                       variant="light"
                       aria-label={t('codeAgentQueuedActions')}
-                      className="h-8 w-8 min-w-8 text-[#5e5d59] dark:text-[#b0aea5] md:h-5 md:w-5 md:min-w-0"
+                      className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
                       isDisabled={isInteractionDisabled}
                     >
                       <Icon icon="lucide:more-horizontal" className="h-3.5 w-3.5 md:h-3 md:w-3" />
@@ -1504,7 +1492,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                 </Dropdown>
               )}
               <Tooltip
-                content={copyStatus === 'success' ? t('copied') : (copyStatus === 'error' ? t('copyFailed') : (isImage ? t('copyImage') : t('copy')))}
+                content={copyLabel}
                 placement="top"
                 size="sm"
                 delay={500}
@@ -1515,10 +1503,10 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   isIconOnly
                   size="sm"
                   variant="light"
-                  aria-label={copyStatus === 'success' ? t('copied') : copyStatus === 'error' ? t('copyFailed') : isImage ? t('copyImage') : t('copy')}
-                  className={`h-8 w-8 min-w-8 md:h-5 md:w-5 md:min-w-0 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
+                  aria-label={copyLabel}
+                  className={`h-9 w-9 min-w-9 md:h-7 md:w-7 md:min-w-7 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
                   onPress={handleCopyMessage}
-                  isDisabled={isInteractionDisabled || (isMedia && (!isImage || !signedMediaUrl || mediaError))}
+                  isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
                 >
                   <Icon icon={copyStatus === 'success' ? "lucide:check" : "lucide:copy"} className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </Button>
@@ -1532,7 +1520,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   size="sm"
                   variant="light"
                   aria-label={t('replyToMessage')}
-                  className="h-8 w-8 min-w-8 text-[#5e5d59] dark:text-[#b0aea5] md:h-5 md:w-5 md:min-w-0"
+                  className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
                   onPress={() => onReply(message)}
                   isDisabled={isStreaming || isInteractionDisabled}
                 >
@@ -1546,7 +1534,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                     size="sm"
                     variant="light"
                     aria-label={t('retry')}
-                    className="h-8 w-8 min-w-8 text-danger-600 dark:text-danger-300 md:h-5 md:w-5 md:min-w-0"
+                    className="h-9 w-9 min-w-9 text-danger-600 dark:text-danger-300 md:h-7 md:w-7 md:min-w-7"
                     onPress={() => onRetryDelivery?.(message)}
                     isDisabled={isInteractionDisabled || roomPermissions?.canPost !== true}
                   >
@@ -1561,7 +1549,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                     size="sm"
                     variant="light"
                     aria-label={t('moreActions')}
-                    className="h-8 w-8 min-w-8 text-[#5e5d59] dark:text-[#b0aea5] md:h-5 md:w-5 md:min-w-0"
+                    className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
                     isDisabled={isInteractionDisabled}
                   >
                     <Icon icon="lucide:more-horizontal" className="h-3.5 w-3.5 md:h-3 md:w-3" />

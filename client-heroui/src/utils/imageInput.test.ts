@@ -3,7 +3,6 @@ import {
   getAvailableImageSlots,
   getFirstClipboardImageFile,
   getPasteThrottleMs,
-  hasClipboardImageItem,
   INITIAL_PASTE_THROTTLE_MS,
   isAllowedImageMediaMimeType,
   MAX_IMAGE_FILE_BYTES,
@@ -88,9 +87,7 @@ describe("imageInput", () => {
       { type: "image/jpeg", getAsFile: () => new File(["other"], "other.jpg", { type: "image/jpeg" }) },
     ];
 
-    expect(hasClipboardImageItem(items)).toBe(true);
     expect(getFirstClipboardImageFile(items)).toBe(image);
-    expect(hasClipboardImageItem([{ type: "text/plain" }])).toBe(false);
     expect(getFirstClipboardImageFile([{ type: "text/plain" }])).toBeNull();
   });
 });

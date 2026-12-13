@@ -1,3 +1,4 @@
+import { AttachmentTray, type AttachmentDraft } from './AttachmentTray';
 import { isIOSDevice } from '../utils/pushNotifications';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
@@ -24,9 +25,8 @@ import {
 } from '../utils/messageInputState';
 import {
   getFirstClipboardImageFile,
-  hasClipboardImageItem,
   ImageInputValidationError,
-  isAllowedImageMediaMimeType,
+  MAX_IMAGE_FILE_BYTES,
   MAX_MESSAGE_IMAGES,
   MEDIA_PICKER_ACCEPT,
   PASTE_RESET_IDLE_MS,
@@ -127,18 +127,6 @@ const getErrorMessage = (error: unknown, fallback: string) => (
 );
 
 const MAX_FILE_UPLOAD_BYTES = 50 * 1024 * 1024;
-const formatAttachmentSize = (byteSize: number) => {
-  if (!Number.isFinite(byteSize) || byteSize < 0) return '';
-  if (byteSize < 1024) return `${byteSize} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let value = byteSize / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 }).format(value)} ${units[unitIndex]}`;
-};
 const VIDEO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   m4v: 'video/x-m4v',
   mov: 'video/quicktime',
@@ -147,21 +135,11 @@ const VIDEO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   webm: 'video/webm',
 };
 
-const getFileExtension = (file: File) => {
-  const match = file.name.toLowerCase().match(/\.([a-z0-9]+)$/);
-  return match?.[1] || '';
-};
-
 const getVideoMimeType = (file: File) => {
-  const mimeType = file.type.toLowerCase();
-  if (mimeType.startsWith('video/')) {
-    return mimeType;
-  }
-
-  return VIDEO_MIME_TYPE_BY_EXTENSION[getFileExtension(file)];
+  const mime = file.type.toLowerCase();
+  const extension = file.name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase();
+  return mime.startsWith('video/') ? mime : extension && VIDEO_MIME_TYPE_BY_EXTENSION[extension];
 };
-
-const isVideoFile = (file: File) => Boolean(getVideoMimeType(file));
 
 const getTranscriptionErrorKey = (error: unknown) => {
   const message = getErrorMessage(error, '').toLowerCase();
@@ -184,15 +162,6 @@ const getTranscriptionErrorKey = (error: unknown) => {
 type VoiceWorkflow = 'choice' | 'recording-voice' | 'recording-transcript' | 'voice-preview';
 type VoiceRecordingIntent = 'voice' | 'transcript';
 type VoiceStopAction = 'preview' | 'insert' | 'cancel';
-interface AttachmentDraft {
-  id: string;
-  file: File;
-  kind: 'image' | 'video' | 'file';
-  mimeType: string;
-  filename: string;
-  previewUrl?: string;
-}
-
 export const MessageInput: React.FC<MessageInputProps> = ({
   roomId,
   clientId,
@@ -222,7 +191,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   onClearReviewComments,
 }) => {
   const { t } = useTranslation();
-  const [_contentItems, setContentItems] = useState<MessageContentItem[]>(emptyMessageContent());
   const [isSending, setIsSending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isErrorPersistent, setIsErrorPersistent] = useState(false);
@@ -232,7 +200,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   const arbitraryFileInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const [currentInputText, setCurrentInputText] = useState('');
-  const imageCountRef = useRef(0); // 用于实时跟踪图片数量，避免状态更新延迟
   const lastPasteTime = useRef(0); // 用于限制粘贴频率
   const pasteCountRef = useRef(0); // 用于跟踪连续粘贴次数
   const pasteResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -395,9 +362,11 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
   }, [canUseRetainedRoomAccess, ensureRoomSessionReady, isRoomSessionReady, roomId, showPersistentError, t]);
 
-  useEffect(() => {
-    attachmentDraftsRef.current = attachmentDrafts;
-  }, [attachmentDrafts]);
+  // Picker, paste and send can run before the next render. Keep one synchronous snapshot.
+  const updateAttachments = useCallback((next: AttachmentDraft[]) => {
+    attachmentDraftsRef.current = next;
+    setAttachmentDrafts(next);
+  }, []);
 
   React.useLayoutEffect(() => {
     if (attachmentRoomIdRef.current === roomId) return;
@@ -408,8 +377,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     attachmentDraftsRef.current.forEach(draft => {
       if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
     });
-    attachmentDraftsRef.current = [];
-    setAttachmentDrafts([]);
+    updateAttachments([]);
 
     // Voice state belongs to the room where recording/upload started. Detach
     // recorder callbacks before stopping so an old async `onstop` cannot
@@ -453,9 +421,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     setRecordedVoiceDuration(0);
 
     if (editorRef.current) editorRef.current.innerHTML = '';
-    setContentItems(emptyMessageContent());
     setCurrentInputText('');
-    imageCountRef.current = 0;
     setIsSending(false);
     setIsAiProcessing(false);
     setIsInterruptingCodeAgent(false);
@@ -468,7 +434,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       editorFocusFrameRef.current = null;
     }
     dismissError();
-  }, [dismissError, roomId]);
+  }, [dismissError, roomId, updateAttachments]);
 
   const { saveDraft, beginDraftSend } = useRoomTextDraft(clientId, roomId, editorRef, setCurrentInputText);
 
@@ -532,16 +498,11 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   }, [canUseRetainedRoomAccess, roomId]);
 
   const removeAttachmentDraft = useCallback((id: string) => {
-    setAttachmentDrafts(current => {
-      const removed = current.find(draft => draft.id === id);
-      if (removed?.previewUrl) {
-        URL.revokeObjectURL(removed.previewUrl);
-      }
-      const next = current.filter(draft => draft.id !== id);
-      attachmentDraftsRef.current = next;
-      return next;
-    });
-  }, []);
+    const drafts = attachmentDraftsRef.current;
+    const removed = drafts.find(draft => draft.id === id);
+    if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    updateAttachments(drafts.filter(draft => draft.id !== id));
+  }, [updateAttachments]);
 
   // 新增角色设置模态框的状态
   const { isOpen: isAISettingsOpen, onOpen: onAISettingsOpen, onClose: onAISettingsClose } = useDisclosure();
@@ -685,15 +646,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     localMediaPending: true,
   }), [buildReplyReference, clientId, roomId, username]);
 
-  const detachAttachmentDraftsForSend = useCallback((draftIds: readonly string[]) => {
-    const detachedIds = new Set(draftIds);
-    setAttachmentDrafts(current => {
-      const next = current.filter(draft => !detachedIds.has(draft.id));
-      attachmentDraftsRef.current = next;
-      return next;
-    });
-  }, []);
-
   const startMediaUploadBatch = useCallback((
     drafts: readonly AttachmentDraft[],
     avatar: { text: string; color: string },
@@ -737,7 +689,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       return { clientMessageId };
     });
 
-    detachAttachmentDraftsForSend(drafts.map(draft => draft.id));
+    // Upload tasks now own the preview URLs until completion or cancellation.
+    const sent = new Set(drafts);
+    updateAttachments(attachmentDraftsRef.current.filter(draft => !sent.has(draft)));
     const preparations = prepareMediaUploadBatch(entries.map(entry => entry.clientMessageId));
 
     return (async () => {
@@ -769,7 +723,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       if (firstError) throw firstError;
       return savedMessages;
     })();
-  }, [buildOptimisticMediaMessage, detachAttachmentDraftsForSend, onOptimisticMessage, onOptimisticMessageFailed, onOptimisticMessageSaved, roomId, t, username]);
+  }, [buildOptimisticMediaMessage, updateAttachments, onOptimisticMessage, onOptimisticMessageFailed, onOptimisticMessageSaved, roomId, t, username]);
 
   const handleSelectSticker = useCallback(async (stickerId: string) => {
     setIsStickerPickerOpen(false);
@@ -811,8 +765,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       }
     }
 
-    setContentItems(emptyMessageContent());
-    imageCountRef.current = 0;
     setCurrentInputText('');
     dismissError();
   }, [dismissError]);
@@ -827,19 +779,11 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     void handleSelectSticker(stickerId);
   }, [clearEditorImmediately, handleSelectSticker]);
 
-  // 将编辑器内容解析为ContentItem数组
-  const parseEditorContent = useCallback((): MessageContentItem[] => {
+  const parseEditorContent = (): MessageContentItem[] => {
     const editor = editorRef.current;
-    if (!editor) return emptyMessageContent();
-    const text = editor.innerText || '';
-    const newItems: MessageContentItem[] = text.trim()
-      ? [{ type: 'text', content: text }]
-      : emptyMessageContent();
-
-    // 更新内容项状态
-    setContentItems(newItems);
-    return newItems;
-  }, []);
+    const text = editor?.innerText ?? editor?.textContent ?? '';
+    return text.trim() ? [{ type: 'text', content: text }] : emptyMessageContent();
+  };
 
   // Validation and other transient notices clear themselves. Network/send
   // failures remain until the user dismisses or retries them.
@@ -852,14 +796,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
   }, [dismissError, errorMessage, isErrorPersistent]);
 
-  // Attachment drafts are the source of truth for send-button state and the
-  // image limit. This also gives images, videos and files the same explicit
-  // confirmation step.
-  useEffect(() => {
-    const nextImageCount = attachmentDrafts.filter(draft => draft.kind === 'image').length;
-    imageCountRef.current = nextImageCount;
-  }, [attachmentDrafts]);
-
   // Detach the previous room observer before restoring the next room draft.
   React.useLayoutEffect(() => {
     const editor = editorRef.current;
@@ -869,10 +805,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       const text = editor.innerText ?? editor.textContent ?? '';
       setCurrentInputText(text);
       saveDraft(text);
-      parseEditorContent();
     };
 
-    // 使用MutationObserver监听DOM变化，更准确地捕获图片添加/删除
+    // Programmatic edits (voice transcript, clear after send) do not fire input.
     const observer = new MutationObserver(syncEditorState);
 
     observer.observe(editor, {
@@ -882,32 +817,20 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     });
 
     editor.addEventListener('input', syncEditorState);
-    syncEditorState();
 
     return () => {
       observer.disconnect();
       editor.removeEventListener('input', syncEditorState);
     };
-  }, [parseEditorContent, saveDraft]);
+  }, [isVoiceMode, saveDraft]);
 
-  const uploadAIImageMessages = async (
-    avatar: { text: string; color: string },
-  ): Promise<string[]> => {
-    const imageDrafts = attachmentDraftsRef.current.filter(draft => draft.kind === 'image');
-    if (imageDrafts.length !== imageCountRef.current) {
-      throw new Error('One or more attached images are unavailable');
-    }
-    const savedMessages = await startMediaUploadBatch(imageDrafts, avatar, replyToMessage);
-    return savedMessages.map(message => message.id);
-  };
-
-  // 发送AI消息的新方法
   const handleAskAI = async (requestedAction?: MessageInputAIAction) => {
     if (!canUseRetainedRoomAccess) return;
     if (!(await ensureRoomOperationReady())) return;
     const latestContentItems = parseEditorContent();
     const prompt = buildAIPrompt(latestContentItems);
-    const hasInputContent = hasMessageContent(latestContentItems);
+    const drafts = attachmentDraftsRef.current;
+    const hasInputContent = hasMessageContent(latestContentItems) || drafts.length > 0;
     const agentAction: MessageInputAIAction = isCodeAgentRoom
       ? (requestedAction || (isAgentRunning ? (hasInputContent ? 'queue' : 'stop') : 'run'))
       : 'run';
@@ -918,6 +841,11 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
 
     if (isSending || isAIInputLocked) return;
+    if (agentAction !== 'stop' && drafts.length && !hasMessageContent(latestContentItems)
+      && !drafts.some(draft => draft.kind === 'image') && !reviewComments.length) {
+      showTransientError(t('aiImageAttachmentsOnly'));
+      return;
+    }
 
     const requestRoomId = roomId;
     const requestRoomGeneration = attachmentRoomGenerationRef.current;
@@ -962,8 +890,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             codexServiceTier: codexRunSettings.serviceTier,
           }
         : {};
-      const imageMessageIds = imageCountRef.current > 0
-        ? await uploadAIImageMessages(avatar)
+      const images = drafts.filter(draft => draft.kind === 'image');
+      const imageMessageIds = images.length
+        ? (await startMediaUploadBatch(images, avatar, replyToMessage)).map(message => message.id)
         : [];
       const promptForSend = basePromptForSend || (imageMessageIds.length > 0 ? t('codeAgentInspectAttachedImages') : '');
 
@@ -1224,6 +1153,10 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       return;
     }
 
+    if (error.errorKey === 'imageTooLarge') {
+      showTransientError(t('imageTooLarge', { max: MAX_IMAGE_FILE_BYTES / 1024 / 1024 }));
+      return;
+    }
     showTransientError(t(error.errorKey));
   };
 
@@ -1263,10 +1196,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       range.collapse(false);
       window.getSelection()?.removeAllRanges();
       window.getSelection()?.addRange(range);
-      parseEditorContent();
-      setCurrentInputText(editor.innerText || '');
+      setCurrentInputText(text);
     });
-  }, [parseEditorContent]);
+  }, []);
 
   const restoreEditorSnapshot = useCallback(() => {
     focusEditorAtEnd(voiceEditorSnapshotRef.current);
@@ -1574,111 +1506,56 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       return;
     }
 
-    setIsVoiceMode((wasVoice) => {
-      if (wasVoice) {
-        recordingSessionRef.current += 1;
-        resetVoiceDraft();
-        setVoiceWorkflow('choice');
-        restoreEditorSnapshot();
-        return false;
-      }
-
+    if (isVoiceMode) {
+      recordingSessionRef.current += 1;
+      resetVoiceDraft();
+      restoreEditorSnapshot();
+    } else {
       voiceEditorSnapshotRef.current = currentInputText;
-      setVoiceWorkflow('choice');
-      return true;
-    });
-  }, [currentInputText, isRecording, resetVoiceDraft, restoreEditorSnapshot, stopVoiceRecording]);
+    }
+    setVoiceWorkflow('choice');
+    setIsVoiceMode(!isVoiceMode);
+  }, [currentInputText, isRecording, isVoiceMode, resetVoiceDraft, restoreEditorSnapshot, stopVoiceRecording]);
 
-  const enqueueAttachmentDraft = (file: File, kind: AttachmentDraft['kind']) => {
-    const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
-    const mimeType = kind === 'video'
-      ? getVideoMimeType(file) || 'video/mp4'
-      : file.type || (kind === 'image' ? 'image/webp' : 'application/octet-stream');
-    setAttachmentDrafts(current => [
-      ...current,
-      {
+  const stageAttachments = (files: File[], source: 'media' | 'file') => {
+    if (!canUseRetainedRoomAccess || !canPost) {
+      showTransientError(postingClosedMessage);
+      return;
+    }
+    const current = attachmentDraftsRef.current;
+    const next = [...current];
+    let imageCount = current.filter(draft => draft.kind === 'image').length;
+    for (const file of files) {
+      const videoType = source === 'media' && getVideoMimeType(file);
+      const kind = source === 'file' ? 'file' : videoType ? 'video' : 'image';
+      if (kind === 'image') {
+        const validation = validateImageFile(file, imageCount);
+        if (!validation.ok) {
+          if (validation.error.errorKey === 'onlyImagesAllowed') showTransientError(t('unsupportedMediaType'));
+          else setImageInputError(validation.error);
+          continue;
+        }
+        imageCount++;
+      } else if (file.size > MAX_FILE_UPLOAD_BYTES) {
+        showTransientError(t('fileTooLarge'));
+        continue;
+      }
+      next.push({
         id: createClientMessageId(),
         file,
         kind,
-        mimeType,
+        mimeType: videoType || file.type || 'application/octet-stream',
         filename: file.name || t(kind === 'image' ? 'sharedImage' : kind === 'video' ? 'videoMessage' : 'fileAttachment'),
-        previewUrl,
-      },
-    ]);
-  };
-
-  const handleArbitraryFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!canUseRetainedRoomAccess || !canPost) {
-      showTransientError(postingClosedMessage);
-      if (arbitraryFileInputRef.current) {
-        arbitraryFileInputRef.current.value = '';
-      }
-      return;
-    }
-
-    const files = e.target.files;
-    if (files) {
-      Array.from(files).forEach(file => {
-        if (file.size > MAX_FILE_UPLOAD_BYTES) {
-          showTransientError(t('fileTooLarge'));
-          return;
-        }
-        enqueueAttachmentDraft(file, 'file');
+        previewUrl: kind === 'file' ? undefined : URL.createObjectURL(file),
       });
     }
-
-    if (arbitraryFileInputRef.current) {
-      arbitraryFileInputRef.current.value = '';
-    }
+    if (next.length !== current.length) updateAttachments(next);
   };
 
-  // 处理媒体上传
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!canUseRetainedRoomAccess || !canPost) {
-      showTransientError(postingClosedMessage);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-      return;
-    }
-
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
-    const selected = Array.from(files);
-    e.target.value = '';
-    for (const file of selected) {
-      if (isVideoFile(file)) {
-        if (file.size > MAX_FILE_UPLOAD_BYTES) {
-          showTransientError(t('fileTooLarge'));
-        } else {
-          enqueueAttachmentDraft(file, 'video');
-        }
-      } else if (isAllowedImageMediaMimeType(file.type)) {
-        processImageFile(file);
-      } else {
-        showTransientError(t('unsupportedMediaType'));
-      }
-    }
-  };
-
-  // 处理图片文件 - 优化性能
-  const processImageFile = (file: File) => {
-    const validation = validateImageFile(file, imageCountRef.current);
-    if (!validation.ok) {
-      setImageInputError(validation.error);
-      return;
-    }
-
-    if (imageCountRef.current < MAX_MESSAGE_IMAGES) {
-      imageCountRef.current += 1;
-      enqueueAttachmentDraft(file, 'image');
-
-      // 重置文件输入
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-    }
+  const handleFileSelection = (input: HTMLInputElement, source: 'media' | 'file') => {
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (files.length) stageAttachments(files, source);
   };
 
   // 处理粘贴事件 - 防止快速粘贴和同步更新计数
@@ -1706,40 +1583,16 @@ export const MessageInput: React.FC<MessageInputProps> = ({
 
     const clipboardItems = Array.from(e.clipboardData.items);
 
-    // 检查是否达到图片数量上限 - 使用ref实时获取
-    if (imageCountRef.current >= MAX_MESSAGE_IMAGES) {
-      // 如果有图片类型内容，显示提示
-      if (hasClipboardImageItem(clipboardItems)) {
-        e.preventDefault();
-        setImageInputError({ errorKey: 'maxImagesReached', max: MAX_MESSAGE_IMAGES });
-        return;
-      }
-
-      // 只允许粘贴文本
-      const text = e.clipboardData.getData('text/plain');
-      if (text) {
-        document.execCommand('insertText', false, text);
-        e.preventDefault();
-      }
-      return;
-    }
-
     const imageFile = getFirstClipboardImageFile(clipboardItems);
-    const hasProcessedImage = Boolean(imageFile);
     if (imageFile) {
       e.preventDefault();
-      processImageFile(imageFile);
+      stageAttachments([imageFile], 'media');
+      return;
     }
-
-    // 如果没有处理图片，则使用默认行为处理文本
-    if (!hasProcessedImage) {
-      // 获取纯文本
-      const text = e.clipboardData.getData('text/plain');
-      if (text) {
-        // 使用execCommand插入文本，保持简单
-        document.execCommand('insertText', false, text);
-        e.preventDefault();
-      }
+    const text = e.clipboardData.getData('text/plain');
+    if (text) {
+      e.preventDefault();
+      document.execCommand('insertText', false, text);
     }
   };
 
@@ -1750,7 +1603,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   const handleCompositionEnd = () => {
     isComposingRef.current = false;
     lastCompositionEndAtRef.current = Date.now();
-    parseEditorContent();
   };
 
   // 处理回车事件
@@ -1816,7 +1668,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         clearTimeout(focusTimerRef.current);
       }
     };
-  }, [parseEditorContent]);
+  }, []);
 
   const replySenderName = (replyToMessage?.messageType === 'ai'
     ? getCodeAgentAssistantDisplayName(replyToMessage.username)
@@ -1828,7 +1680,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       : replyToMessage.mediaAsset?.kind === 'video'
         ? t('videoMessage')
         : replyToMessage.mediaAsset?.kind === 'file'
-          ? t('fileAttachment')
+          ? replyToMessage.mediaAsset.filename || t('fileAttachment')
           : t('sharedImage'))
     : replyToMessage?.content.replace(/\s+/g, ' ').trim().slice(0, 120);
   return (
@@ -1900,46 +1752,11 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           )}
 
           {attachmentDrafts.length > 0 && (
-            <div
-              role="list"
-              aria-label={t('attachmentDrafts')}
-              className="flex basis-full gap-1.5 overflow-x-auto px-1 py-1 sm:mx-3 sm:mt-2 sm:px-0"
-            >
-              {attachmentDrafts.map(draft => (
-                <div
-                  key={draft.id}
-                  role="listitem"
-                  data-testid="attachment-draft"
-                  className="flex min-w-[10rem] max-w-[13rem] items-center gap-2 rounded-xl border border-[#dedbd0] bg-[#f0eee6] px-2 py-1.5 text-[#141413] dark:border-[#3d3d3a] dark:bg-[#242421] dark:text-[#faf9f5]"
-                >
-                  {draft.previewUrl ? (
-                    <img src={draft.previewUrl} alt="" decoding="async" className="h-8 w-8 flex-shrink-0 rounded-md object-cover" />
-                  ) : (
-                    <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-[#e8e6dc] text-[#5e5d59] dark:bg-[#30302e] dark:text-[#b0aea5]">
-                      <Icon icon={draft.kind === 'video' ? 'lucide:video' : 'lucide:file'} className="h-4 w-4" />
-                    </span>
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-medium" title={draft.filename}>{draft.filename}</span>
-                    <span className="block text-[10px] leading-4 opacity-75">
-                      {formatAttachmentSize(draft.file.size)}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t('removeAttachment', { name: draft.filename })}
-                    className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary dark:hover:bg-white/10"
-                    onClick={() => removeAttachmentDraft(draft.id)}
-                  >
-                    <Icon icon="lucide:x" className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <AttachmentTray drafts={attachmentDrafts} roomId={roomId} onRemove={removeAttachmentDraft} />
           )}
 
           {replyToMessage && (
-            <div className="mx-0 flex basis-full items-start gap-2 rounded-md border-l-2 border-[#c96442] bg-[#f0eee6] px-2.5 py-2 text-xs text-[#5e5d59] dark:bg-[#242421] dark:text-[#b0aea5] sm:mx-3 sm:mt-3">
+            <div className="mx-1 flex min-w-0 basis-full items-center gap-1 rounded-xl border-l-2 border-[#c96442] bg-[#f0eee6] pl-3 pr-1 py-1 text-xs text-[#5e5d59] dark:bg-[#242421] dark:text-[#b0aea5] sm:mx-3 sm:mt-3">
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{t('replyingTo', { name: replySenderName })}</div>
                 <div className="truncate">{replyPreview}</div>
@@ -1949,7 +1766,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                 size="sm"
                 variant="light"
                 aria-label={t('cancelReply')}
-                className="h-6 w-6 min-w-6 text-[#5e5d59] dark:text-[#b0aea5]"
+                className="h-11 w-11 min-w-11 rounded-full text-[#5e5d59] dark:text-[#b0aea5]"
                 onPress={onCancelReply}
               >
                 <Icon icon="lucide:x" className="h-3.5 w-3.5" />
@@ -2075,7 +1892,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               key="text-input"
               className="min-h-8 max-h-28 min-w-0 basis-full overflow-y-auto px-2 py-1 text-base leading-5 text-[#141413] dark:text-[#faf9f5] sm:min-h-16 sm:max-h-36 sm:w-full sm:flex-none sm:px-4 sm:pb-2 sm:pt-4 sm:text-sm"
               contentEditable={canUseRetainedRoomAccess && !isSending && !isAIInputLocked && canPost}
-              onInput={parseEditorContent}
               onPaste={handlePaste}
               onKeyDown={handleKeyDown}
               onCompositionStart={handleCompositionStart}
@@ -2093,7 +1909,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
 
           <div
             data-testid="message-input-toolbar"
-            className="flex min-h-8 w-full flex-shrink-0 items-center justify-between gap-1 px-0 pb-0 sm:min-h-12 sm:justify-start sm:gap-2 sm:px-3 sm:pb-2"
+            className="[container-type:inline-size] flex min-h-10 w-full flex-shrink-0 items-center justify-between gap-0 px-0 pb-0 sm:min-h-12 sm:justify-start sm:gap-2 sm:px-3 sm:pb-2"
           >
             {/* 语音/键盘切换按钮 */}
             <Button
@@ -2101,7 +1917,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               size="sm"
               variant="light"
               aria-label={isVoiceMode ? t('keyboardInput') : t('voiceInput')}
-              className="h-8 w-8 min-w-8 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
+              className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
               onPress={handleToggleVoiceMode}
               isDisabled={isNonTextInputDisabled || attachmentDrafts.length > 0}
             >
@@ -2116,7 +1932,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                   size="sm"
                   variant="light"
                   aria-label={t('uploadMedia')}
-                  className="h-8 w-8 min-w-8 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
+                  className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
                   onPress={() => fileInputRef.current?.click()}
                   isDisabled={isNonTextInputDisabled}
                 >
@@ -2136,7 +1952,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                       size="sm"
                       variant="light"
                       aria-label={t('stickers')}
-                      className="h-8 w-8 min-w-8 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
+                      className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
                       isDisabled={isNonTextInputDisabled}
                     >
                       <Icon icon="lucide:smile" className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -2152,7 +1968,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                   size="sm"
                   variant="light"
                   aria-label={t('attachFile')}
-                  className="h-8 w-8 min-w-8 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
+                  className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
                   onPress={() => arbitraryFileInputRef.current?.click()}
                   isDisabled={isNonTextInputDisabled}
                 >
@@ -2176,7 +1992,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               // WebKit can request a compatible JPEG when only specific image types are listed.
               accept={isIOSDevice() ? 'image/*,video/*' : MEDIA_PICKER_ACCEPT}
               multiple={true}
-              onChange={handleImageUpload}
+              onChange={event => handleFileSelection(event.currentTarget, 'media')}
               disabled={isNonTextInputDisabled}
             />
 
@@ -2186,7 +2002,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               ref={arbitraryFileInputRef}
               className="hidden"
               multiple={true}
-              onChange={handleArbitraryFileUpload}
+              onChange={event => handleFileSelection(event.currentTarget, 'file')}
               disabled={isNonTextInputDisabled}
             />
 
@@ -2206,7 +2022,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                 canPost={canPost}
                 isMacOS={isMacOS}
                 currentInputText={currentInputText}
-                imageCount={attachmentDrafts.length}
+                attachmentCount={attachmentDrafts.length}
                 aiContextMessageLimit={aiContextMessageLimit}
                 isSettingsOpen={isAISettingsOpen}
                 onSettingsClose={onAISettingsClose}

@@ -1575,6 +1575,7 @@ describe('MessageItem replies', () => {
       />
     );
 
+    expect((await screen.findByLabelText('copyImage')).hasAttribute('disabled')).toBe(false);
     fireEvent.click(await screen.findByLabelText('openMediaViewer'));
 
     const dialog = await screen.findByRole('dialog', { name: 'mediaViewer' });

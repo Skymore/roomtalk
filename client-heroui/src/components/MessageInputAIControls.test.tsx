@@ -116,7 +116,7 @@ const baseProps = {
   canPost: true,
   isMacOS: true,
   currentInputText: '',
-  imageCount: 0,
+  attachmentCount: 0,
   aiContextMessageLimit: 100,
   isSettingsOpen: false,
   onSettingsClose: vi.fn(),
@@ -324,7 +324,7 @@ describe('MessageInputAIControls', () => {
         {...baseProps}
         isCodeAgentRoom
         isAgentRunning
-        imageCount={1}
+        attachmentCount={1}
       />
     );
 

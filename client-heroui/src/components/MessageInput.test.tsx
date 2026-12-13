@@ -76,6 +76,7 @@ vi.mock('./StickerPicker', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: "en" },
     t: (key: string, values?: { name?: string }) => values?.name ? `${key}:${values.name}` : key,
   }),
 }));
@@ -124,7 +125,7 @@ vi.mock('./MessageInputAIControls', () => ({
       settings
     </button>
   ),
-  MessageInputAIControls: ({ onAskAI, onSend, isAiProcessing, isAgentRunning, currentInputText, imageCount, isCodeAgentRoom, codeAgentBackend, codeAgentMode, codeAgentAvailableModes }: any) => (
+  MessageInputAIControls: ({ onAskAI, onSend, isAiProcessing, isAgentRunning, currentInputText, attachmentCount, isCodeAgentRoom, codeAgentBackend, codeAgentMode, codeAgentAvailableModes }: any) => (
     <div
       data-testid="message-input-ai-controls"
       data-ai-processing={String(Boolean(isAiProcessing))}
@@ -135,7 +136,7 @@ vi.mock('./MessageInputAIControls', () => ({
     >
       <button
         type="button"
-        onClick={() => onAskAI(isAgentRunning ? ((currentInputText?.trim() || imageCount) ? 'queue' : 'stop') : 'run')}
+        onClick={() => onAskAI(isAgentRunning ? ((currentInputText?.trim() || attachmentCount) ? 'queue' : 'stop') : 'run')}
       >ask-ai</button>
       <button type="button" onClick={onSend}>send-message</button>
     </div>
@@ -936,7 +937,7 @@ describe('MessageInput optimistic send flow', () => {
     })));
   });
 
-  it('queues an image-only code-agent turn with a durable image link', async () => {
+  it.each(['button', 'shortcut'])('queues an image-only code-agent turn with a durable image link via %s', async method => {
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       value: vi.fn(() => 'blob:queued-agent-image'),
@@ -954,7 +955,11 @@ describe('MessageInput optimistic send flow', () => {
     fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [file] } });
     await waitFor(() => expect(screen.getByTestId('attachment-draft').querySelectorAll('img')).toHaveLength(1));
 
-    fireEvent.click(screen.getByText('ask-ai'));
+    if (method === 'shortcut') {
+      fireEvent.keyDown(screen.getByTestId('message-editor'), { key: 'Enter', ctrlKey: true });
+    } else {
+      fireEvent.click(screen.getByText('ask-ai'));
+    }
 
     await waitFor(() => expect(socketMocks.queueCodeAgentInput).toHaveBeenCalledTimes(1));
     expect(socketMocks.queueCodeAgentInput).toHaveBeenCalledWith(expect.objectContaining({
@@ -1106,6 +1111,56 @@ describe('MessageInput optimistic send flow', () => {
       replyToMessageId: undefined,
     });
     expect(socketMocks.uploadMediaMessage.mock.calls[0][0].file).toBeInstanceOf(Blob);
+  });
+
+  it('keeps saving text after returning from voice mode', async () => {
+    const rendered = renderMessageInput();
+    setEditorText(rendered.editor, 'before voice');
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    fireEvent.click(screen.getByLabelText('keyboardInput'));
+    const editor = await screen.findByTestId('message-editor');
+    await waitFor(() => expect(editor.textContent).toBe('before voice'));
+    setEditorText(editor, 'after voice');
+    rendered.unmount();
+    expect(renderMessageInput().editor.textContent).toBe('after voice');
+  });
+
+  it('previews local media in selection order without uploading or mixing in room history', async () => {
+    const urls = vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:clip');
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      renderMessageInput();
+      fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [
+        new File(['first'], 'first.jpg', { type: 'image/jpeg' }),
+        new File(['clip'], 'clip.mp4', { type: 'video/mp4' }),
+      ] } });
+      fireEvent.click(screen.getByLabelText('previewAttachment:first.jpg'));
+      const stage = await screen.findByTestId('media-viewer-stage');
+      expect(stage.querySelector('[data-active-media] img')?.getAttribute('src')).toBe('blob:first');
+      expect(screen.queryByLabelText('openMediaHistory')).toBeNull();
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      expect(stage.querySelector('[data-active-media] video')?.getAttribute('src')).toBe('blob:clip');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getAllByTestId('attachment-draft')).toHaveLength(2);
+      expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByLabelText('removeAttachment:clip.mp4'));
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip');
+    } finally {
+      urls.mockRestore();
+      pause.mockRestore();
+    }
+  });
+
+  it('keeps a file-only draft and explains how to send it instead of starting an empty AI turn', async () => {
+    renderMessageInput();
+    const file = new File(['text'], 'notes.md', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('file-upload-input'), { target: { files: [file] } });
+    fireEvent.click(screen.getByText('ask-ai'));
+    expect(await screen.findByText('aiImageAttachmentsOnly')).toBeTruthy();
+    expect(screen.getByText('notes.md')).toBeTruthy();
+    expect(socketMocks.requestAIResponse).not.toHaveBeenCalled();
+    expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
   });
 
   it('stages arbitrary files and uploads them only after Send', async () => {

@@ -29,6 +29,7 @@ interface MediaViewerModalProps {
   alt: string;
   roomId: string;
   historyEnabled?: boolean;
+  localItems?: ActiveMedia[];
   actionsEnabled?: boolean;
   dialogTestId?: string;
   assetId?: string;
@@ -47,6 +48,7 @@ interface ViewerButtonProps {
 }
 
 type ActiveMedia = {
+  filename?: string;
   thumbnailUrl?: string;
   assetId?: string;
   src: string;
@@ -1336,7 +1338,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
               <MediaStageItem
                 roomId={roomId}
                 item={item}
-                alt={alt}
+                alt={item.filename || alt}
                 isActive={isActive}
                 imageZoom={isActive ? imageZoom : MIN_IMAGE_ZOOM}
                 imagePan={isActive ? imagePan : ZERO_IMAGE_PAN}
@@ -1378,7 +1380,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   title,
   alt,
   roomId,
-  historyEnabled = true,
+  localItems,
+  historyEnabled = !localItems,
   actionsEnabled = true,
   dialogTestId,
   assetId,
@@ -1748,6 +1751,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   }, []);
 
   const carouselItems = React.useMemo(() => {
+    if (localItems) return localItems;
     if (!historyEnabled) {
       return activeMedia ? [activeMedia] : [];
     }
@@ -1767,7 +1771,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         seen.add(key);
         return true;
       });
-  }, [activeMedia, historyEnabled, historyItems]);
+  }, [activeMedia, historyEnabled, historyItems, localItems]);
 
   const historyGroups = React.useMemo(() => (
     groupHistoryByMonth([...historyItems].sort(compareHistoryItemAscending), i18n.language)
@@ -1977,8 +1981,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     : shareStatus === "error"
       ? "lucide:alert-circle"
       : "lucide:share-2";
-  const canGoPrevious = historyEnabled && (activeMediaIndex > 0 || hasMoreHistory);
-  const canGoNext = historyEnabled && activeMediaIndex >= 0 && activeMediaIndex < carouselItems.length - 1;
+  const canGoPrevious = activeMediaIndex > 0 || (historyEnabled && hasMoreHistory);
+  const canGoNext = activeMediaIndex >= 0 && activeMediaIndex < carouselItems.length - 1;
   const activePosition = activeMediaIndex >= 0 ? `${activeMediaIndex + 1} / ${Math.max(carouselItems.length, activeMediaIndex + 1)}` : "";
   const actionStatus = downloadStatus === "done"
     ? { tone: "success" as const, text: t("downloadSucceeded") }
@@ -2021,7 +2025,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         <header className="rt-media-bar safe-top flex shrink-0 items-center gap-2 px-3">
           <ViewerButton label={t("close")} icon="lucide:x" onPress={onClose} />
           <div className="flex h-14 min-w-0 flex-1 flex-col items-center justify-center">
-            <span className="max-w-full truncate text-sm font-semibold">{dateLabel || title}</span>
+            <span className="max-w-full truncate text-sm font-semibold">{dateLabel || carouselItems[activeMediaIndex]?.filename || title}</span>
             <span className="flex max-w-full items-center gap-2 whitespace-nowrap text-xs tabular-nums text-white/70">
               {timeLabel}
               {timeLabel && carouselItems.length > 1 && <span aria-hidden="true">·</span>}
