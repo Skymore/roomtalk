@@ -13,6 +13,7 @@ import {
   DropdownItem,
 } from "@heroui/react";
 import { Icon } from "@iconify/react";
+import { Check, Copy, Ellipsis, LoaderCircle, Reply, RotateCcw } from 'lucide-react';
 import { clientId, getAudioTranscription, getMediaDownloadUrl, requestAudioTranscription, sendA2UIAction } from "../utils/socket";
 import { formatPercentage, formatTime, formatUsdCost } from "../utils/formatters";
 import { A2UIActionEvent, AudioTranscription, Message, MessageMediaAsset, MessageReactionType, RoomMemberRole, RoomPermissions } from "../utils/types";
@@ -1004,7 +1005,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20"
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white shadow-lg">
-                <Icon icon="lucide:loader-circle" className="h-5 w-5 animate-spin" />
+                <LoaderCircle className="h-5 w-5 animate-spin" />
               </span>
             </span>
           )}
@@ -1017,7 +1018,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               disabled={isInteractionDisabled || roomPermissions?.canPost !== true}
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-danger-600 text-white shadow-lg">
-                <Icon icon="lucide:rotate-ccw" className="h-5 w-5" />
+                <RotateCcw className="h-5 w-5" />
               </span>
             </button>
           )}
@@ -1497,7 +1498,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                       className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
                       isDisabled={isInteractionDisabled}
                     >
-                      <Icon icon="lucide:more-horizontal" className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                      <Ellipsis className="h-3.5 w-3.5 md:h-3 md:w-3" />
                     </Button>
                   </DropdownTrigger>
                   <DropdownMenu aria-label={t('codeAgentQueuedActions')}>
@@ -1558,7 +1559,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                       onPress={handleCopyMessage}
                       isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
                     >
-                      <Icon icon={copyStatus === 'success' ? "lucide:check" : "lucide:copy"} className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                      {copyStatus === 'success' ? <Check className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <Copy className="h-3.5 w-3.5 md:h-3 md:w-3" />}
                     </Button>
                   </Tooltip>
                   <Tooltip content={t('replyToMessage')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
@@ -1571,7 +1572,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                       onPress={() => onReply(message)}
                       isDisabled={isStreaming || isInteractionDisabled}
                     >
-                      <Icon icon="lucide:reply" className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                      <Reply className="h-3.5 w-3.5 md:h-3 md:w-3" />
                     </Button>
                   </Tooltip>
                 </>
@@ -1587,7 +1588,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                     onPress={() => onRetryDelivery?.(message)}
                     isDisabled={isInteractionDisabled || roomPermissions?.canPost !== true}
                   >
-                    <Icon icon="lucide:rotate-ccw" className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    <RotateCcw className="h-3.5 w-3.5 md:h-3 md:w-3" />
                   </Button>
                 </Tooltip>
               )}
@@ -1603,7 +1604,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                       : "h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"}
                     isDisabled={isInteractionDisabled}
                   >
-                    <Icon icon={compactActions && copyStatus === 'success' ? 'lucide:check' : 'lucide:more-horizontal'} className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    {compactActions && copyStatus === 'success' ? <Check className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <Ellipsis className="h-3.5 w-3.5 md:h-3 md:w-3" />}
                   </Button>
                 </DropdownTrigger>
                 <DropdownMenu
@@ -1613,12 +1614,12 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   ) : undefined}
                 >
                   {compactActions ? (
-                    <DropdownItem key="reply" startContent={<Icon icon="lucide:reply" />} onPress={() => onReply(message)}>
+                    <DropdownItem key="reply" startContent={<Reply size={16} />} onPress={() => onReply(message)}>
                       {t('replyToMessage')}
                     </DropdownItem>
                   ) : null}
                   {compactActions ? (
-                    <DropdownItem key="copy" startContent={<Icon icon="lucide:copy" />} onPress={handleCopyMessage}>
+                    <DropdownItem key="copy" startContent={<Copy size={16} />} onPress={handleCopyMessage}>
                       {copyLabel}
                     </DropdownItem>
                   ) : null}

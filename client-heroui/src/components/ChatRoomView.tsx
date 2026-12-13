@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { ArrowDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ChatHeader } from './ChatHeader';
 import { MessageInput } from './MessageInput';
@@ -178,7 +178,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             aria-label={t('scrollToBottom')}
             onPress={() => messageListRef.current?.scrollToBottom('smooth')}
           >
-            <Icon icon="lucide:arrow-down" className="h-4 w-4" />
+            <ArrowDown className="h-4 w-4" />
           </Button>
         )}
 

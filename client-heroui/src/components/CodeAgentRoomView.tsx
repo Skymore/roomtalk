@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { ArrowDown, ArrowLeft, Bot, CircleAlert, FolderOpen, LoaderCircle, MessageCircle, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ChatHeader } from './ChatHeader';
 import { CodeAgentDiffWorkerPoolProvider } from './CodeAgentDiffWorkerPoolProvider';
@@ -482,7 +482,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
         setIsMobileFileManagerOpen(true);
       }}
     >
-      <Icon icon="lucide:folder-open" className="h-5 w-5" />
+      <FolderOpen className="h-5 w-5" />
       {hasPendingWorkspaceFileSaves ? (
         <span
           aria-hidden="true"
@@ -496,15 +496,15 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
   const header = personalAgent ? (
     <header className="flex min-h-16 items-center gap-3 border-b border-[#dedbd0] bg-[#faf9f5] px-3 py-3 dark:border-[#30302e] dark:bg-[#1d1d1b] sm:px-5">
       <Button isIconOnly size="sm" variant="light" aria-label={t('personalAgentBack')} onPress={() => setView('personal')}>
-        <Icon icon="lucide:arrow-left" className="h-4 w-4" />
+        <ArrowLeft className="h-4 w-4" />
       </Button>
-      <Icon icon="lucide:bot" className="h-6 w-6 shrink-0 text-secondary" />
+      <Bot className="h-6 w-6 shrink-0 text-secondary" />
       <div className="min-w-0 flex-1">
         <h2 className="truncate text-sm font-semibold" data-testid="chat-room-title">{currentRoom.name}</h2>
         <p className="mt-0.5 text-xs text-[#5e5d59] dark:text-[#b0aea5]">{t('personalAgentPrivateChat')}</p>
       </div>
       {roomTools}
-      {showRoomSessionSpinner ? <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin text-secondary" aria-label={t('loading')} /> : !isRoomSessionReady ? (
+      {showRoomSessionSpinner ? <LoaderCircle className="h-4 w-4 animate-spin text-secondary" aria-label={t('loading')} /> : !isRoomSessionReady ? (
         <Button size="sm" variant="flat" onPress={onRetryRoomSession}>{t('retry')}</Button>
       ) : <span className="hidden text-xs text-[#5e5d59] dark:text-[#b0aea5] sm:block">{t(getCodeAgentStatus(currentRoom, defaultBackend) === 'running' ? 'personalAgentWorking' : 'personalAgentReady')}</span>}
     </header>
@@ -546,7 +546,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
       <div className="flex h-full min-h-0 min-w-0 w-full flex-1 flex-col bg-[#f5f4ed] dark:bg-[#141413]">
         {header}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-          <Icon icon="lucide:circle-alert" className="h-8 w-8 text-[#c96442] dark:text-[#d97757]" />
+          <CircleAlert className="h-8 w-8 text-[#c96442] dark:text-[#d97757]" />
           <h2 className="text-lg font-semibold text-[#141413] dark:text-[#faf9f5]">{t('codeAgentBackendUnavailable')}</h2>
           <p className="max-w-md text-sm text-[#5e5d59] dark:text-[#b0aea5]">{t('codeAgentBackendUnavailableDescription')}</p>
         </div>
@@ -658,7 +658,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
               aria-label={t('scrollToBottom')}
               onPress={() => messageListRef.current?.scrollToBottom('smooth')}
             >
-              <Icon icon="lucide:arrow-down" className="h-4 w-4" />
+              <ArrowDown className="h-4 w-4" />
             </Button>
           )}
 
@@ -728,7 +728,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
               onPress={() => setFileManagerCollapsed(!isFileManagerCollapsed)}
               className="relative mt-2 h-7 w-7 min-w-7 rounded-md text-[#5e5d59] hover:bg-[#dedbd0] dark:text-[#b0aea5] dark:hover:bg-[#30302e]"
             >
-              <Icon icon={isFileManagerCollapsed ? 'lucide:panel-right-open' : 'lucide:panel-right-close'} className="h-3.5 w-3.5" />
+              {isFileManagerCollapsed ? <PanelRightOpen className="h-3.5 w-3.5" /> : <PanelRightClose className="h-3.5 w-3.5" />}
               {hasPendingWorkspaceFileSaves ? (
                 <span
                   aria-hidden="true"
@@ -762,7 +762,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
               onPress={() => setIsMobileFileManagerOpen(false)}
               className="h-10 w-10 min-w-10 rounded-lg text-[#141413] dark:text-[#faf9f5]"
             >
-              <Icon icon="lucide:x" className="h-4 w-4" />
+              <X className="h-4 w-4" />
             </Button>
             <div
               className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-[#141413] dark:text-[#faf9f5]"
@@ -786,7 +786,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
               className="shrink-0 border-b border-[#dedbd0] px-3 py-2 dark:border-[#30302e]"
             >
               <div className="mb-1.5 flex min-w-0 items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5e5d59] dark:text-[#8f8d86]">
-                <Icon icon="lucide:message-circle" className="h-3.5 w-3.5 shrink-0" />
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 truncate">{t('codeAgentPendingReviewComments')}</span>
                 <span className="ml-auto shrink-0 rounded-full border border-[#dedbd0] px-1.5 py-px text-[10px] leading-none text-[#5e5d59] dark:border-[#30302e] dark:text-[#b0aea5]">
                   {reviewComments.length}

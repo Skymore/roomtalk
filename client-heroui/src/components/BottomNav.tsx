@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button } from "@heroui/react";
-import { Icon } from "@iconify/react";
+import { Bookmark, House, MessageCircle, Settings } from 'lucide-react';
 import { useTranslation } from "react-i18next";
 import { Room } from "../utils/types";
 import type { AppView } from "../utils/appPersistence";
@@ -33,7 +33,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ view, setView, currentRoom
             aria-label={t("home")}
             aria-current={view === "rooms" ? "page" : undefined}
           >
-            <Icon icon="lucide:home" className="h-4 w-4" />
+            <House className="h-4 w-4" />
           </Button>
 
           <Button
@@ -57,7 +57,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ view, setView, currentRoom
             aria-label={t("savedRooms")}
             aria-current={view === "saved" ? "page" : undefined}
           >
-            <Icon icon="lucide:bookmark" className="h-4 w-4" />
+            <Bookmark className="h-4 w-4" />
           </Button>
 
           {/* 聊天按钮 - 无论是否在房间中都显示，但样式会不同 */}
@@ -71,7 +71,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ view, setView, currentRoom
             aria-label={currentRoom ? `${t("chatRooms")}: ${currentRoom.name}` : t("chatRooms")}
             aria-current={view === "chat" ? "page" : undefined}
           >
-            <Icon icon="lucide:message-circle" className="h-4 w-4" />
+            <MessageCircle className="h-4 w-4" />
           </Button>
 
           <Button
@@ -83,7 +83,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ view, setView, currentRoom
             aria-label={t("settings")}
             aria-current={view === "settings" ? "page" : undefined}
           >
-            <Icon icon="lucide:settings" className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </Button>
         </div>
       </div>

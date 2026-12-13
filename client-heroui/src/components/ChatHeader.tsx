@@ -16,6 +16,7 @@ import {
   Tooltip,
 } from '@heroui/react';
 import { Icon } from "@iconify/react";
+import { BellOff, ChevronLeft, Ellipsis, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useTranslation } from "react-i18next";
 import { CodeAgentBackend, CodeAgentMode, Room, RoomOnlineMember, RoomPermissions, RoomRenameHandler } from "../utils/types";
 import { getRoomMembers } from "../utils/socket";
@@ -216,10 +217,10 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           }}
           className="h-11 w-11 min-w-11 rounded-full text-[#a34d32] dark:text-[#f0a487] md:hidden"
         >
-          <Icon icon="lucide:chevron-left" className="h-6 w-6" />
+          <ChevronLeft className="h-6 w-6" />
         </Button>
         {showRoomSessionSpinner ? (
-          <Icon icon="lucide:loader-circle" aria-label={t('loading')} className="mx-2 h-4 w-4 shrink-0 animate-spin text-[#c96442] dark:text-[#d97757]" />
+          <LoaderCircle aria-label={t('loading')} className="mx-2 h-4 w-4 shrink-0 animate-spin text-[#c96442] dark:text-[#d97757]" />
         ) : !isRoomSessionReady && !isRestoringRoom ? (
           <Button
             isIconOnly
@@ -228,15 +229,14 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             onPress={onRetryRoomSession}
             className="h-11 w-11 min-w-11 rounded-full text-[#a34d32] dark:text-[#f0a487] md:mr-1"
           >
-            <Icon icon="lucide:refresh-cw" className="h-4 w-4" />
+            <RefreshCw className="h-4 w-4" />
           </Button>
         ) : null}
       </div>
       <div className="relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 whitespace-nowrap md:flex-row md:justify-start md:gap-2 md:pr-1">
           <h2 data-testid="chat-room-title" className="flex min-w-0 max-w-full items-center gap-1 text-base font-semibold leading-tight text-[#141413] dark:text-[#faf9f5] md:max-w-[360px] md:font-serif md:text-lg md:font-medium">
             {roomNotificationsMuted ? (
-              <Icon
-                icon="lucide:bell-off"
+              <BellOff
                 aria-label={t('roomNotificationsMuted')}
                 data-testid="room-notifications-muted-icon"
                 className="h-3.5 w-3.5 flex-shrink-0 text-[#8a8880] dark:text-[#aaa79e]"
@@ -278,7 +278,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
               </div>
               {isLoadingMembers ? (
                 <div className="flex items-center justify-center py-3">
-                  <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin text-[#c96442] dark:text-[#d97757]" />
+                  <LoaderCircle className="h-4 w-4 animate-spin text-[#c96442] dark:text-[#d97757]" />
                 </div>
               ) : onlineMembers.length === 0 ? (
                 <div className="px-1 py-2 text-xs text-[#5e5d59] dark:text-[#b0aea5]">{t('noOnlineMembers')}</div>
@@ -345,7 +345,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
         <Dropdown placement="bottom-end">
           <DropdownTrigger>
             <Button isIconOnly variant="light" aria-label={t('ariaLabelRoomActions')} className="h-11 w-11 min-w-11 rounded-full text-[#a34d32] dark:text-[#f0a487] md:h-9 md:w-9 md:min-w-9 md:text-[#5e5d59] dark:md:text-[#b0aea5]">
-              <Icon icon="lucide:ellipsis" className="h-5 w-5" />
+              <Ellipsis className="h-5 w-5" />
             </Button>
           </DropdownTrigger>
           <DropdownMenu aria-label={t('ariaLabelRoomActions')}>

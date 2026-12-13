@@ -11,10 +11,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-vi.mock('@iconify/react', () => ({
-  Icon: ({ icon }: { icon: string }) => <span data-icon={icon} />,
-}));
-
 const message = (overrides: Partial<Message>): Message => ({
   id: 'message-1',
   clientId: 'ai_assistant',
@@ -97,14 +93,14 @@ describe('AgentTurnItem', () => {
     expect(screen.getByTestId('turn-avatar').getAttribute('aria-label')).toBe('Codex');
   });
 
-  it('confirms completed Codex checkpoint restores in an accessible app dialog', async () => {
+  it.each([0, 2])('keeps restore actions inside the work details for %i files', async count => {
     const restore = vi.fn().mockResolvedValue('1 file restored');
     render(
       <AgentTurnItem
         turn={turn({
           backend: 'codex-app-server',
           assistantName: 'Codex',
-          workspaceCheckpoint: { status: 'ready', fileCount: 2, restorableFileCount: 2 },
+          workspaceCheckpoint: { status: 'ready', fileCount: count, restorableFileCount: count },
         })}
         messages={[message({ id: 'ai-final', content: 'done' })]}
         renderAgentMessage={item => <div>{item.content}</div>}
@@ -113,6 +109,11 @@ describe('AgentTurnItem', () => {
       />,
     );
 
+    expect(screen.queryByRole('button', { name: 'agentCheckpointRestore' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'agentCheckpointRestoreAfter' })).toBeNull();
+    expect(screen.queryByText(/agentCheckpointFiles/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'agentExpandWork' }));
+    expect(Boolean(screen.queryByText(/agentCheckpointFiles/))).toBe(count > 0);
     fireEvent.click(screen.getByRole('button', { name: 'agentCheckpointRestore' }));
     let dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('agentCheckpointDialogTitle')).toBeTruthy();

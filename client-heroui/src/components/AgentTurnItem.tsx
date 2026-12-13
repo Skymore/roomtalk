@@ -1,5 +1,5 @@
 import React from 'react';
-import { Icon } from '@iconify/react';
+import { ChevronRight, CircleAlert, CircleCheck, Files, History, LoaderCircle, RotateCcw, RotateCw } from 'lucide-react';
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
 import { Message, RoomAgentTurn, RoomAgentTurnPhase } from '../utils/types';
@@ -49,6 +49,7 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
 }) => {
   const { t } = useTranslation();
   const [expanded, setExpanded] = React.useState(false);
+  const durationId = React.useId();
   const [now, setNow] = React.useState(() => Date.now());
   const [restoreDialogBoundary, setRestoreDialogBoundary] = React.useState<CheckpointBoundary | null>(null);
   const [isRestoreDialogOpen, setIsRestoreDialogOpen] = React.useState(false);
@@ -73,6 +74,7 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
   const completedAtMs = timestampMs(turn.completedAt) || Math.max(...ownMessages.map(message => timestampMs(message.timestamp)), startedAtMs);
   const totalDuration = formatAgentTurnDuration((turn.status === 'running' ? now : completedAtMs) - startedAtMs);
   const activePhaseLabel = turn.phase ? t(phaseLabelKeys[turn.phase]) : t('agentPhaseRunning');
+  const restorableFileCount = turn.workspaceCheckpoint?.restorableFileCount ?? 0;
   const canRestore = Boolean(
     onRestoreCheckpoint
     && turn.backend === 'codex-app-server'
@@ -117,8 +119,9 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
     if (targetBoundary) void restoreCheckpoint(targetBoundary);
   };
 
+  const NoticeIcon = restoreNotice?.tone === 'error' ? CircleAlert : CircleCheck;
   const renderOwnMessage = (message: Message) => (
-    <div key={message.id} className="min-w-0 max-w-full">
+    <div key={message.id} className="ml-10 min-w-0 max-w-full">
       {renderAgentMessage(message)}
     </div>
   );
@@ -135,22 +138,23 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
         </div>
       ) : (
         <div className="ml-10 min-h-8 min-w-0">
-          <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-[#302c28] dark:text-[#faf9f5]">
-            {turn.assistantName}
-            <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>
-          </div>
           <button
             type="button"
             aria-expanded={expanded}
+            aria-describedby={durationId}
             aria-label={expanded ? t('agentCollapseWork') : t('agentExpandWork')}
             onClick={() => setExpanded(value => !value)}
-            className="flex w-full cursor-pointer items-center gap-1 border-b border-[#dedbd0] px-1 pb-2 text-left text-xs text-[#5e5d59] transition-colors duration-200 hover:text-[#141413] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] motion-reduce:transition-none dark:border-[#30302e] dark:text-[#b0aea5] dark:hover:text-[#faf9f5] dark:focus-visible:ring-[#d97757]"
+            className="-my-1 flex min-h-11 w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg text-left text-xs text-[#5e5d59] transition-colors hover:text-[#141413] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] motion-reduce:transition-none dark:text-[#b0aea5] dark:hover:text-[#faf9f5]"
           >
-            <span>{t('agentWorkedFor', { duration: totalDuration })}</span>
-            <Icon icon="lucide:chevron-right" className={`h-3.5 w-3.5 transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} />
+            <span className="max-w-full truncate text-sm font-semibold text-[#302c28] dark:text-[#faf9f5]">{turn.assistantName}</span>
+            <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>
+            <span id={durationId} className="inline-flex items-center gap-1">
+              {t('agentWorkedFor', { duration: totalDuration })}
+              <ChevronRight aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} />
+            </span>
           </button>
-          {canRestore && (
-            <div className="mt-1 flex flex-wrap items-center gap-2 px-1">
+          {canRestore && (expanded || restoringBoundary) && (
+            <div className="mt-1 flex flex-wrap items-center gap-2">
               {(['before', 'after'] as const).map(targetBoundary => (
                 <button
                   key={targetBoundary}
@@ -160,18 +164,18 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
                   onClick={() => openRestoreDialog(targetBoundary)}
                   className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#9f4d34] transition-colors duration-200 hover:bg-[#eadfd8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f4ed] disabled:cursor-wait disabled:opacity-60 motion-reduce:transition-none dark:text-[#e18a6d] dark:hover:bg-[#2a201c] dark:focus-visible:ring-[#d97757] dark:focus-visible:ring-offset-[#141413]"
                 >
-                  <Icon
-                    icon={restoringBoundary === targetBoundary ? 'lucide:loader-circle' : targetBoundary === 'before' ? 'lucide:rotate-ccw' : 'lucide:rotate-cw'}
-                    className={`h-3.5 w-3.5 ${restoringBoundary === targetBoundary ? 'animate-spin' : ''}`}
-                  />
+                  {restoringBoundary === targetBoundary ? <LoaderCircle className="size-3.5 animate-spin" />
+                    : targetBoundary === 'before' ? <RotateCcw size={14} /> : <RotateCw size={14} />}
                   {restoringBoundary === targetBoundary
                     ? t('agentCheckpointRestoring')
                     : t(targetBoundary === 'before' ? 'agentCheckpointRestore' : 'agentCheckpointRestoreAfter')}
                 </button>
               ))}
-              <span className="text-[11px] text-[#77746d] dark:text-[#96938b]">
-                {t('agentCheckpointFiles', { count: turn.workspaceCheckpoint?.restorableFileCount || 0 })}
-              </span>
+              {restorableFileCount > 0 && (
+                <span className="text-xs text-[#5e5d59] dark:text-[#b0aea5]">
+                  {t('agentCheckpointFiles', { count: restorableFileCount })}
+                </span>
+              )}
             </div>
           )}
           {restoreNotice && (
@@ -181,8 +185,7 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
                 ? 'text-danger-600 dark:text-danger-400'
                 : 'text-success-700 dark:text-success-400'}`}
             >
-              <Icon
-                icon={restoreNotice.tone === 'error' ? 'lucide:circle-alert' : 'lucide:circle-check'}
+              <NoticeIcon
                 className="mt-px h-3.5 w-3.5 flex-none"
                 aria-hidden="true"
               />
@@ -216,7 +219,7 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
         <ModalContent className="mx-3 border border-[#dedbd0] bg-[#faf9f5] text-[#141413] shadow-2xl dark:border-[#3a3936] dark:bg-[#1d1d1b] dark:text-[#faf9f5] sm:mx-0">
           <ModalHeader className="flex items-center gap-3 px-5 pb-2 pt-5">
             <span className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-[#eadfd8] text-[#9f4d34] dark:bg-[#2a201c] dark:text-[#e18a6d]">
-              <Icon icon="lucide:history" className="h-5 w-5" aria-hidden="true" />
+              <History className="h-5 w-5" aria-hidden="true" />
             </span>
             <span className="min-w-0">
               <span className="block font-serif text-lg font-medium leading-6">
@@ -233,12 +236,14 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
             <p className="text-sm leading-6 text-[#4d4c48] dark:text-[#d7d5cd]">
               {restoreDialogBoundary && t(restoreDialogBoundary === 'before' ? 'agentCheckpointConfirm' : 'agentCheckpointConfirmAfter')}
             </p>
-            <div className="flex items-center gap-3 rounded-xl border border-[#dedbd0] bg-[#f0eee6] px-3.5 py-3 dark:border-[#3a3936] dark:bg-[#242421]">
-              <Icon icon="lucide:files" className="h-[18px] w-[18px] flex-none text-[#9f4d34] dark:text-[#e18a6d]" aria-hidden="true" />
-              <span className="text-sm font-medium text-[#34332f] dark:text-[#e7e5dd]">
-                {t('agentCheckpointFiles', { count: turn.workspaceCheckpoint?.restorableFileCount || 0 })}
-              </span>
-            </div>
+            {restorableFileCount > 0 && (
+              <div className="flex items-center gap-3 rounded-xl border border-[#dedbd0] bg-[#f0eee6] px-3.5 py-3 dark:border-[#3a3936] dark:bg-[#242421]">
+                <Files className="h-[18px] w-[18px] flex-none text-[#9f4d34] dark:text-[#e18a6d]" aria-hidden="true" />
+                <span className="text-sm font-medium text-[#34332f] dark:text-[#e7e5dd]">
+                  {t('agentCheckpointFiles', { count: restorableFileCount })}
+                </span>
+              </div>
+            )}
           </ModalBody>
           <ModalFooter className="gap-2 border-t border-[#e5e2d9] px-5 pb-[max(env(safe-area-inset-bottom),1rem)] pt-3 dark:border-[#30302e]">
             <Button
@@ -251,7 +256,7 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
             </Button>
             <Button
               onPress={confirmRestore}
-              startContent={<Icon icon="lucide:history" className="h-4 w-4" aria-hidden="true" />}
+              startContent={<History className="h-4 w-4" aria-hidden="true" />}
               className="min-h-11 cursor-pointer bg-[#c96442] font-medium text-white shadow-sm transition-colors duration-200 hover:bg-[#b7593d] motion-reduce:transition-none dark:bg-[#d97757] dark:hover:bg-[#c96442]"
             >
               {t('agentCheckpointDialogConfirm')}

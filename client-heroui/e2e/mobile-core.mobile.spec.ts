@@ -128,11 +128,14 @@ test('keeps the chat scroller expanded behind the mobile input overlay', async (
 });
 
 test('keeps all composer actions on one row with a single attachment picker', async ({ page, context, request }) => {
+  await context.route(/https?:\/\/(api\.iconify\.design|api\.simplesvg\.com|api\.unisvg\.com)\//, route => route.abort());
   const clientId = await seedClient(context);
   const room = await createRoomViaApi(request, clientId, shortName('one-row'));
   await openRoomsPage(page);
   await openRoomFromCard(page, room);
 
+  await expect(page.getByTestId('bottom-nav').locator('button svg')).toHaveCount(4);
+  await expect(page.getByRole('button', { name: 'Room Actions', exact: true }).locator('svg')).toBeVisible();
   const panel = page.getByTestId('message-input-panel');
   const attach = panel.getByRole('button', { name: 'Attachment', exact: true });
   await expect(attach).toBeEnabled();

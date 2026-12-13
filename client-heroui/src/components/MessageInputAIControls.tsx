@@ -11,7 +11,7 @@ import {
   SelectItem,
 } from '@heroui/react';
 import { Icon } from '@iconify/react';
-import { ArrowUp, SlidersHorizontal } from 'lucide-react';
+import { ArrowUp, LoaderCircle, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AIRoleManager } from './AIRoleManager';
 import { HoverTooltip } from './HoverTooltip';
@@ -437,7 +437,7 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
           </span>
           {isAiProcessing && (
             <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
+              <LoaderCircle className="h-4 w-4 animate-spin" />
             </span>
           )}
         </Button>
@@ -463,7 +463,7 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
           </span>
           {isSending && (
             <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
+              <LoaderCircle className="h-4 w-4 animate-spin" />
             </span>
           )}
         </Button>

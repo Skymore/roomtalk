@@ -12,6 +12,7 @@ import {
   Tabs,
 } from '@heroui/react';
 import { Icon } from '@iconify/react';
+import { Bot, ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatUsdCost } from '../utils/formatters';
 import {
@@ -558,9 +559,9 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                     isDisabled={!canToggleBackend}
                     className="h-11 min-w-0 shrink-0 gap-1.5 px-2 text-[13px] font-semibold text-[#30302e] data-[disabled=true]:opacity-100 dark:text-[#faf9f5]"
                   >
-                    <Icon icon="lucide:bot" className="h-4 w-4 text-[#a34d32] dark:text-[#f0a487]" />
+                    <Bot className="h-4 w-4 text-[#a34d32] dark:text-[#f0a487]" />
                     {backendShortLabels[currentBackend]}
-                    {canToggleBackend && <Icon icon="lucide:chevron-down" className="h-3 w-3 opacity-70" />}
+                    {canToggleBackend && <ChevronDown className="h-3 w-3 opacity-70" />}
                   </Button>
                 </DropdownTrigger>
                 <DropdownMenu
@@ -593,7 +594,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                   }`}
                 >
                   {modePillLabels[selectedMode]}
-                  {canToggleMode ? <Icon icon="lucide:chevron-down" className="h-3 w-3 flex-shrink-0 opacity-70" /> : null}
+                  {canToggleMode ? <ChevronDown className="h-3 w-3 flex-shrink-0 opacity-70" /> : null}
                 </Button>
               </DropdownTrigger>
               <DropdownMenu
@@ -692,7 +693,9 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                   <span data-testid="code-agent-agent-status" className="truncate">{compactStatus}</span>
                 </>
               )}
-              <Icon icon={isCollapsed ? 'lucide:chevron-down' : 'lucide:chevron-up'} className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />
+              {isCollapsed
+                ? <ChevronDown className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />
+                : <ChevronUp className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />}
             </Button>
           </div>
           {!isCollapsed && (
@@ -722,7 +725,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
             data-testid={compact ? undefined : 'code-agent-agent-status'}
             className={`${statusPillClassName} max-w-[150px] ${getCodeAgentStatusClassName(agentStatus)}`}
           >
-            <Icon icon="lucide:bot" className="h-3 w-3 flex-shrink-0" />
+            <Bot className="h-3 w-3 flex-shrink-0" />
             <span className="truncate">{t(getCodeAgentStatusLabelKey(agentStatus))}</span>
           </span>
           <span

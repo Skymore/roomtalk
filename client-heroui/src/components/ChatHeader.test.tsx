@@ -116,7 +116,8 @@ describe('ChatHeader room notification indicator', () => {
     const mutedIcon = await screen.findByTestId('room-notifications-muted-icon');
 
     expect(notificationMocks.getRoomNotificationsMuted).toHaveBeenCalledWith('room-1');
-    expect(mutedIcon.getAttribute('data-icon')).toBe('lucide:bell-off');
+    expect(mutedIcon.getAttribute('aria-label')).toBe('roomNotificationsMuted');
+    expect(mutedIcon.classList.contains('lucide-bell-off')).toBe(true);
     expect(title.firstElementChild).toBe(mutedIcon);
     expect(title.textContent).toContain('Test room');
   });
