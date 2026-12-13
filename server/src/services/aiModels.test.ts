@@ -27,6 +27,16 @@ describe('AI model registry', () => {
     assert.equal(parseAIModelOptions('custom/model')[0].id, 'custom/model');
   });
 
+  it('exposes image capability per endpoint independently of model pricing', () => {
+    const { models } = createAIModelRegistry().getAIModelResponse();
+    const vision = new Map(models.map(model => [model.id, model.supportsImages]));
+    assert.equal(vision.get('deepseek-v4-pro'), false);
+    assert.equal(vision.get('deepseek-v4.1-flash'), true);
+    assert.equal(vision.get('gpt-6.1-sol'), true);
+    assert.equal(vision.get('claude-sonnet-5.5'), true);
+    assert.equal(vision.get('glm-5.3'), false);
+  });
+
   it('uses cached input pricing when reported', () => {
     const registry = createAIModelRegistry({ defaultModelId: 'gpt-5.6-sol' });
     const usage: AIUsage = {

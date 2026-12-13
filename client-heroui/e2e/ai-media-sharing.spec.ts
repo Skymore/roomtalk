@@ -110,6 +110,28 @@ test('edits a user message and asks AI against the updated text', async ({ page,
   await expectMessage(page, fakeAIResponseText(updatedText)).toBeVisible();
 });
 
+test('keeps the photo and question while switching to a vision model', async ({ page, context, request }) => {
+  await openOwnedRoom(page, context, request);
+  const prompt = uniqueName('vision-draft');
+  const editor = page.getByTestId('message-editor');
+  await editor.click();
+  await page.keyboard.insertText(prompt);
+  await page.getByTestId('image-upload-input').setInputFiles(tinyPng);
+  await expect(page.getByTestId('attachment-draft')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Ask AI' }).click();
+  await expect(page.getByText(/Choose a model marked Vision/)).toBeVisible();
+  await page.getByRole('button', { name: 'AI Settings' }).click();
+  const dialog = page.getByRole('dialog', { name: 'AI Settings' });
+  await dialog.getByRole('button', { name: /Select AI Model/ }).click();
+  const flash = page.getByRole('option').filter({ hasText: 'DeepSeek V4.1 Flash' }).first();
+  await expect(flash).toContainText('Vision');
+  await flash.click();
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(editor).toContainText(prompt);
+  await expect(page.getByTestId('attachment-draft')).toHaveCount(1);
+  await expect(page.getByRole('img', { name: 'Shared image' })).toHaveCount(0);
+});
+
 test('uploads and sends an image message', async ({ page, context, request }) => {
   test.skip(!hasMediaStorageConfig(), 'Media object storage is not configured for the default E2E server.');
   await openOwnedRoom(page, context, request);

@@ -1,3 +1,5 @@
+import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
+import type { ChatPromptRun } from './store';
 import {PersonalAgentTaskControlError} from './store';
 import type { PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest } from '../types';
@@ -2124,7 +2126,7 @@ export class PostgresStore implements DurableRoomStore {
     return result?.room || null;
   }
 
-  async appendMessageIdempotent(message: Message): Promise<IdempotentMessageAppendResult | null> {
+  async appendMessageIdempotent(message: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null> {
     try {
       return await this.transaction(async client => {
         const room = await client.query<RoomRow>(
@@ -2166,6 +2168,40 @@ export class PostgresStore implements DurableRoomStore {
           throw new Error(`Failed to append message ${message.id}`);
         }
 
+        const prompt = mapMessage(inserted.rows[0]);
+        let aiError: string | undefined;
+        if (assistant) {
+          // Keep an explicitly rejected prompt visible, but never commit half a run on process loss.
+          await client.query('SAVEPOINT chat_prompt');
+          try {
+            const { placeholder, run } = assistant;
+            if (run.userMessageId !== prompt.id || run.roomId !== prompt.roomId ||
+              run.requestedByClientId !== prompt.clientId || !run.requestPayload) {
+              throw new Error('Assistant run does not match the saved prompt');
+            }
+            const limit = normalizeAIContextMessageLimit(run.maxContextMessages);
+            const prior = limit > 1 ? await client.query<MessageRow>(
+              `SELECT ${MESSAGE_COLUMNS} FROM room_messages
+               WHERE room_id = $1 AND position < $2 ORDER BY position DESC LIMIT $3`,
+              [prompt.roomId, position, limit - 1],
+            ) : null;
+            const history = prior?.rows.length
+              ? orderMessageBatches(await this.attachMediaAssetsWithQueryable(client, prompt.roomId, prior.rows.reverse().map(mapMessage)))
+              : [];
+            const { contextMessages } = selectAIHistory([...history, prompt], { maxContextMessages: limit });
+            const queued = { ...run, requestPayload: { ...run.requestPayload, contextMessages } };
+            this.validateAssistantRun(placeholder, queued);
+            const created = await this.insertAssistantRun(client, placeholder, queued, position + 1);
+            return { room: created.room, message: prompt, inserted: true, aiMessageId: created.message.id };
+          } catch (error) {
+            await client.query('ROLLBACK TO SAVEPOINT chat_prompt');
+            this.logger.error('Failed to queue AI response for saved prompt', {
+              error, roomId: prompt.roomId, messageId: prompt.id, runId: assistant.run.id,
+            });
+            aiError = 'Unable to queue AI response';
+          }
+        }
+
         const updatedRoom = await client.query<RoomRow>(
           `UPDATE rooms
           SET last_activity_at = GREATEST(last_activity_at, $2::timestamptz),
@@ -2176,7 +2212,7 @@ export class PostgresStore implements DurableRoomStore {
         );
         this.logger.debug('Message appended to PostgreSQL', { roomId: message.roomId, messageId: message.id });
         return updatedRoom.rows[0]
-          ? { room: mapRoom(updatedRoom.rows[0]), message: mapMessage(inserted.rows[0]), inserted: true }
+          ? { room: mapRoom(updatedRoom.rows[0]), message: prompt, inserted: true, ...(aiError ? { aiError } : {}) }
           : null;
       });
     } catch (error) {
@@ -3066,16 +3102,19 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
-  async readMessagesByRoom(roomId: string): Promise<Message[]> {
+  async readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]> {
     try {
       const result = await this.pool.query<MessageRow>(
         `SELECT ${MESSAGE_COLUMNS}
         FROM room_messages
-        WHERE room_id = $1
+        WHERE room_id = $1${messageIds ? ' AND id = ANY($2::text[])' : ''}
         ORDER BY position ASC, timestamp ASC`,
-        [roomId]
+        messageIds ? [roomId, messageIds] : [roomId]
       );
-      return orderMessageBatches(await this.attachMediaAssets(roomId, result.rows.map(mapMessage)));
+      const messages = result.rows.map(mapMessage);
+      return orderMessageBatches(messageIds
+        ? await this.attachMediaAssetsWithQueryable(this.pool, roomId, messages)
+        : await this.attachMediaAssets(roomId, messages));
     } catch (error) {
       this.logger.error('Error reading PostgreSQL room messages', { error, roomId });
       return [];
@@ -4991,7 +5030,7 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
-  async createAssistantRunWithMessage(message: Message, run: AssistantRunRecord) {
+  private validateAssistantRun(message: Message, run: AssistantRunRecord) {
     if (
       message.roomId !== run.roomId
       || message.id !== run.aiMessageId
@@ -5008,7 +5047,111 @@ export class PostgresStore implements DurableRoomStore {
     ) {
       throw new Error('Assistant run creation requires one queued run and its streaming placeholder');
     }
+  }
 
+  private async insertAssistantRun(client: PostgresClient, message: Message, run: AssistantRunRecord, position: number) {
+    const billingLink = await client.query<{ account_id: string }>(
+      `SELECT account_id FROM client_account_links WHERE client_id = $1 LIMIT 1`,
+      [run.requestedByClientId],
+    );
+    if (billingLink.rows[0]?.account_id) {
+      await this.reconcileMonthlyCredits(
+        client,
+        billingLink.rows[0].account_id,
+        run.createdAt,
+      );
+    }
+    const entitlementResult = await client.query<AccountEntitlementRow>(
+      `SELECT membership.account_id,
+        membership.tier,
+        membership.status,
+        membership.priority_override,
+        membership.current_period_start,
+        membership.current_period_end,
+        membership.external_provider,
+        balance.available_usd,
+        balance.lifetime_usage_usd,
+        balance.monthly_credit_period_start,
+        balance.monthly_credit_granted_usd,
+        balance.monthly_credit_remaining_usd,
+        EXISTS (
+          SELECT 1 FROM account_roles role
+          WHERE role.account_id = membership.account_id
+            AND role.role = 'admin'
+        ) AS is_admin,
+        GREATEST(membership.updated_at, balance.updated_at) AS updated_at
+      FROM client_account_links AS link
+      JOIN account_memberships AS membership
+        ON membership.account_id = link.account_id
+      JOIN account_credit_balances AS balance
+        ON balance.account_id = link.account_id
+      WHERE link.client_id = $1
+      LIMIT 1
+      FOR SHARE OF membership, balance`,
+      [run.requestedByClientId],
+    );
+    const entitlement = entitlementResult.rows[0]
+      ? mapAccountEntitlement(entitlementResult.rows[0])
+      : await this.getGuestEntitlement(client, run.requestedByClientId, run.createdAt);
+    const request = run.requestPayload!;
+    const accessError = getAIModelAccessError(entitlement, request.model);
+    if (accessError) throw new Error(accessError);
+    const scheduling = resolveAssistantRunScheduling(entitlement ? {
+      accountId: entitlement.accountId,
+      tier: entitlement.tier,
+      status: entitlement.status,
+      creditBalanceUsd: entitlement.creditBalanceUsd,
+      creditUnlimited: entitlement.creditUnlimited,
+      ...(entitlement.priorityOverride !== undefined
+        ? { priorityOverride: entitlement.priorityOverride }
+        : {}),
+    } : null);
+    const scheduledRun: AssistantRunRecord = {
+      ...run,
+      billingAccountId: scheduling.accountId,
+      membershipTier: scheduling.membershipTier,
+      creditState: scheduling.creditState,
+      queuePriority: scheduling.queuePriority,
+      chargedCostUsd: 0,
+      creditAppliedUsd: 0,
+    };
+    const insertedMessage = await client.query<MessageRow>(
+      `${INSERT_MESSAGE_ROW_SQL} RETURNING ${MESSAGE_COLUMNS}`,
+      messageParams(message, position),
+    );
+    const runResult = await client.query<AssistantRunRow>(
+      INSERT_ASSISTANT_RUN_SQL,
+      assistantRunParams(scheduledRun),
+    );
+    if (!insertedMessage.rows[0] || !runResult.rows[0]) {
+      throw new Error('Failed to create assistant run and placeholder');
+    }
+    await client.query(
+      `INSERT INTO task_dispatch_outbox (
+        run_id, status, available_at, queue_priority
+      ) VALUES ($1, 'pending', $2::timestamptz, $3)`,
+      [run.id, run.availableAt, scheduling.queuePriority],
+    );
+
+    const updatedRoom = await client.query<RoomRow>(
+      `UPDATE rooms
+      SET last_activity_at = GREATEST(last_activity_at, $2::timestamptz),
+        updated_at = clock_timestamp()
+      WHERE id = $1
+      RETURNING ${ROOM_COLUMNS}`,
+      [message.roomId, message.timestamp],
+    );
+    if (!updatedRoom.rows[0]) throw new Error('Failed to update room for assistant run creation');
+
+    return {
+      room: mapRoom(updatedRoom.rows[0]),
+      message: mapMessage(insertedMessage.rows[0]),
+      run: mapAssistantRun(runResult.rows[0]),
+    };
+  }
+
+  async createAssistantRunWithMessage(message: Message, run: AssistantRunRecord) {
+    this.validateAssistantRun(message, run);
     try {
       return await this.transaction(async client => {
         const room = await client.query<RoomRow>(
@@ -5021,105 +5164,7 @@ export class PostgresStore implements DurableRoomStore {
           'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM room_messages WHERE room_id = $1',
           [message.roomId],
         );
-        const billingLink = await client.query<{ account_id: string }>(
-          `SELECT account_id FROM client_account_links WHERE client_id = $1 LIMIT 1`,
-          [run.requestedByClientId],
-        );
-        if (billingLink.rows[0]?.account_id) {
-          await this.reconcileMonthlyCredits(
-            client,
-            billingLink.rows[0].account_id,
-            run.createdAt,
-          );
-        }
-        const entitlementResult = await client.query<AccountEntitlementRow>(
-          `SELECT membership.account_id,
-            membership.tier,
-            membership.status,
-            membership.priority_override,
-            membership.current_period_start,
-            membership.current_period_end,
-            membership.external_provider,
-            balance.available_usd,
-            balance.lifetime_usage_usd,
-            balance.monthly_credit_period_start,
-            balance.monthly_credit_granted_usd,
-            balance.monthly_credit_remaining_usd,
-            EXISTS (
-              SELECT 1 FROM account_roles role
-              WHERE role.account_id = membership.account_id
-                AND role.role = 'admin'
-            ) AS is_admin,
-            GREATEST(membership.updated_at, balance.updated_at) AS updated_at
-          FROM client_account_links AS link
-          JOIN account_memberships AS membership
-            ON membership.account_id = link.account_id
-          JOIN account_credit_balances AS balance
-            ON balance.account_id = link.account_id
-          WHERE link.client_id = $1
-          LIMIT 1
-          FOR SHARE OF membership, balance`,
-          [run.requestedByClientId],
-        );
-        const entitlement = entitlementResult.rows[0]
-          ? mapAccountEntitlement(entitlementResult.rows[0])
-          : await this.getGuestEntitlement(client, run.requestedByClientId, run.createdAt);
-        const request = run.requestPayload!;
-        const accessError = getAIModelAccessError(entitlement, request.model);
-        if (accessError) throw new Error(accessError);
-        const scheduling = resolveAssistantRunScheduling(entitlement ? {
-          accountId: entitlement.accountId,
-          tier: entitlement.tier,
-          status: entitlement.status,
-          creditBalanceUsd: entitlement.creditBalanceUsd,
-          creditUnlimited: entitlement.creditUnlimited,
-          ...(entitlement.priorityOverride !== undefined
-            ? { priorityOverride: entitlement.priorityOverride }
-            : {}),
-        } : null);
-        const scheduledRun: AssistantRunRecord = {
-          ...run,
-          billingAccountId: scheduling.accountId,
-          membershipTier: scheduling.membershipTier,
-          creditState: scheduling.creditState,
-          queuePriority: scheduling.queuePriority,
-          chargedCostUsd: 0,
-          creditAppliedUsd: 0,
-        };
-        const position = Number(nextPosition.rows[0]?.position || 0);
-        const insertedMessage = await client.query<MessageRow>(
-          `${INSERT_MESSAGE_ROW_SQL} RETURNING ${MESSAGE_COLUMNS}`,
-          messageParams(message, position),
-        );
-        const runResult = await client.query<AssistantRunRow>(
-          INSERT_ASSISTANT_RUN_SQL,
-          assistantRunParams(scheduledRun),
-        );
-        if (!insertedMessage.rows[0] || !runResult.rows[0]) {
-          throw new Error('Failed to create assistant run and placeholder');
-        }
-        await client.query(
-          `INSERT INTO task_dispatch_outbox (
-            run_id, status, available_at, queue_priority
-          ) VALUES ($1, 'pending', $2::timestamptz, $3)`,
-          [run.id, run.availableAt, scheduling.queuePriority],
-        );
-
-        const updatedRoom = await client.query<RoomRow>(
-          `UPDATE rooms
-          SET last_activity_at = GREATEST(last_activity_at, $2::timestamptz),
-            updated_at = clock_timestamp()
-          WHERE id = $1
-          RETURNING ${ROOM_COLUMNS}`,
-          [message.roomId, message.timestamp],
-        );
-        if (!updatedRoom.rows[0]) throw new Error('Failed to update room for assistant run creation');
-
-        return {
-          room: mapRoom(updatedRoom.rows[0]),
-          message: mapMessage(insertedMessage.rows[0]),
-          run: mapAssistantRun(runResult.rows[0]),
-        };
+        return this.insertAssistantRun(client, message, run, Number(nextPosition.rows[0]?.position || 0));
       });
     } catch (error) {
       this.logger.error('Error creating PostgreSQL assistant run with placeholder', {
@@ -5262,7 +5307,7 @@ export class PostgresStore implements DurableRoomStore {
         `SELECT ${ASSISTANT_RUN_COLUMNS}
         FROM assistant_runs
         WHERE id = $1
-          AND status = 'running'
+          AND status IN ('running', 'finalizing')
           AND lease_owner = $2
           AND generation = $3
         FOR UPDATE`,
@@ -5270,6 +5315,8 @@ export class PostgresStore implements DurableRoomStore {
       );
       const runRow = locked.rows[0];
       if (!runRow) return null;
+      // The previous commit may have succeeded even though the worker lost its connection.
+      if (runRow.status === 'finalizing') return mapAssistantRun(runRow);
 
       if (!decodeAssistantRunTerminalRow(runRow, terminal)) {
         throw new Error(`Assistant run ${runId} produced an invalid terminal payload`);
@@ -8614,13 +8661,13 @@ export class PostgresStore implements DurableRoomStore {
     roomId: string,
     messages: Message[],
   ): Promise<Message[]> {
-    if (!messages.some(message => message.messageType === 'media')) return messages;
+    const media = messages.filter(message => message.messageType === 'media');
+    if (!media.length) return messages;
     const assets = await queryable.query<MediaAssetRow>(
       `SELECT ${MEDIA_ASSET_COLUMNS}
       FROM media_assets
-      WHERE room_id = $1
-      ORDER BY created_at ASC`,
-      [roomId]
+      WHERE room_id = $1 AND (message_id = ANY($2::text[]) OR id = ANY($3::text[]))`,
+      [roomId, media.map(message => message.id), media.map(message => message.content)]
     );
     return this.attachMediaAssetsFromAssets(messages, assets.rows.map(mapMediaAsset));
   }

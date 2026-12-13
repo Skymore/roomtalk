@@ -1,3 +1,4 @@
+import type { ChatPromptRun, IdempotentMessageAppendResult } from '../repositories/store';
 import { decodeAssistantRunTerminalPayload } from '../repositories/assistantRunPayload';
 import assert from 'assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -197,6 +198,8 @@ const createHarness = (options: {
   aiStreamOwnerId?: string;
   model?: AIModelOption;
   aiClientWrapper?: any;
+  imageOwner?: string;
+  imageRoom?: string;
   messages?: Message[];
   currentRoom?: Room | null;
   codeAgentSessionService?: {
@@ -224,6 +227,10 @@ const createHarness = (options: {
     truncateBeforeCalls: [] as Array<{ roomId: string; messageId: string }>,
     truncateAfterCalls: [] as Array<{ roomId: string; messageId: string }>,
     editAndTruncateCalls: [] as Array<{ roomId: string; messageId: string; newContent: string }>,
+    async getMediaAssetByMessageId(id: string) {
+      return { roomId: options.imageRoom || 'room-1', uploadedByClientId: options.imageOwner || 'client-1',
+        messageId: id, kind: 'image', objectKey: 'private/' + id, mimeType: 'image/jpeg', byteSize: 123 };
+    },
     async getClientId() {
       return options.clientId === undefined ? 'client-1' : options.clientId;
     },
@@ -274,7 +281,7 @@ const createHarness = (options: {
     async appendMessage(newMessage: Message) {
       return (await this.appendMessageIdempotent(newMessage))?.room || null;
     },
-    async appendMessageIdempotent(newMessage: Message) {
+    async appendMessageIdempotent(newMessage: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null> {
       const existing = newMessage.clientMessageId && this.messages.find(item =>
         item.roomId === newMessage.roomId && item.clientId === newMessage.clientId
         && item.clientMessageId === newMessage.clientMessageId);
@@ -282,7 +289,20 @@ const createHarness = (options: {
       this.appendedMessages.push(newMessage);
       if (options.rejectAppend) return null;
       this.messages.push(newMessage);
-      return { room: room({ lastActivityAt: newMessage.timestamp }), message: newMessage, inserted: true };
+      const result = { room: room({ lastActivityAt: newMessage.timestamp }), message: newMessage, inserted: true };
+      if (!assistant) return result;
+      const { placeholder, run } = assistant;
+      const limit = run.maxContextMessages || 0;
+      try {
+        const prior = limit > 1 ? (await this.readMessagePageByRoom(newMessage.roomId, {
+          beforeMessageId: newMessage.id, limit: limit - 1,
+        })).messages : [];
+        run.requestPayload!.contextMessages = [...prior, newMessage];
+      } catch {
+        return { ...result, aiError: 'Unable to load durable AI context' };
+      }
+      const created = await this.createAssistantRunWithMessage(placeholder, run);
+      return created ? { ...result, aiMessageId: created.message.id } : { ...result, aiError: 'Unable to queue AI response' };
     },
     async truncateBeforeMessage(roomId: string, messageId: string) {
       this.truncateBeforeCalls.push({ roomId, messageId });
@@ -435,6 +455,11 @@ const createHarness = (options: {
     store: store as any,
     socketLogger: logger as any,
     openaiLogger: logger as any,
+    mediaObjectStorage: {
+      async createReadUrl({ objectKey }: { objectKey: string }) {
+        return { url: 'https://storage.example/' + objectKey + '?token=temporary', expiresAt: '' };
+      },
+    },
     codeAgentAvailableBackends: ['code-agent'] as CodeAgentBackend[],
     codeAgentDefaultBackend: 'code-agent' as CodeAgentBackend,
     normalizeAIModel: (modelId?: unknown) => {
@@ -1376,6 +1401,52 @@ describe('AI socket handlers', () => {
     assert.equal(io.roomEmits.filter(event => event.event === 'ai_stream_end').length, 1);
   });
 
+  it('reuses the generated result after a transient PostgreSQL staging failure', async () => {
+    process.env.E2E_FAKE_AI = 'false';
+    let calls = 0;
+    const { socket, store, executeNextRun } = createHarness({
+      autoRun: false,
+      aiClientWrapper: { provider: 'deepseek', client: { chat: { completions: {
+        create() {
+          calls++;
+          return asyncIterable([{ choices: [{ delta: { content: 'generated once' } }] }]);
+        },
+      } } } },
+    });
+    await socket.invoke('ask_ai', { roomId: 'room-1' });
+    const stage = store.stageAssistantRunTerminal.bind(store);
+    let stages = 0;
+    store.stageAssistantRunTerminal = async (...args) => {
+      if (++stages === 1) throw Object.assign(new Error('connection dropped'), { code: 'ECONNRESET' });
+      return stage(...args);
+    };
+    await executeNextRun();
+    assert.equal(calls, 1);
+    assert.equal(stages, 2);
+    assert.equal(store.messages.at(-1)?.content, 'generated once');
+    assert.equal(store.projectionAttempts, 1);
+  });
+
+  for (const workspace of [false, true]) {
+    it(`does not retry an already removed answer in a ${workspace ? 'workspace' : 'chat'} room`, async () => {
+      let starts = 0;
+      const { socket, store } = createHarness({
+        currentRoom: workspace ? room({ type: 'codeAgent' }) : room(),
+        codeAgentSessionService: { startTurn: async () => { starts++; } },
+      });
+      store.messages.push(message({ id: 'old-answer', messageType: 'ai', clientId: 'ai_assistant', status: 'complete' }));
+      store.truncateBeforeMessage = async () => ({
+        targetFound: false, messages: [message({ content: 'another prompt' })], room: room(),
+      });
+      let ack: unknown;
+      await socket.invoke('ask_ai', { roomId: 'room-1', retryForMessageId: 'old-answer' },
+        (result: unknown) => { ack = result; });
+      assert.deepEqual(ack, { success: false, error: 'Message not found' });
+      assert.equal(starts, 0);
+      assert.equal(store.assistantRuns.length, 0);
+    });
+  }
+
   it('truncates retry history before upserting the replacement AI message', async () => {
     const { socket, store } = createHarness();
     const staleAI = message({
@@ -1615,6 +1686,81 @@ describe('AI socket handlers', () => {
     assert.equal(store.assistantRuns.length, 0);
   });
 
+  for (const provider of ['deepseek', 'anthropic'] as const) {
+    it(`sends only explicitly attached images to ${provider} in selection order without persisting signed URLs`, async () => {
+      process.env.E2E_FAKE_AI = 'false';
+      const calls: any[] = [];
+      const client = provider === 'anthropic' ? {
+        messages: { stream(input: any) {
+          calls.push(input);
+          return { ...asyncIterable([]), finalMessage: async () => ({ content: [], usage: { input_tokens: 9, output_tokens: 2 } }) };
+        } },
+      } : {
+        chat: { completions: { create(input: any) {
+          calls.push(input);
+          return asyncIterable([{ choices: [{ delta: { content: 'seen' } }] }]);
+        } } },
+      };
+      const messages = ['old', 'one', 'two'].map(id => message({
+        id, clientId: 'client-1', messageType: 'media', content: '',
+        mediaAsset: { id: 'asset-' + id, kind: 'image', mimeType: 'image/jpeg', byteSize: 123 },
+      }));
+      const { socket, store } = createHarness({
+        messages,
+        model: { ...selectedModel, provider, apiModel: provider === 'anthropic' ? 'claude-sonnet-5-5' : 'deepseek-flash' },
+        aiClientWrapper: { provider, client },
+      });
+      await socket.invoke('send_message_and_ask_ai', {
+        roomId: 'room-1', content: 'compare them', imageMessageIds: ['two', 'one'], maxContextMessages: 0,
+      });
+      assert.equal(calls.length, 1);
+      const content = calls[0].messages.at(-1).content;
+      assert.deepEqual(content.map((part: any) => part.type), provider === 'anthropic'
+        ? ['image', 'image', 'text'] : ['text', 'image_url', 'image_url']);
+      assert.deepEqual(content.filter((part: any) => part.type !== 'text').map((part: any) =>
+        part.source?.url || part.image_url?.url), ['two', 'one'].map(id => 'https://storage.example/private/' + id + '?token=temporary'));
+      assert.match(content.find((part: any) => part.type === 'text').text, /compare them/);
+      assert.doesNotMatch(JSON.stringify(store.assistantRuns), /token=temporary|private\//);
+      assert.equal(store.assistantRuns[0].status, 'complete');
+    });
+  }
+
+  it('keeps provider diagnostics containing temporary image URLs out of logs and stored errors', async (t) => {
+    process.env.E2E_FAKE_AI = 'false';
+    const logs = t.mock.method(logger, 'error');
+    const image = message({ id: 'img', clientId: 'client-1', messageType: 'media', content: '',
+      mediaAsset: { id: 'asset', kind: 'image', mimeType: 'image/jpeg', byteSize: 123 } });
+    const client = { chat: { completions: { create(input: any) {
+      throw new Error('Cannot read ' + input.messages.at(-1).content[1].image_url.url);
+    } } } };
+    const { socket, store } = createHarness({
+      messages: [image], model: { ...selectedModel, apiModel: 'deepseek-flash' },
+      aiClientWrapper: { provider: 'deepseek', client },
+    });
+    await socket.invoke('send_message_and_ask_ai', {
+      roomId: 'room-1', content: 'inspect', imageMessageIds: ['img'],
+    });
+    assert.equal(store.assistantRuns[0].terminalPayload.metadata.providerError, 'Image request failed');
+    assert.ok(logs.mock.callCount());
+    assert.doesNotMatch(JSON.stringify([logs.mock.calls.map(call => call.arguments), store.assistantRuns, store.messages]), /token=temporary|private\//);
+  });
+
+  it('rejects replaced or cross-room image assets in the worker before provider invocation', async () => {
+    process.env.E2E_FAKE_AI = 'false';
+    for (const options of [{ imageOwner: 'other' }, { imageRoom: 'other-room' }]) {
+      const image = message({ id: 'img', clientId: 'client-1', messageType: 'media', content: '',
+        mediaAsset: { id: 'asset', kind: 'image', mimeType: 'image/jpeg', byteSize: 123 } });
+      const { socket, store } = createHarness({
+        ...options, messages: [image], model: { ...selectedModel, apiModel: 'deepseek-flash' },
+      });
+      await socket.invoke('send_message_and_ask_ai', {
+        roomId: 'room-1', content: 'inspect', imageMessageIds: ['img'],
+      });
+      assert.equal(store.assistantRuns[0].status, 'error');
+      assert.match(store.messages.at(-1)!.content, /attached image is unavailable/);
+    }
+  });
+
   it('keeps uploaded image references on normal chat Ask AI messages', async () => {
     const imageMessage = message({
       id: 'chat-image-message-1',
@@ -1623,7 +1769,7 @@ describe('AI socket handlers', () => {
       content: '',
       mediaAsset: { id: 'chat-image-asset-1', kind: 'image', mimeType: 'image/png', byteSize: 3 },
     });
-    const { socket, store } = createHarness({ messages: [imageMessage] });
+    const { socket, store } = createHarness({ messages: [imageMessage], model: { ...selectedModel, apiModel: 'deepseek-flash' } });
 
     let response: { success: boolean; userMessage?: Message } | undefined;
     await socket.invoke('send_message_and_ask_ai', {

@@ -329,14 +329,6 @@ export function deleteMessageFromHistory(messages: Message[], messageId: string)
   };
 }
 
-type AnthropicContentBlock =
-  | { type: 'text'; text: string };
-
-type AnthropicMessage = {
-  role: 'user' | 'assistant';
-  content: string | AnthropicContentBlock[];
-};
-
 const getDisplayNameForAI = (message: Pick<Message, 'clientId' | 'username'>) => (
   normalizeDisplayName(message.username)
   || (message.clientId === 'ai_assistant' ? 'AI Assistant' : 'Participant')
@@ -365,67 +357,40 @@ const getMediaAttachmentLabel = (kind?: MediaKind) => {
   return '[Image attachment]';
 };
 
-const getMessageMediaKind = (message: Message): MediaKind | undefined => message.mediaAsset?.kind;
+export type PromptImages = { promptId: string; urls: string[]; messageIds: string[] };
 
-export function buildAnthropicMessages(contextMessages: Message[]): AnthropicMessage[] {
-  return contextMessages
-    .map((message): AnthropicMessage | null => {
-      const role = message.clientId === 'ai_assistant' ? 'assistant' as const : 'user' as const;
-
-      if (message.messageType === 'media') {
-        const attachmentLabel = getMediaAttachmentLabel(getMessageMediaKind(message));
-        return role === 'user'
-          ? { role, content: formatHumanContextForAI(message, attachmentLabel) }
-          : { role, content: attachmentLabel };
-      }
-
-      if (typeof message.content !== 'string' || !message.content.trim()) return null;
-      return {
-        role,
-        content: role === 'user' ? formatHumanContextForAI(message, message.content) : message.content,
-      };
-    })
-    .filter((m): m is AnthropicMessage => m !== null);
+function formatChatHistory(context: Message[], images?: PromptImages) {
+  return context.flatMap(message => {
+    if (images?.messageIds.includes(message.id)) return [];
+    const text = message.messageType === 'media'
+      ? getMediaAttachmentLabel(message.mediaAsset?.kind)
+      : message.content;
+    if (!text?.trim()) return [];
+    const role = message.clientId === 'ai_assistant' ? 'assistant' as const : 'user' as const;
+    const content = role === 'user' ? formatHumanContextForAI(message, text) : text;
+    return [{ role, content, urls: role === 'user' && images?.promptId === message.id ? images.urls : undefined }];
+  });
 }
 
-type AIProviderMessage = {
-  role: 'system' | 'user' | 'assistant';
-  content: string | Array<{
-    type: 'text';
-    text: string;
-  }>;
-};
+export function buildAnthropicMessages(contextMessages: Message[], images?: PromptImages) {
+  return formatChatHistory(contextMessages, images).map(({ role, content, urls }) => ({
+    role,
+    content: urls ? [
+      ...urls.map(url => ({ type: 'image' as const, source: { type: 'url' as const, url } })),
+      { type: 'text' as const, text: content },
+    ] : content,
+  }));
+}
 
-export function buildAIProviderMessages(systemPrompt: string, contextMessages: Message[]): AIProviderMessage[] {
-  const messagesForAPI: AIProviderMessage[] = [
-    { role: 'system', content: systemPrompt },
-    ...contextMessages.map(message => {
-      const role: AIProviderMessage['role'] = message.clientId === 'ai_assistant' ? 'assistant' : 'user';
-
-      if (message.messageType === 'media') {
-        const attachmentLabel = getMediaAttachmentLabel(getMessageMediaKind(message));
-        return {
-          role,
-          content: role === 'user' ? formatHumanContextForAI(message, attachmentLabel) : attachmentLabel,
-        };
-      }
-
-      if (typeof message.content !== 'string' || !message.content.trim()) {
-        return { role, content: '' };
-      }
-
-      return {
-        role,
-        content: role === 'user' ? formatHumanContextForAI(message, message.content) : message.content,
-      };
-    }),
+export function buildAIProviderMessages(systemPrompt: string, contextMessages: Message[], images?: PromptImages) {
+  return [
+    ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt }] : []),
+    ...formatChatHistory(contextMessages, images).map(({ role, content, urls }) => ({
+      role,
+      content: urls ? [
+        { type: 'text' as const, text: content },
+        ...urls.map(url => ({ type: 'image_url' as const, image_url: { url } })),
+      ] : content,
+    })),
   ];
-
-  return messagesForAPI.filter(message => {
-    if (Array.isArray(message.content)) {
-      return message.content.some(item => item.type === 'text' && item.text.trim());
-    }
-
-    return typeof message.content === 'string' && message.content.trim() !== '';
-  });
 }

@@ -772,7 +772,14 @@ export interface RoomSettingsUpdate {
   codeAgentBackend?: Room['codeAgentBackend'] | null;
 }
 
+export interface ChatPromptRun {
+  placeholder: Message;
+  run: AssistantRunRecord;
+}
+
 export interface IdempotentMessageAppendResult {
+  aiMessageId?: string;
+  aiError?: string;
   room: Room;
   message: Message;
   inserted: boolean;
@@ -846,7 +853,7 @@ export interface DurableRoomStore {
   }): Promise<{ goal: PersonalAgentGoal; room: Room } | null>;
   generateUniqueRoomId(): Promise<string>;
   appendMessage(message: Message): Promise<Room | null>;
-  appendMessageIdempotent(message: Message): Promise<IdempotentMessageAppendResult | null>;
+  appendMessageIdempotent(message: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null>;
   appendMessageWithAtomicPosition(message: Message): Promise<Room | null>;
   appendMediaMessageWithAsset(message: Message, asset: MediaAsset): Promise<MediaMessageAppendResult | null>;
   upsertMessage(message: Message): Promise<Room | null>;
@@ -871,7 +878,7 @@ export interface DurableRoomStore {
   updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string): Promise<MessageUpdateAndTruncateResult | null>;
   saveMessageHistory(roomId: string, messages: Message[]): Promise<Room | null>;
   clearRoomMessages(roomId: string): Promise<number>;
-  readMessagesByRoom(roomId: string): Promise<Message[]>;
+  readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]>;
   readMessagePageByRoom(roomId: string, options?: RoomMessagePageOptions): Promise<RoomMessagePage>;
   readRoomSnapshot?(roomId: string, options?: RoomMessagePageOptions): Promise<RoomSnapshot>;
   readRoomEvents?(roomId: string, options: RoomEventPageOptions): Promise<RoomEventPage>;
@@ -1245,8 +1252,8 @@ export class CompositeRoomStore implements RoomStore {
     return updatedRoom;
   }
 
-  async appendMessageIdempotent(message: Message) {
-    const result = await this.durableStore.appendMessageIdempotent(message);
+  async appendMessageIdempotent(message: Message, assistant?: ChatPromptRun) {
+    const result = await this.durableStore.appendMessageIdempotent(message, assistant);
     if (result?.inserted) {
       await this.invalidateRoomMessagesCache(message.roomId);
     }
@@ -1434,7 +1441,10 @@ export class CompositeRoomStore implements RoomStore {
     return count;
   }
 
-  async readMessagesByRoom(roomId: string) {
+  async readMessagesByRoom(roomId: string, messageIds?: string[]) {
+    // The cache holds complete rooms only. Never serve or populate it with a subset.
+    if (messageIds) return this.durableStore.readMessagesByRoom(roomId, messageIds);
+
     let cacheEventSeq: number | undefined;
 
     if (this.messageCacheStore && this.durableStore.readRoomEventHead) {

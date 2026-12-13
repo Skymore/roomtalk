@@ -144,6 +144,7 @@ const start = async () => {
           openaiLogger,
           getAIClientForModel,
           eventPublisher,
+          mediaObjectStorage,
         }, execution),
       });
       // A staged result only needs PostgreSQL. Do not wait for or consume a provider slot.

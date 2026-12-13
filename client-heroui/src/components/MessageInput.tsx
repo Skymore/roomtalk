@@ -891,6 +891,10 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           }
         : {};
       const images = drafts.filter(draft => draft.kind === 'image');
+      if (!isCodeAgentRoom && images.length && aiModels.find(model => model.id === aiRequestSettings.model)?.supportsImages === false) {
+        showTransientError(t('aiChooseImageModel'));
+        return;
+      }
       const imageMessageIds = images.length
         ? (await startMediaUploadBatch(images, avatar, replyToMessage)).map(message => message.id)
         : [];
@@ -974,7 +978,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         showPersistentError(aiError);
       }
       onCancelReply();
-      console.log('Sent AI request (without prompt) with model:', selectedAIModel || defaultAIModel);
 
     } catch (error) {
       if (!isRequestRoomCurrent()) return;

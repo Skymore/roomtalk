@@ -7,6 +7,7 @@ import { Message } from '../utils/types';
 import { clearRegisteredMediaUploadsForTests } from '../utils/mediaUploadTasks';
 import { MessageInput } from './MessageInput';
 
+const chatModel = vi.hoisted(() => ({ supportsImages: true }));
 const socketMocks = vi.hoisted(() => ({
   interruptCodeAgentTurn: vi.fn(),
   queueCodeAgentInput: vi.fn(),
@@ -108,6 +109,7 @@ vi.mock('../hooks/useAIRoles', () => ({
 vi.mock('../hooks/useAIModelSelection', () => ({
   useAIModelSelection: () => ({
     aiModels: [{
+      ...chatModel,
       id: 'model-a',
       apiModel: 'provider/model-a',
       provider: 'openrouter',
@@ -253,6 +255,7 @@ const installVoiceRecordingMocks = () => {
 
 describe('MessageInput optimistic send flow', () => {
   beforeEach(() => {
+    chatModel.supportsImages = true;
     vi.resetAllMocks();
     localStorage.clear();
     clearRegisteredMediaUploadsForTests();
@@ -908,6 +911,22 @@ describe('MessageInput optimistic send flow', () => {
       content: 'inspect this screenshot',
       imageMessageIds: ['message-asset-1'],
     }));
+  });
+
+  it('keeps the draft intact before upload when the selected model cannot read images', async () => {
+    chatModel.supportsImages = false;
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: () => 'blob:pending' });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    const { editor } = renderMessageInput();
+    setEditorText(editor, 'look here');
+    const file = new File(['img'], 'photo.png', { type: 'image/png' });
+    fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [file] } });
+    fireEvent.click(screen.getByText('ask-ai'));
+    expect(await screen.findByText('aiChooseImageModel')).toBeTruthy();
+    expect(screen.getByTestId('attachment-draft')).toBeTruthy();
+    expect(editor.innerText).toBe('look here');
+    expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
   });
 
   it('uses the same optimistic media pipeline for images sent with normal Ask AI', async () => {

@@ -182,7 +182,7 @@ export async function getRoomActor(store: RoomStore, roomId: string, clientId: s
 }
 
 export async function getRoomMessage(store: RoomStore, roomId: string, messageId: string): Promise<Message | null> {
-  const messages = await store.readMessagesByRoom(roomId);
+  const messages = await store.readMessagesByRoom(roomId, [messageId]);
   return messages.find(message => message.id === messageId && message.roomId === roomId) || null;
 }
 

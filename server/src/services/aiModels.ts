@@ -9,6 +9,19 @@ interface AIModelLogger {
   warn(message: string, meta?: unknown): void;
 }
 
+// Only advertise catalog endpoints with image input. An unknown endpoint is text-only by default.
+const imageChatModels = new Set([
+  'deepseek-flash', 'deepseek/deepseek-v4.1-flash',
+  'xiaomi/mimo-v2.6-flash', 'xiaomi/mimo-v2.6-pro',
+  'openai/gpt-6.1-sol', 'openai/gpt-6-sol', 'openai/gpt-6-luna', 'openai/gpt-6-luna-pro', 'openai/gpt-6-astra',
+  'moonshotai/kimi-k3', 'minimax/minimax-m3', 'x-ai/grok-4.7',
+  'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite',
+  'qwen/qwen3.8-flash', 'qwen/qwen3.8-max-0902', 'z-ai/glm-5.3-flash', 'cohere/command-a-plus',
+]);
+
+export const supportsChatImages = (model: Pick<AIModelOption, 'apiModel' | 'provider'>) =>
+  model.provider === 'anthropic' || imageChatModels.has(model.apiModel);
+
 export const REQUESTED_AI_MODEL_CATALOG: AIModelOption[] = [
   {
     id: 'deepseek-v4-pro',
@@ -587,6 +600,7 @@ export function createAIModelRegistry(options: {
       pricing: model.pricing,
       isPremium: model.isPremium,
       isDefault: model.isDefault,
+      supportsImages: supportsChatImages(model),
     })),
   });
 
@@ -615,7 +629,7 @@ function estimatePromptTokens(messages: Array<{ content: any }>): number {
           return itemTotal + estimateTokenCount(item.text);
         }
 
-        if (item.type === 'image_url') {
+        if (item.type === 'image_url' || item.type === 'image') {
           return itemTotal + 1000;
         }
 

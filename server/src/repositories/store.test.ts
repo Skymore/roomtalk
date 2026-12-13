@@ -875,6 +875,11 @@ describe('CompositeRoomStore', () => {
     assert.deepEqual(await store.readMessagesByRoom('room-1'), [message({ id: 'cached-message' })]);
     assert.deepEqual(calls, ['cache.read:1']);
 
+    calls.length = 0;
+    assert.deepEqual(await store.readMessagesByRoom('room-1', ['durable-message']), [message({ id: 'durable-message' })]);
+    assert.deepEqual(calls, ['durable.readMessagesByRoom']);
+    assert.deepEqual(await store.readMessagesByRoom('room-1'), [message({ id: 'cached-message' })]);
+
     await cache.invalidateRoomMessagesCache('room-1');
     calls.length = 0;
 

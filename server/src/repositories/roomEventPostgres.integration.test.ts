@@ -396,6 +396,23 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     );
   });
 
+  it('loads only requested room messages with media resolved by message or asset ID', async () => {
+    const roomId = 'media-subset-room';
+    assert.ok(await store.saveRoom(room(roomId)));
+    for (const id of ['photo-a', 'photo-b', 'photo-c']) {
+      assert.ok(await store.appendMediaMessageWithAsset(
+        message(roomId, id, { messageType: 'media', content: 'asset-' + id }), mediaAsset(roomId, id),
+      ));
+    }
+    await pool.query('UPDATE media_assets SET message_id = NULL WHERE id = $1', ['asset-photo-c']);
+    const subset = await store.readMessagesByRoom(roomId, ['photo-c', 'photo-a', 'missing']);
+    assert.deepEqual(subset.map(item => item.mediaAsset?.id), ['asset-photo-a', 'asset-photo-c']);
+    assert.deepEqual(await store.readMessagesByRoom(roomId, []), []);
+    assert.deepEqual(await store.readMessagesByRoom('other-room', ['photo-a']), []);
+    const page = await store.readMessagePageByRoom(roomId, { limit: 1 });
+    assert.deepEqual(page.messages.map(item => item.mediaAsset?.id), ['asset-photo-c']);
+  });
+
   it('stores stable media metadata without internal object keys or expiring URLs', async () => {
     const roomId = 'event-media-room';
     const messageId = 'media-message';
@@ -1823,6 +1840,75 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     assert.equal((await store.readMessagesByRoom(roomId))[0]?.status, 'error');
   });
 
+  it('commits one prompt, placeholder, snapshot and dispatch for concurrent requests with the same client ID', async () => {
+    const roomId = 'chat-atomic';
+    await store.saveRoom(room(roomId));
+    await store.createPasswordAccountForClient({ accountId: 'account:prompt', clientId: 'event-test-owner', now: createdAt });
+    await store.appendMessage(message(roomId, 'older'));
+    await store.appendMessage(message(roomId, 'recent'));
+
+    // Inspect visibility from a separate connection just before the dispatch transaction commits.
+    const visibleCounts: number[] = [];
+    const writer = new PostgresStore({
+      query: pool.query.bind(pool),
+      async connect() {
+        const client = await pool.connect();
+        return {
+          async query<T>(sql: string, params?: unknown[]) {
+            if (sql.includes('INSERT INTO task_dispatch_outbox')) {
+              const result = await pool.query(
+                "SELECT count(*) AS n FROM room_messages WHERE room_id = $1 AND client_message_id = 'same-send'", [roomId]);
+              visibleCounts.push(Number(result.rows[0].n));
+            }
+            return client.query<T>(sql, params);
+          },
+          release: () => client.release(),
+        };
+      },
+    }, logger as any);
+
+    const send = (suffix: string, clientMessageId = 'same-send', runId = 'run-' + suffix) => {
+      const prompt = message(roomId, 'prompt-' + suffix, { clientMessageId, codeAgentImageMessageIds: ['image-1'] });
+      const placeholder = message(roomId, 'answer-' + suffix, {
+        clientId: 'ai_assistant', messageType: 'ai', content: '', status: 'streaming', aiModel: assistantMessageModel,
+      });
+      return writer.appendMessageIdempotent(prompt, {
+        placeholder,
+        run: {
+          id: runId, roomId, requestedByClientId: prompt.clientId, userMessageId: prompt.id, aiMessageId: placeholder.id,
+          modelId: 'test-model', apiModel: 'test-model', provider: 'openai', status: 'queued',
+          requestPayload: assistantRequest(roomId), maxContextMessages: 2, createdAt, queuedAt: createdAt,
+          updatedAt: createdAt, generation: 0, attempt: 0, availableAt: createdAt,
+        },
+      });
+    };
+    const results = await Promise.all([send('a'), send('b')]);
+    const first = results.find(item => item?.inserted);
+    assert.ok(first?.aiMessageId);
+    assert.equal(results.filter(item => item?.inserted).length, 1);
+    assert.equal(results[0]?.message.id, results[1]?.message.id);
+    const rows = await pool.query<{ id: string }>(
+      `SELECT r.id
+       FROM assistant_runs r JOIN room_messages p ON p.id = r.user_message_id
+       JOIN room_messages m ON m.id = r.ai_message_id JOIN task_dispatch_outbox d ON d.run_id = r.id
+       WHERE r.room_id = $1`, [roomId]);
+    assert.equal(rows.rows.length, 1);
+    assert.deepEqual(visibleCounts, [0]);
+    const queued = await store.getAssistantRun(rows.rows[0].id);
+    assert.deepEqual(queued?.requestPayload?.contextMessages.map(item => item.id), ['recent', first.message.id]);
+    assert.deepEqual(queued?.requestPayload?.contextMessages.at(-1)?.codeAgentImageMessageIds, ['image-1']);
+    assert.deepEqual((await store.readMessagesByRoom(roomId)).map(item => item.id),
+      ['older', 'recent', first.message.id, first.aiMessageId]);
+
+    // Force a constraint failure after inserting the second placeholder.
+    const rejected = await send('collision', 'new-send', rows.rows[0].id);
+    assert.ok(rejected?.inserted);
+    assert.equal(rejected.aiError, 'Unable to queue AI response');
+    assert.equal(rejected.aiMessageId, undefined);
+    assert.deepEqual((await store.readMessagesByRoom(roomId)).map(item => item.id),
+      ['older', 'recent', first.message.id, first.aiMessageId, 'prompt-collision']);
+  });
+
   it('creates one durable assistant-run aggregate with its placeholder and no AI outbox job', async () => {
     const roomId = 'atomic-assistant-run-room';
     const messageId = 'atomic-assistant-message';
@@ -3041,6 +3127,12 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       outcome: 'complete',
       message: { ...placeholder, content: 'staged', status: 'complete', timestamp: createdAt },
     }));
+    const replay = await store.stageAssistantRunTerminal(runId, execution.token, {
+      schemaVersion: 1,
+      outcome: 'complete',
+      message: { ...placeholder, content: 'must not overwrite', status: 'complete', timestamp: createdAt },
+    });
+    assert.equal(replay?.terminalPayload?.message.content, 'staged');
     assert.equal(await store.releaseAssistantRunClaim(runId, execution.token, 'projection unavailable', 0, createdAt), true);
 
     const projection = await store.claimAssistantRun({

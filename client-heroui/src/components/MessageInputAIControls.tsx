@@ -601,6 +601,11 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
                         <span className="min-w-0 truncate text-xs font-medium leading-4">
                           {model.label}
                         </span>
+                        {!isCodeAgentRoom && model.supportsImages && (
+                          <span className="shrink-0 text-[10px] font-medium text-[#45664a] dark:text-[#a5d8ac]">
+                            {t('aiImageInput')}
+                          </span>
+                        )}
                         {model.isDefault && (
                           <Icon
                             icon="lucide:badge-check"

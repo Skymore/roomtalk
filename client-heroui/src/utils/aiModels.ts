@@ -12,6 +12,7 @@ export interface AIModelOption {
   };
   isPremium?: boolean;
   isDefault?: boolean;
+  supportsImages?: boolean;
 }
 
 interface AIModelResponse {
@@ -26,6 +27,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
     id: 'deepseek-v4-pro',
     isDefault: true,
     apiModel: 'deepseek-v4-pro',
+    supportsImages: false,
     provider: 'deepseek',
     label: 'DeepSeek V4 Pro',
     description: 'DeepSeek V4 Pro via official API; peak rates shown, off-peak rates are half',
@@ -34,6 +36,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'deepseek-v4.1-flash',
     apiModel: 'deepseek-flash',
+    supportsImages: true,
     provider: 'deepseek',
     label: 'DeepSeek V4.1 Flash',
     description: 'DeepSeek V4.1 Flash via official API; peak rates shown, off-peak rates are half',
@@ -42,6 +45,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'deepseek-v4.1-flash-openrouter',
     apiModel: 'deepseek/deepseek-v4.1-flash',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'DeepSeek V4.1 Flash (OpenRouter)',
     description: 'DeepSeek V4.1 Flash (OpenRouter) via OpenRouter',
@@ -50,6 +54,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'cohere/north-mini-code:free',
     apiModel: 'cohere/north-mini-code:free',
+    supportsImages: false,
     provider: 'openrouter',
     label: 'North Mini Code (Free)',
     description: 'Cohere North Mini Code free endpoint via OpenRouter',
@@ -58,6 +63,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'poolside/laguna-s-2.1:free',
     apiModel: 'poolside/laguna-s-2.1:free',
+    supportsImages: false,
     provider: 'openrouter',
     label: 'Laguna S 2.1 (Free)',
     description: 'Poolside Laguna S 2.1 free endpoint via OpenRouter',
@@ -66,6 +72,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'mimo-v2.6-flash',
     apiModel: 'xiaomi/mimo-v2.6-flash',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'MiMo V2.6 Flash',
     description: 'MiMo V2.6 Flash via OpenRouter',
@@ -74,6 +81,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'gpt-6.1-sol',
     apiModel: 'openai/gpt-6.1-sol',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'GPT-6.1 Sol',
     description: 'GPT-6.1 Sol via OpenRouter',
@@ -82,6 +90,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'gpt-6-sol',
     apiModel: 'openai/gpt-6-sol',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'GPT-6 Sol',
     description: 'GPT-6 Sol via OpenRouter',
@@ -90,6 +99,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'gpt-6-luna',
     apiModel: 'openai/gpt-6-luna',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'GPT-6 Luna',
     description: 'GPT-6 Luna via OpenRouter',
@@ -98,6 +108,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'gpt-6-luna-pro',
     apiModel: 'openai/gpt-6-luna-pro',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'GPT-6 Luna Pro',
     description: 'GPT-6 Luna Pro via OpenRouter',
@@ -106,6 +117,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'claude-sonnet-5.5',
     apiModel: 'claude-sonnet-5-5',
+    supportsImages: true,
     provider: 'anthropic',
     label: 'Claude Sonnet 5.5',
     description: 'Claude Sonnet 5.5 via official API',
@@ -114,6 +126,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'claude-opus-5.5',
     apiModel: 'claude-opus-5-5',
+    supportsImages: true,
     provider: 'anthropic',
     label: 'Claude Opus 5.5',
     description: 'Claude Opus 5.5 via official API',
@@ -122,6 +135,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'kimi-k3',
     apiModel: 'moonshotai/kimi-k3',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Kimi K3',
     description: 'Moonshot Kimi K3 via OpenRouter',
@@ -130,6 +144,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'glm-5.3',
     apiModel: 'z-ai/glm-5.3',
+    supportsImages: false,
     provider: 'openrouter',
     label: 'GLM 5.3',
     description: 'GLM 5.3 via OpenRouter',
@@ -138,6 +153,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'minimax-m3',
     apiModel: 'minimax/minimax-m3',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'MiniMax M3',
     description: 'Latest MiniMax model via OpenRouter',
@@ -146,6 +162,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'x-ai/grok-4.7',
     apiModel: 'x-ai/grok-4.7',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Grok 4.7',
     description: 'Grok 4.7 via OpenRouter',
@@ -154,6 +171,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'tencent/hy3',
     apiModel: 'tencent/hy3',
+    supportsImages: false,
     provider: 'openrouter',
     label: 'Tencent Hy3',
     description: 'Tencent Hy3 via OpenRouter',
@@ -162,6 +180,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'google/gemini-3.8-flash',
     apiModel: 'google/gemini-3.8-flash',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Gemini 3.8 Flash',
     description: 'Gemini 3.8 Flash via OpenRouter',
@@ -170,6 +189,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'google/gemini-3.5-flash-lite',
     apiModel: 'google/gemini-3.5-flash-lite',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Gemini 3.5 Flash-Lite',
     description: 'Google Gemini 3.5 Flash-Lite via OpenRouter',
@@ -178,6 +198,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'qwen/qwen3.8-flash',
     apiModel: 'qwen/qwen3.8-flash',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Qwen 3.8 Flash',
     description: 'Qwen 3.8 Flash via OpenRouter',
@@ -186,6 +207,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'gpt-6-astra',
     apiModel: 'openai/gpt-6-astra',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'GPT-6 Astra',
     description: 'GPT-6 Astra via OpenRouter',
@@ -194,6 +216,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'claude-fable-5.1',
     apiModel: 'claude-fable-5-1',
+    supportsImages: true,
     provider: 'anthropic',
     label: 'Claude Fable 5.1',
     description: 'Claude Fable 5.1 via official API',
@@ -202,6 +225,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'mimo-v2.6-pro',
     apiModel: 'xiaomi/mimo-v2.6-pro',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'MiMo V2.6 Pro',
     description: 'MiMo V2.6 Pro via OpenRouter',
@@ -210,6 +234,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'glm-5.3-flash',
     apiModel: 'z-ai/glm-5.3-flash',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'GLM 5.3 Flash',
     description: 'GLM 5.3 Flash via OpenRouter',
@@ -218,6 +243,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'qwen/qwen3.8-max-0902',
     apiModel: 'qwen/qwen3.8-max-0902',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Qwen 3.8 Max',
     description: 'Qwen 3.8 Max via OpenRouter',
@@ -226,6 +252,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'tencent/hy4-preview',
     apiModel: 'tencent/hy4-preview',
+    supportsImages: false,
     provider: 'openrouter',
     label: 'Tencent Hy4 (Preview)',
     description: 'Tencent Hy4 (Preview) via OpenRouter',
@@ -234,6 +261,7 @@ export const FALLBACK_AI_MODELS: AIModelOption[] = [
   {
     id: 'cohere/command-a-plus',
     apiModel: 'cohere/command-a-plus',
+    supportsImages: true,
     provider: 'openrouter',
     label: 'Command A Plus',
     description: 'Command A Plus via OpenRouter',
