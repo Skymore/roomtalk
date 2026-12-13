@@ -31,6 +31,7 @@ import { getSenderColorTheme } from "../utils/userProfile";
 import { parseReviewCommentMessageSegments } from "../utils/codeAgentReviewComments";
 import { getCodeAgentAssistantDisplayName, getCodeAgentModeLabelKey, normalizeCodeAgentMode } from "../utils/codeAgent";
 import { clearCachedMediaAsset, getCachedMediaObjectUrlFromCache } from "../utils/mediaCache";
+import { hasRegisteredMediaUpload } from "../utils/mediaUploadTasks";
 import type { EnsureRoomOperationReady } from '../utils/roomSessionController';
 
 interface MessageItemProps {
@@ -355,8 +356,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const canSteerQueuedInput = canControlQueuedInput && !message.codeAgentImageMessageIds?.length;
   const showsDeliveryRetry = isFailed
     && isMine
-    && Boolean(message.clientMessageId)
-    && (isText || isSticker || (isMedia && Boolean(message.localMediaPreviewUrl)))
+    && !!message.clientMessageId
+    && (isText || isSticker || (isMedia && hasRegisteredMediaUpload(message.clientMessageId)))
     && message.deliveryAction !== 'ask-ai'
     && Boolean(onRetryDelivery);
   const canBeEdited = isText || (message.messageType === 'ai' && message.status !== 'streaming');
@@ -974,7 +975,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               </span>
             </span>
           )}
-          {isFailed && message.localMediaPreviewUrl && (
+          {showsDeliveryRetry && message.localMediaPreviewUrl && (
             <button
               type="button"
               aria-label={t('retry')}

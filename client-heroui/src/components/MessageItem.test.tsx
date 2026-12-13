@@ -2,9 +2,10 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Message } from '../utils/types';
+import { Message, RoomPermissions } from '../utils/types';
 import { getSenderColorTheme } from '../utils/userProfile';
 import * as mediaCache from '../utils/mediaCache';
+import { cancelRegisteredMediaUpload, clearRegisteredMediaUploadsForTests, registerMediaUploadTask } from '../utils/mediaUploadTasks';
 import { MediaViewerModal } from './MediaViewerModal';
 import { MessageItem } from './MessageItem';
 
@@ -125,6 +126,7 @@ describe('MessageItem replies', () => {
 
   afterEach(() => {
     cleanup();
+    clearRegisteredMediaUploadsForTests();
     vi.useRealTimers();
     document.getElementById('roomtalk-pierre-file-icon-sprite')?.remove();
     getMediaDownloadUrlMock.mockReset();
@@ -272,53 +274,52 @@ describe('MessageItem replies', () => {
     expect(article.getAttribute('aria-busy')).toBe('true');
   });
 
-  it('renders a local image immediately with sending and retry overlays', () => {
-    const onRetryDelivery = vi.fn();
-    const optimisticImage = {
+  it.each([
+    { kind: 'file', filename: 'report.pdf', mimeType: 'application/pdf', previewUrl: undefined },
+    { kind: 'image', filename: 'local.png', mimeType: 'image/png', previewUrl: 'blob:local-image' },
+  ] as const)('offers retry only for a failed $kind upload with a registered task', ({ kind, filename, mimeType, previewUrl }) => {
+    const file = new File(['data'], filename, { type: mimeType });
+    const clientMessageId = 'client-upload';
+    registerMediaUploadTask({ clientMessageId, roomId: message.roomId, file, kind, mimeType, filename });
+    const pending: Message = {
       ...message,
-      id: 'temp-image',
+      id: 'temp-client-upload',
       clientId: 'viewer',
-      clientMessageId: 'client-image',
-      messageType: 'media' as const,
+      clientMessageId,
+      messageType: 'media',
       content: '',
-      deliveryStatus: 'pending' as const,
+      deliveryStatus: 'pending',
       localMediaPending: true,
-      localMediaPreviewUrl: 'blob:local-image',
-      mediaAsset: {
-        id: 'local-client-image',
-        kind: 'image' as const,
-        mimeType: 'image/png',
-        byteSize: 123,
-        filename: 'local.png',
-      },
+      localMediaPreviewUrl: previewUrl,
+      mediaAsset: { id: 'local-client-upload', kind, mimeType, byteSize: file.size, filename },
     };
-    const rendered = render(
-      <MessageItem
-        message={optimisticImage}
-        roomPermissions={{ canPost: true } as any}
-        onStartEdit={vi.fn()}
-        onDeleteMessage={vi.fn()}
-        onReply={vi.fn()}
-        onRetryDelivery={onRetryDelivery}
-      />
-    );
+    const props = {
+      roomPermissions: { canPost: true } as RoomPermissions,
+      onStartEdit: vi.fn(),
+      onDeleteMessage: vi.fn(),
+      onReply: vi.fn(),
+      onRetryDelivery: vi.fn(),
+    };
+    const { rerender } = render(<MessageItem {...props} message={pending} />);
+    if (kind === 'image') {
+      expect(screen.getByRole('img', { name: 'sharedImage' }).getAttribute('src')).toBe(previewUrl);
+      expect(screen.getByRole('status', { name: 'messageSending' })).toBeTruthy();
+    } else {
+      expect(screen.getByText(filename)).toBeTruthy();
+    }
+    expect(screen.queryByLabelText('retry')).toBeNull();
 
-    expect(screen.getByRole('img', { name: 'sharedImage' }).getAttribute('src')).toBe('blob:local-image');
-    expect(screen.getByRole('status', { name: 'messageSending' })).toBeTruthy();
+    const failed: Message = { ...pending, deliveryStatus: 'failed', deliveryError: 'upload failed' };
+    rerender(<MessageItem {...props} message={failed} />);
+    const retries = screen.getAllByLabelText('retry');
+    expect(retries).toHaveLength(kind === 'image' ? 2 : 1);
+    fireEvent.click(retries[0]);
+    expect(props.onRetryDelivery).toHaveBeenCalledWith(failed);
+
+    cancelRegisteredMediaUpload(clientMessageId);
+    rerender(<MessageItem {...props} message={{ ...failed }} />);
+    expect(screen.queryAllByLabelText('retry')).toHaveLength(0);
     expect(getMediaDownloadUrlMock).not.toHaveBeenCalled();
-
-    rendered.rerender(
-      <MessageItem
-        message={{ ...optimisticImage, deliveryStatus: 'failed', deliveryError: 'upload failed' }}
-        roomPermissions={{ canPost: true } as any}
-        onStartEdit={vi.fn()}
-        onDeleteMessage={vi.fn()}
-        onReply={vi.fn()}
-        onRetryDelivery={onRetryDelivery}
-      />
-    );
-    fireEvent.click(screen.getAllByLabelText('retry')[0]);
-    expect(onRetryDelivery).toHaveBeenCalled();
   });
 
   it('keeps the local preview visible without a second loading state after send completes', () => {

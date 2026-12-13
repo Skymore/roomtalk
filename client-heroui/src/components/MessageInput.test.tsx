@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message } from '../utils/types';
-import { clearRegisteredMediaUploadsForTests } from '../utils/mediaUploadTasks';
+import { clearRegisteredMediaUploadsForTests, hasRegisteredMediaUpload, retryRegisteredMediaUpload } from '../utils/mediaUploadTasks';
 import { MessageInput } from './MessageInput';
 
 const chatModel = vi.hoisted(() => ({ supportsImages: true }));
@@ -1492,6 +1492,35 @@ describe('MessageInput optimistic send flow', () => {
     }));
     expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:image-preview');
   });
+
+  it.each(['prepareMediaUpload', 'completeMediaUpload'] as const)(
+    'retains a file without a preview for retry after %s fails',
+    async stage => {
+      socketMocks[stage].mockRejectedValueOnce(new Error('upload failed'));
+      const onOptimisticMessage = vi.fn();
+      const { props } = renderMessageInput({ onOptimisticMessage });
+      const file = new File(['report'], 'report.pdf', { type: 'application/pdf' });
+      fireEvent.change(screen.getByTestId('file-upload-input'), { target: { files: [file] } });
+      fireEvent.click(screen.getByText('send-message'));
+
+      await waitFor(() => expect(props.onOptimisticMessageFailed).toHaveBeenCalledTimes(1));
+      const [pending] = onOptimisticMessage.mock.calls[0];
+      expect(pending).toMatchObject({
+        messageType: 'media', deliveryStatus: 'pending', localMediaPending: true,
+        mediaAsset: { kind: 'file', filename: file.name },
+      });
+      expect(pending.localMediaPreviewUrl).toBeUndefined();
+      expect(props.onOptimisticMessageFailed).toHaveBeenCalledWith(pending.clientMessageId, 'upload failed');
+      expect(hasRegisteredMediaUpload(pending.clientMessageId)).toBe(true);
+
+      const saved = await retryRegisteredMediaUpload(pending.clientMessageId);
+      expect(saved.clientMessageId).toBe(pending.clientMessageId);
+      expect(saved.mediaAsset?.filename).toBe(file.name);
+      expect(socketMocks.prepareMediaUpload).toHaveBeenCalledTimes(stage === 'prepareMediaUpload' ? 2 : 1);
+      expect(socketMocks.prepareMediaUpload.mock.lastCall?.[0].file).toBe(file);
+      expect(hasRegisteredMediaUpload(pending.clientMessageId)).toBe(false);
+    },
+  );
 
   it('preserves the media API error in the persistent send failure notice', async () => {
     Object.defineProperty(URL, 'createObjectURL', {
