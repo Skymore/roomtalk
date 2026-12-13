@@ -303,9 +303,15 @@ export const useRoomMessageEvents = ({
     closeDeleteModal();
     closeEditModal();
 
+    // The room total only increases, but the initial read and concurrent runs
+    // can finish in a different order from their commits.
+    const applyRoomCost = (totalUsd: number) => {
+      setSessionCostUsd(previous => Math.max(previous ?? 0, totalUsd));
+    };
+
     void requestRoomAICost(roomId)
       .then(cost => {
-        if (!cancelled && cost.roomId === roomId) setSessionCostUsd(cost.totalUsd);
+        if (!cancelled && cost.roomId === roomId) applyRoomCost(cost.totalUsd);
       })
       .catch(error => {
         if (cancelled) return;
@@ -407,10 +413,10 @@ export const useRoomMessageEvents = ({
       });
     };
 
-    const drainPendingAIEvents = (messages: Message[]) => {
+    const reconcileAIEvents = (messages: Message[]) => {
       let nextMessages = messages;
       let settledCount = 0;
-      messages.forEach(message => {
+      messages.forEach((message, index) => {
         const pending = pendingAIEvents.take(message.id);
         // A replay page can contain both the placeholder and the final durable
         // after-image. In that case the final row is authoritative: applying
@@ -418,13 +424,23 @@ export const useRoomMessageEvents = ({
         if (message.status === 'complete' || message.status === 'error') {
           pending.forEach(event => {
             if (event.type === 'ai_stream_end') {
-              if (event.data.sessionCost) setSessionCostUsd(event.data.sessionCost.totalUsd);
+              if (event.data.sessionCost) applyRoomCost(event.data.sessionCost.totalUsd);
               settledCount++;
             } else if (event.type === 'ai_stream_error') {
               if (event.data.persisted) settledCount++;
             }
           });
           return;
+        }
+        // Reactions and delayed snapshots carry the empty durable placeholder.
+        // Overlay only a stream observed in this subscription, never a cached partial.
+        if (message.status === 'streaming' && message !== canonicalMessages[index] && transientStreamGate.isTracking(message.id)) {
+          const live = canonicalMessages.find(current => current.id === message.id);
+          if (live && live !== message) {
+            if (nextMessages === messages) nextMessages = messages.slice();
+            const { content, status, uiPayload, aiModel, usage, cost, isError } = live;
+            nextMessages[index] = { ...message, content, status, uiPayload, aiModel, usage, cost, isError };
+          }
         }
         pending.forEach(event => {
           const decision = acceptTransientAIEvent(event);
@@ -447,7 +463,7 @@ export const useRoomMessageEvents = ({
                 usage: event.data.usage,
                 cost: event.data.cost,
               });
-              if (event.data.sessionCost) setSessionCostUsd(event.data.sessionCost.totalUsd);
+              if (event.data.sessionCost) applyRoomCost(event.data.sessionCost.totalUsd);
               settledCount++;
               break;
             case 'ai_stream_error':
@@ -474,7 +490,7 @@ export const useRoomMessageEvents = ({
         filterTurns(snapshot.turns || []).forEach(turn => byId.set(turn.id, turn));
         canonicalTurns = Array.from(byId.values());
         const existingIds = new Set(canonicalMessages.map(message => message.id));
-        canonicalMessages = applyUnpersistedAIErrorOverlays(drainPendingAIEvents(sortMessages([
+        canonicalMessages = applyUnpersistedAIErrorOverlays(reconcileAIEvents(sortMessages([
           ...filterMessages(snapshot.messages).filter(message => !existingIds.has(message.id)),
           ...canonicalMessages,
         ])));
@@ -487,7 +503,7 @@ export const useRoomMessageEvents = ({
         return;
       }
 
-      const nextMessages = applyUnpersistedAIErrorOverlays(drainPendingAIEvents(sortMessages(filterMessages(snapshot.messages))));
+      const nextMessages = applyUnpersistedAIErrorOverlays(reconcileAIEvents(sortMessages(filterMessages(snapshot.messages))));
       const nextTurns = filterTurns(snapshot.turns || []);
       canonicalMessages = nextMessages;
       canonicalTurns = nextTurns;
@@ -653,7 +669,7 @@ export const useRoomMessageEvents = ({
         roomMediaCacheInvalidated,
         membersChanged,
       };
-      canonicalMessages = applyUnpersistedAIErrorOverlays(drainPendingAIEvents(reduced.messages));
+      canonicalMessages = applyUnpersistedAIErrorOverlays(reconcileAIEvents(reduced.messages));
       canonicalTurns = reduced.turns;
       reduced.deletedMediaAssetIds.forEach(assetId => void clearCachedMediaAsset(assetId));
       if (reduced.roomMediaCacheInvalidated) void clearCachedMediaForRoom(roomId);
@@ -888,7 +904,7 @@ export const useRoomMessageEvents = ({
           const messages = sortMessages(filterMessages(cachedWindow.messages));
           const turns = filterTurns(cachedWindow.turns || []);
           const cacheHasTerminalToolGap = hasTerminalTurnToolResultGap(messages, turns);
-          canonicalMessages = drainPendingAIEvents(messages);
+          canonicalMessages = reconcileAIEvents(messages);
           canonicalTurns = turns;
           hasBaseline = !cacheHasTerminalToolGap;
           cacheBaselineNeedsRevalidation = hasBaseline;
@@ -1047,7 +1063,7 @@ export const useRoomMessageEvents = ({
         return;
       }
       if (target.status === 'complete' || target.status === 'error') {
-        if (data.sessionCost) setSessionCostUsd(data.sessionCost.totalUsd);
+        if (data.sessionCost) applyRoomCost(data.sessionCost.totalUsd);
         return;
       }
       const decision = acceptTransientAIEvent({ type: 'ai_stream_end', data });
@@ -1070,7 +1086,7 @@ export const useRoomMessageEvents = ({
         cost: data.cost,
       }));
       cacheWindow(canonicalMessages);
-      if (data.sessionCost) setSessionCostUsd(data.sessionCost.totalUsd);
+      if (data.sessionCost) applyRoomCost(data.sessionCost.totalUsd);
       onAIStreamSettled?.();
     };
     const handleAIUsageUpdate = (data: AIUsageUpdateEvent) => {
@@ -1082,7 +1098,7 @@ export const useRoomMessageEvents = ({
       updateMessages(applyUsage);
     };
     const handleAICostTotal = (data: AICostTotalEvent) => {
-      if (data.roomId === roomId) setSessionCostUsd(data.totalUsd);
+      if (data.roomId === roomId) applyRoomCost(data.totalUsd);
     };
     const handleAIStreamError = (data: AIStreamErrorEvent) => {
       if (data.roomId !== roomId) return;

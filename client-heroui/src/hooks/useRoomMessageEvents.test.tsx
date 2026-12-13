@@ -263,6 +263,26 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     installDefaultProtocolMocks();
   });
 
+  it('keeps the highest cumulative AI cost for this room when events arrive out of order', async () => {
+    let resolveCost!: (value: { roomId: string; totalUsd: number }) => void;
+    const first = new Promise<{ roomId: string; totalUsd: number }>(resolve => { resolveCost = resolve; });
+    socketMock.requestCost.mockReturnValueOnce(first);
+    const { rerender } = render(<Harness />);
+    const state = screen.getByTestId('state').dataset;
+    act(() => socketMock.trigger('ai_cost_total', { roomId: 'room-1', totalUsd: 2.5 }));
+    expect(state.cost).toBe('2.5');
+    await act(async () => {
+      resolveCost({ roomId: 'room-1', totalUsd: 1 });
+      await first;
+    });
+    expect(state.cost).toBe('2.5');
+    act(() => socketMock.trigger('ai_cost_total', { roomId: 'room-1', totalUsd: 2 }));
+    expect(state.cost).toBe('2.5');
+    socketMock.requestCost.mockResolvedValueOnce({ roomId: 'room-2', totalUsd: 0.5 });
+    rerender(<Harness roomId="room-2" />);
+    await waitFor(() => expect(state.cost).toBe('0.5'));
+  });
+
   it('does not let an obsolete replay replace a newer snapshot after the room effect rebuilds', async () => {
     let release!: (value: RoomEventPagePayload) => void;
     socketMock.requestSnapshot
@@ -1690,6 +1710,98 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     await waitFor(() => expect(screen.getByTestId('state').dataset.seq).toBe('1000'));
     expect(screen.getByTestId('state').dataset.messages).toBe('');
     expect(socketMock.requestSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  describe('ordinary AI placeholder updates', () => {
+    const ai = message({ id: 'ai-1', clientId: 'ai_assistant', messageType: 'ai', content: '', status: 'streaming' });
+    const stream = { roomId: ai.roomId, messageId: ai.id, runId: 'run-1', generation: 1 };
+    const like = { ...ai, reactions: [{ clientId: 'peer', type: 'like' as const }] };
+    const reaction = event(6, { payload: { messages: [like], messageIds: [ai.id] } });
+
+    beforeEach(() => {
+      cacheMock.memory = { roomId: ai.roomId, messages: [ai], lastAppliedSeq: 5, hasMore: false, cachedAt: Date.now() };
+    });
+
+    it.each(['live reaction', 'replayed reaction', 'retry snapshot', 'cache revalidation'])(
+      'keeps displayed text and UI across a %s',
+      async source => {
+        let release!: (value: RoomSnapshotPayload) => void;
+        const delayed = new Promise<RoomSnapshotPayload>(resolve => { release = resolve; });
+        if (source === 'cache revalidation') socketMock.requestSnapshot.mockReturnValueOnce(delayed);
+        render(<Harness />);
+        const state = screen.getByTestId('state').dataset;
+        await waitFor(() => expect(socketMock.requestSnapshot).toHaveBeenCalledTimes(1));
+        if (source === 'retry snapshot') {
+          socketMock.requestSnapshot.mockReturnValueOnce(delayed);
+          act(() => socketMock.trigger('message_history_invalidated', { roomId: ai.roomId, reason: 'ai-retry-truncated' }));
+          await waitFor(() => expect(socketMock.requestSnapshot).toHaveBeenCalledTimes(2));
+        }
+        act(() => {
+          socketMock.trigger('ai_chunk', { ...stream, chunkSeq: 1, chunk: 'first ' });
+          socketMock.trigger('a2ui_update', {
+            ...stream, chunkSeq: 2,
+            uiPayload: { format: 'a2ui', version: 'v0.9', messages: [{ version: 'v0.9', createSurface: { surfaceId: 'one' } }] },
+          });
+        });
+        expect(state.contents).toBe('first ');
+        expect(state.uiMessages).toBe('1');
+
+        if (source === 'live reaction') {
+          act(() => socketMock.trigger('room_event_available', { roomId: ai.roomId, headSeq: 6, events: [reaction] }));
+        } else if (source === 'replayed reaction') {
+          socketMock.requestEvents.mockImplementationOnce(async request => (
+            eventPage(request.requestId, request.afterSeq, { headSeq: 6, events: [reaction] })
+          ));
+          act(() => socketMock.trigger('connect'));
+        } else {
+          await act(async () => release(snapshot({ messages: [like], snapshotSeq: 6 })));
+        }
+        await waitFor(() => expect(state.seq).toBe('6'));
+        act(() => socketMock.trigger('ai_chunk', { ...stream, chunkSeq: 3, chunk: 'second' }));
+        expect(state.contents).toBe('first second');
+        expect(state.uiMessages).toBe('1');
+        expect(cacheMock.writeCachedRoomMessageWindow).toHaveBeenLastCalledWith(expect.objectContaining({
+          messages: [expect.objectContaining({ reactions: like.reactions, content: 'first ' })],
+        }));
+
+        act(() => socketMock.trigger('ai_chunk', { ...stream, generation: 2, chunkSeq: 1, chunk: 'replacement' }));
+        expect(state.contents).toBe('replacement');
+        expect(state.uiMessages).toBe('0');
+      },
+    );
+
+    it.each(['complete', 'error'] as const)('keeps an early %s reply until the durable result arrives', async status => {
+      render(<Harness />);
+      const state = screen.getByTestId('state').dataset;
+      await waitFor(() => expect(socketMock.requestEvents).toHaveBeenCalledTimes(1));
+      const terminal = { ...ai, status, content: 'finished' };
+      act(() => {
+        if (status === 'complete') {
+          socketMock.trigger('ai_stream_end', { ...stream, chunkSeq: 1, content: terminal.content });
+        } else {
+          socketMock.trigger('ai_stream_error', { ...stream, chunkSeq: 1, persisted: true, message: terminal, error: terminal.content });
+        }
+        socketMock.trigger('room_event_available', { roomId: ai.roomId, headSeq: 6, events: [reaction] });
+      });
+      expect(state.statuses).toBe(status);
+      expect(state.contents).toBe(terminal.content);
+
+      act(() => socketMock.trigger('room_event_available', {
+        roomId: ai.roomId, headSeq: 7,
+        events: [event(7, { payload: { messages: [{ ...terminal, content: 'durable' }], messageIds: [ai.id] } })],
+      }));
+      expect(state.contents).toBe('durable');
+    });
+
+    it('discards a cached partial with no stream observed in this subscription', async () => {
+      cacheMock.memory!.messages = [{ ...ai, content: 'old worker' }];
+      socketMock.requestSnapshot.mockImplementationOnce(async request => (
+        snapshot({ requestId: request.requestId, messages: [ai], snapshotSeq: 5 })
+      ));
+      render(<Harness />);
+      await waitFor(() => expect(socketMock.requestEvents).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId('state').dataset.contents).toBe('');
+    });
   });
 
   it('keeps transient AI chunks outside the durable cursor and settles them on stream end', async () => {

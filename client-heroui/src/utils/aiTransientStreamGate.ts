@@ -77,6 +77,10 @@ export class AITransientStreamGate {
     return { accepted: true, resetMessage: false };
   }
 
+  isTracking(messageId: string): boolean {
+    return this.activeByMessageId.has(messageId);
+  }
+
   settle(messageId: string): void {
     this.activeByMessageId.delete(messageId);
   }
