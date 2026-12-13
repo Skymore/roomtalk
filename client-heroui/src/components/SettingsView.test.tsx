@@ -20,7 +20,14 @@ const accountApiMock = vi.hoisted(() => ({
   getAuthConfig: vi.fn(),
   getClientAccountStatus: vi.fn(),
   disconnectGoogleAccount: vi.fn(),
+  loginWithClientPassword: vi.fn(),
   loginWithGoogleCredential: vi.fn(),
+}));
+const pushApiMock = vi.hoisted(() => ({
+  getPushNotificationStatus: vi.fn(async () => 'server-disabled'),
+  enablePushNotifications: vi.fn(),
+  disablePushNotifications: vi.fn(),
+  rebindExistingPushSubscription: vi.fn(async () => {}),
 }));
 const i18nMock = vi.hoisted(() => ({
   t: (key: string) => key,
@@ -43,16 +50,12 @@ vi.mock('../utils/socket', () => ({
   getAuthConfig: accountApiMock.getAuthConfig,
   getClientAccountStatus: accountApiMock.getClientAccountStatus,
   disconnectGoogleAccount: accountApiMock.disconnectGoogleAccount,
-  loginWithClientPassword: vi.fn(),
+  loginWithClientPassword: accountApiMock.loginWithClientPassword,
   loginWithGoogleCredential: accountApiMock.loginWithGoogleCredential,
   setClientPassword: vi.fn(),
 }));
 
-vi.mock('../utils/pushNotifications', () => ({
-  getPushNotificationStatus: vi.fn(async () => 'server-disabled'),
-  enablePushNotifications: vi.fn(),
-  disablePushNotifications: vi.fn(),
-}));
+vi.mock('../utils/pushNotifications', () => pushApiMock);
 
 vi.mock('../utils/codexConnection', () => codexApiMock);
 vi.mock('../utils/githubConnection', () => githubApiMock);
@@ -361,19 +364,59 @@ describe('SettingsView Codex connection controls', () => {
     accountApiMock.loginWithGoogleCredential.mockResolvedValueOnce({
       clientId: 'client-google', hasPassword: false,
     });
+    pushApiMock.getPushNotificationStatus.mockReturnValueOnce(new Promise(() => {}));
+    pushApiMock.rebindExistingPushSubscription.mockRejectedValueOnce(new Error('Offline'));
     render(<SettingsView {...baseProps} />);
     await waitFor(() => expect(renderButton).toHaveBeenCalled());
 
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.useFakeTimers();
     try {
       await act(async () => {
         await initialize.mock.calls[0][0].callback({ credential: 'verified-google-credential' });
       });
       expect(accountApiMock.loginWithGoogleCredential).toHaveBeenCalledWith('verified-google-credential');
+      expect(pushApiMock.rebindExistingPushSubscription).toHaveBeenCalledOnce();
+      expect(pushApiMock.rebindExistingPushSubscription).toHaveBeenCalledAfter(accountApiMock.loginWithGoogleCredential);
+      expect(pushApiMock.rebindExistingPushSubscription.mock.invocationCallOrder[0])
+        .toBeLessThan(accountApiMock.getClientAccountStatus.mock.invocationCallOrder[1]);
+      expect(pushApiMock.enablePushNotifications).not.toHaveBeenCalled();
       expect(accountApiMock.getClientAccountStatus).toHaveBeenLastCalledWith('client-google');
       expect(screen.getByText('googleSignInSuccess')).toBeTruthy();
       expect(screen.queryByRole('alert')).toBeNull();
     } finally {
+      warn.mockRestore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rebinds only on successful password sign-in and lets login finish when push is offline', async () => {
+    accountApiMock.loginWithClientPassword
+      .mockRejectedValueOnce(new Error('Wrong password'))
+      .mockResolvedValueOnce({ clientId: 'client-new', hasPassword: true });
+    pushApiMock.getPushNotificationStatus.mockReturnValueOnce(new Promise(() => {}));
+    pushApiMock.rebindExistingPushSubscription.mockRejectedValueOnce(new Error('Offline'));
+    render(<SettingsView {...baseProps} />);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'existingUserId' }), { target: { value: 'client-new' } });
+    const password = document.querySelector('input[autocomplete="current-password"]')!;
+    fireEvent.change(password, { target: { value: 'wrong-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'useExistingUserId' }));
+    expect(await screen.findByText('Wrong password')).toBeTruthy();
+    expect(pushApiMock.rebindExistingPushSubscription).not.toHaveBeenCalled();
+    fireEvent.change(password, { target: { value: 'test-password' } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'useExistingUserId' })); });
+      expect(accountApiMock.loginWithClientPassword).toHaveBeenCalledWith('client-new', 'test-password');
+      expect(pushApiMock.rebindExistingPushSubscription).toHaveBeenCalledOnce();
+      expect(pushApiMock.rebindExistingPushSubscription).toHaveBeenCalledAfter(accountApiMock.loginWithClientPassword);
+      expect(pushApiMock.enablePushNotifications).not.toHaveBeenCalled();
+      expect(screen.getByText('userIdLoginSuccess')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      warn.mockRestore();
       vi.clearAllTimers();
       vi.useRealTimers();
     }

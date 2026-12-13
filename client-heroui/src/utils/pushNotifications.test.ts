@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./socket', () => ({
   apiPath: (path: string) => path,
@@ -60,6 +60,109 @@ describe('push notification platform detection', () => {
     await expect(getPushNotificationStatus()).resolves.toBe('unsupported');
   });
 
+});
+
+describe('browser push subscriptions', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const setup = (existing = false) => {
+    let active = existing;
+    const subscription = {
+      endpoint: 'https://push.example/device',
+      unsubscribe: vi.fn(async () => { active = false; return true; }),
+    };
+    const pushManager = {
+      getSubscription: async () => active ? subscription : null,
+      subscribe: vi.fn(async () => { active = true; return subscription; }),
+    };
+    const register = vi.fn();
+    const requestPermission = vi.fn(async () => 'granted');
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0',
+      serviceWorker: { getRegistration: async () => ({ pushManager }), register },
+    });
+    vi.stubGlobal('PushManager', class {});
+    vi.stubGlobal('Notification', { permission: 'granted', requestPermission });
+    const save = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+      if (url === '/api/push/vapid-public-key') {
+        return { ok: true, json: async () => ({ enabled: true, publicKey: 'AQID' }) };
+      }
+      return save(url, options);
+    }));
+    return { save, pushManager, subscription, register, requestPermission };
+  };
+
+  it.each([false, true])('removes a local subscription on a failed registration request (existing: %s)', async existing => {
+    const { enablePushNotifications, getPushNotificationStatus } = await import('./pushNotifications');
+    const { save, pushManager, subscription } = setup(existing);
+    const offline = new TypeError('Failed to fetch');
+    save.mockRejectedValue(offline);
+
+    await expect(enablePushNotifications()).rejects.toBe(offline);
+    expect(pushManager.subscribe).toHaveBeenCalledTimes(existing ? 0 : 1);
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce();
+    await expect(getPushNotificationStatus()).resolves.toBe('unsubscribed');
+  });
+
+  it('removes a subscription if the server rejects registration', async () => {
+    const { enablePushNotifications, getPushNotificationStatus } = await import('./pushNotifications');
+    const { save } = setup();
+    save.mockResolvedValue({ ok: false, status: 503 });
+
+    await expect(enablePushNotifications()).rejects.toThrow('Failed to save push notification subscription');
+    await expect(getPushNotificationStatus()).resolves.toBe('unsubscribed');
+  });
+
+  it('rebinds the existing endpoint to the signed-in client without prompting or loading a new key', async () => {
+    const { rebindExistingPushSubscription, getPushNotificationStatus } = await import('./pushNotifications');
+    const { save, pushManager, subscription, requestPermission } = setup(true);
+    save.mockResolvedValue({ ok: true });
+
+    await rebindExistingPushSubscription();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(pushManager.subscribe).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledWith('/api/push/subscriptions', expect.objectContaining({ method: 'POST' }));
+    expect(JSON.parse(save.mock.calls[0][1].body)).toMatchObject({
+      clientId: 'client-1', clientAuthToken: 'auth-token-1', browserInstanceId: 'browser-1',
+      subscription: { endpoint: subscription.endpoint },
+    });
+    await expect(getPushNotificationStatus()).resolves.toBe('subscribed');
+  });
+
+  it.each([false, true])('does not enable push on login when no subscription exists (worker: %s)', async hasWorker => {
+    const { rebindExistingPushSubscription } = await import('./pushNotifications');
+    const { pushManager, requestPermission, register } = setup();
+    if (!hasWorker) vi.spyOn(navigator.serviceWorker, 'getRegistration').mockResolvedValueOnce(undefined);
+
+    await rebindExistingPushSubscription();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(pushManager.subscribe).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('unsubscribes the previous account if reassignment fails', async () => {
+    const { rebindExistingPushSubscription, getPushNotificationStatus } = await import('./pushNotifications');
+    const { save, subscription } = setup(true);
+    const offline = new TypeError('Failed to fetch');
+    save.mockRejectedValue(offline);
+
+    await expect(rebindExistingPushSubscription()).rejects.toBe(offline);
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce();
+    await expect(getPushNotificationStatus()).resolves.toBe('unsubscribed');
+  });
+
+  it('unsubscribes locally even if the delete request fails', async () => {
+    const { disablePushNotifications, getPushNotificationStatus } = await import('./pushNotifications');
+    const { save } = setup(true);
+    save.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    await disablePushNotifications();
+    expect(save).toHaveBeenCalledWith('/api/push/subscriptions', expect.objectContaining({ method: 'DELETE' }));
+    await expect(getPushNotificationStatus()).resolves.toBe('unsubscribed');
+  });
 });
 
 describe('room notification preferences', () => {

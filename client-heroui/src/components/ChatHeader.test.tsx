@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Room } from '../utils/types';
 import { ChatHeader } from './ChatHeader';
@@ -35,7 +35,12 @@ vi.mock('../utils/pushNotifications', () => ({
 }));
 
 vi.mock('./RoomSettingsModal', () => ({
-  RoomSettingsModal: () => null,
+  RoomSettingsModal: ({ onToggleRoomNotifications, isUpdatingRoomNotifications }: {
+    onToggleRoomNotifications: () => void;
+    isUpdatingRoomNotifications: boolean;
+  }) => (
+    <button disabled={isUpdatingRoomNotifications} onClick={onToggleRoomNotifications}>Toggle mute</button>
+  ),
 }));
 
 vi.mock('./PostingScheduleDetails', () => ({
@@ -50,9 +55,10 @@ const room: Room = {
   type: 'chat',
 };
 
-const renderHeader = () => render(
+const header = (currentRoom = room, showSuccess = vi.fn()) => (
   <ChatHeader
-    currentRoom={room}
+    currentRoom={currentRoom}
+    showSuccess={showSuccess}
     memberCount={1}
     isRestoringRoom={false}
     isRoomSessionReady
@@ -72,7 +78,7 @@ const renderHeader = () => render(
     roomPermissions={null}
     clientId="client-1"
     onRoomUpdated={vi.fn()}
-  />,
+  />
 );
 
 describe('ChatHeader room notification indicator', () => {
@@ -84,7 +90,7 @@ describe('ChatHeader room notification indicator', () => {
 
   it('shows a muted icon before the room name when room notifications are disabled', async () => {
     notificationMocks.getRoomNotificationsMuted.mockResolvedValueOnce(true);
-    renderHeader();
+    render(header());
 
     const title = screen.getByTestId('chat-room-title');
     const mutedIcon = await screen.findByTestId('room-notifications-muted-icon');
@@ -96,9 +102,27 @@ describe('ChatHeader room notification indicator', () => {
   });
 
   it('does not show the icon when room notifications are enabled', async () => {
-    renderHeader();
+    render(header());
 
     await waitFor(() => expect(notificationMocks.getRoomNotificationsMuted).toHaveBeenCalledWith('room-1'));
     expect(screen.queryByTestId('room-notifications-muted-icon')).toBeNull();
+  });
+
+  it('ignores a late mute confirmation from the previous room', async () => {
+    let finish!: (muted: boolean) => void;
+    const pending = new Promise<boolean>(resolve => { finish = resolve; });
+    notificationMocks.setRoomNotificationsMuted.mockReturnValueOnce(pending);
+    const showSuccess = vi.fn();
+    const view = render(header(room, showSuccess));
+    const toggle = screen.getByRole('button', { name: 'Toggle mute' }) as HTMLButtonElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(notificationMocks.setRoomNotificationsMuted).toHaveBeenCalledWith(room.id, true));
+
+    view.rerender(header({ ...room, id: 'room-2' }, showSuccess));
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    await act(async () => { finish(true); await pending; });
+    expect(screen.queryByTestId('room-notifications-muted-icon')).toBeNull();
+    expect(showSuccess).not.toHaveBeenCalled();
   });
 });

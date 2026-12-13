@@ -97,6 +97,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   const [isUpdatingRoomNotifications, setIsUpdatingRoomNotifications] = useState(false);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const membersRequestGenerationRef = useRef(0);
+  const notificationSessionRef = useRef(0);
   const hasPostingSchedule = Boolean(currentRoom.postingSchedule?.enabled);
   const codeAgentBackend = getCodeAgentBackend(currentRoom, codeAgentDefaultBackend);
   const isCodeAgent = codeAgentBackend !== null;
@@ -112,22 +113,22 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   }, [currentRoom.id]);
 
   useEffect(() => {
-    let cancelled = false;
+    const session = notificationSessionRef.current;
     setRoomNotificationsMutedState(false);
     setIsUpdatingRoomNotifications(false);
-    if (!canUseRetainedRoomAccess) return () => { cancelled = true; };
+    if (!canUseRetainedRoomAccess) return;
 
     setIsUpdatingRoomNotifications(true);
     void getRoomNotificationsMuted(currentRoom.id)
       .then(muted => {
-        if (!cancelled) setRoomNotificationsMutedState(muted);
+        if (notificationSessionRef.current === session) setRoomNotificationsMutedState(muted);
       })
       .catch(() => undefined)
       .finally(() => {
-        if (!cancelled) setIsUpdatingRoomNotifications(false);
+        if (notificationSessionRef.current === session) setIsUpdatingRoomNotifications(false);
       });
-    return () => { cancelled = true; };
-  }, [canUseRetainedRoomAccess, currentRoom.id]);
+    return () => { notificationSessionRef.current += 1; };
+  }, [canUseRetainedRoomAccess, currentRoom.id, clientId]);
 
   useEffect(() => {
     if (!isRoomSessionReady) {
@@ -178,17 +179,20 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
 
   const handleToggleRoomNotifications = async () => {
     if (!canUseRetainedRoomAccess || isUpdatingRoomNotifications) return;
+    const session = notificationSessionRef.current;
     const nextMuted = !roomNotificationsMuted;
     setIsUpdatingRoomNotifications(true);
     try {
       await ensureRoomSessionReady(currentRoom.id);
+      if (notificationSessionRef.current !== session) return;
       const savedMuted = await setRoomNotificationsMuted(currentRoom.id, nextMuted);
+      if (notificationSessionRef.current !== session) return;
       setRoomNotificationsMutedState(savedMuted);
       showSuccess?.(t(savedMuted ? 'roomNotificationsMuted' : 'roomNotificationsUnmuted'));
     } catch {
-      showError?.(t('roomNotificationPreferenceUpdateFailed'));
+      if (notificationSessionRef.current === session) showError?.(t('roomNotificationPreferenceUpdateFailed'));
     } finally {
-      setIsUpdatingRoomNotifications(false);
+      if (notificationSessionRef.current === session) setIsUpdatingRoomNotifications(false);
     }
   };
 

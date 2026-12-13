@@ -30,6 +30,33 @@ test('creates a room and sends a message on mobile', async ({ page, context }) =
   await sendTextMessage(page, message);
 });
 
+test('keeps room notification preferences across a mobile reload', async ({ page, context, request }) => {
+  const clientId = await seedClient(context);
+  const room = await createRoomViaApi(request, clientId, shortName('mobile-mute'));
+  await openRoomsPage(page);
+  await openRoomFromCard(page, room);
+
+  const muted = page.getByTestId('room-notifications-muted-icon');
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const changePreference = async (action: string, expected: string) => {
+    await page.getByLabel('Room Actions').click();
+    await page.getByRole('menuitem', { name: 'Settings' }).click();
+    await settings.getByRole('tab', { name: 'My settings' }).click();
+    await settings.getByRole('button', { name: action, exact: true }).click();
+    await expect(settings.getByRole('button', { name: expected, exact: true })).toBeEnabled();
+    await settings.getByRole('button', { name: 'Close' }).click();
+    await expect(settings).toBeHidden();
+  };
+
+  await changePreference('Mute notifications', 'Unmute notifications');
+  await expect(muted).toBeVisible();
+  await page.reload();
+  await expectChatRoom(page, room.name);
+  await expect(muted).toBeVisible();
+  await changePreference('Unmute notifications', 'Mute notifications');
+  await expect(muted).toHaveCount(0);
+});
+
 test('keeps the chat scroller expanded behind the mobile input overlay', async ({ page, context, request }) => {
   const clientId = await seedClient(context);
   const room = await createRoomViaApi(request, clientId, shortName('mobile-layout'));

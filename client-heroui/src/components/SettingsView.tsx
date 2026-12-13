@@ -40,6 +40,7 @@ import {
   enablePushNotifications,
   getPushNotificationStatus,
   PushNotificationStatus,
+  rebindExistingPushSubscription,
 } from "../utils/pushNotifications";
 import {
   CodexConnectionStatus,
@@ -57,6 +58,7 @@ import {
 } from "../utils/githubConnection";
 
 const getGoogleClientId = () => import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim();
+const warnPushRebindFailure = (error: unknown) => console.warn('Failed to refresh push subscription after sign-in:', error);
 const GOOGLE_BUTTON_MAX_WIDTH = 320;
 const GOOGLE_BUTTON_DARK_FRAME_GUTTER = 10;
 const GOOGLE_BUTTON_DARK_FRAME_HEIGHT = 44;
@@ -409,6 +411,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsUpdatingClientAuth(true);
     try {
       await loginWithClientPassword(loginClientId.trim(), loginPassword);
+      await rebindExistingPushSubscription().catch(warnPushRebindFailure);
       setClientAuthMessage(t('userIdLoginSuccess'));
       window.setTimeout(() => window.location.reload(), 100);
     } catch (error) {
@@ -545,10 +548,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
 
-    const shouldRefreshPush = pushStatus === 'subscribed';
     setIsUpdatingGoogleAuth(true);
     try {
       const result = await loginWithGoogleCredential(credential);
+      await rebindExistingPushSubscription().catch(warnPushRebindFailure);
       const status = await getClientAccountStatus(result.clientId);
       if (!status) {
         throw new Error(t('googleSignInUnknownError'));
@@ -560,18 +563,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         hasAccount: true,
       });
       setGoogleAuthMessage(t('googleSignInSuccess'));
-      if (shouldRefreshPush) {
-        await enablePushNotifications().catch((error) => {
-          console.warn('Failed to refresh push subscription after Google sign-in:', error);
-        });
-      }
       window.setTimeout(() => window.location.reload(), 150);
     } catch (error) {
       setGoogleAuthError(error instanceof Error ? error.message : t('googleSignInUnknownError'));
     } finally {
       setIsUpdatingGoogleAuth(false);
     }
-  }, [pushStatus, t]);
+  }, [t]);
 
   const handleDisconnectGoogle = async () => {
     setGoogleAuthError('');

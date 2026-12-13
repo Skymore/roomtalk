@@ -110,20 +110,35 @@ export const enablePushNotifications = async () => {
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(publicKey.publicKey),
     });
+  await savePushSubscription(subscription);
+};
 
-  const response = await fetch(apiPath('/api/push/subscriptions'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(withClientAuthBody({
-      clientId: getCurrentClientId(),
-      browserInstanceId,
-      subscription,
-      userAgent: navigator.userAgent,
-    })),
-  });
-  if (!response.ok) {
+export const rebindExistingPushSubscription = async () => {
+  if (!isPushNotificationSupported()) return;
+  const registration = await navigator.serviceWorker.getRegistration('/');
+  const subscription = await registration?.pushManager.getSubscription();
+  if (subscription) await savePushSubscription(subscription);
+};
+
+const savePushSubscription = async (subscription: PushSubscription) => {
+  try {
+    const response = await fetch(apiPath('/api/push/subscriptions'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withClientAuthBody({
+        clientId: getCurrentClientId(),
+        browserInstanceId,
+        subscription,
+        userAgent: navigator.userAgent,
+      })),
+    });
+    if (!response.ok) {
+      throw new Error('Failed to save push notification subscription');
+    }
+  } catch (error) {
+    // A reused endpoint may still receive the previous account's notifications.
     await subscription.unsubscribe().catch(() => undefined);
-    throw new Error('Failed to save push notification subscription');
+    throw error;
   }
 };
 
