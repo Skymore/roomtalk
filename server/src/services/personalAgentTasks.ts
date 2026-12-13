@@ -58,7 +58,14 @@ export class PersonalAgentTaskService {
     const reviews=actions.filter(action=>action.data.sourceRoomId===roomId && action.data.sourceTurnId===latest?.id);
     const waitingReview=reviews.some(action=>['awaiting_review','executing'].includes(String(action.data.status)));
     const pendingOutcome=reviews.some(action=>!action.data.taskContinuationMessageId && !action.data.taskOutcomeRecorded);
-    room.personalAgentTaskStatus=room.personalAgentTaskControl || (latest?.status==='running'?'running':queued?'queued':latest?.status==='error' || (latest?.status==='cancelled' && room.personalAgentResumedTurnId!==latest.id)?latest.status:requests.some(request=>!request.answeredAt)?'waiting_input':waitingReview?'waiting_review':pendingOutcome?'queued':latest?.status || 'queued');
+    if(room.personalAgentTaskControl)room.personalAgentTaskStatus=room.personalAgentTaskControl;
+    else if(latest?.status==='running')room.personalAgentTaskStatus='running';
+    else if(queued)room.personalAgentTaskStatus='queued';
+    else if(latest?.status==='error' || (latest?.status==='cancelled' && room.personalAgentResumedTurnId!==latest.id))room.personalAgentTaskStatus=latest.status;
+    else if(requests.some(request=>!request.answeredAt))room.personalAgentTaskStatus='waiting_input';
+    else if(waitingReview)room.personalAgentTaskStatus='waiting_review';
+    else if(pendingOutcome)room.personalAgentTaskStatus='queued';
+    else room.personalAgentTaskStatus=latest?.status || (task || room.personalAgentGoalId ? 'queued' : undefined);
     return {room,task,turns,files:files.files.map(personalFileMetadata),browsers,messages:page.messages,hasMore:page.hasMore,requests:requests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
   }
   async pauseGoal(goal:import('../types').PersonalAgentGoal){
@@ -111,7 +118,7 @@ export class PersonalAgentTaskService {
     if(room.personalAgentTaskControl)throw new PersonalAgentTaskError('Resume the task before continuing. Cancelled tasks cannot continue.',409);
     const turns=await this.store.readRoomAgentTurns!(roomId);
     if(turns[turns.length-1]?.status==='cancelled' && room.personalAgentResumedTurnId!==turns[turns.length-1]?.id)throw new PersonalAgentTaskError('Cancelled tasks cannot continue',409);
-    const request=(await this.store.readPersonalAgentInputRequests!(clientId,roomId)).find(value=>value.id===id);
+    const request=await this.store.readPersonalAgentInputRequest!(clientId,roomId,id);
     if(!request)throw new PersonalAgentTaskError('Input request not found',404);
     const text=input.text ?? '',fields=input.fields ?? {};
     if(typeof text!=='string' || text.length>16000 || !fields || typeof fields!=='object' || Array.isArray(fields))throw new RangeError('Invalid input answer');

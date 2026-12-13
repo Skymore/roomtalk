@@ -35,6 +35,44 @@ beforeEach(()=>{vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(d
 afterEach(cleanup);
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
 describe('OpenMuse task detail layout',()=>{
+  it('shows an empty side chat without task controls until a message is actually queued', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const empty: PersonalAgentTaskDetail = {
+        room: { id: 'task', name: 'Side chat', creatorId: 'owner', createdAt: now, personalAgentThreadKind: 'task' },
+        turns: [], messages: [], requests: [], actions: [], hasMore: false,
+      };
+      api.readPersonalAgentTask.mockResolvedValueOnce(empty).mockResolvedValueOnce({
+        ...empty, room: { ...empty.room, personalAgentTaskStatus: 'queued' },
+      } satisfies PersonalAgentTaskDetail);
+      await act(async () => { open(); });
+      expect(screen.getByText('Side chat')).toBeTruthy();
+      expect(screen.queryByText('personalAgentWorking')).toBeNull();
+      expect(screen.queryByText('personalTaskQueued')).toBeNull();
+      expect(screen.getByText('personalTaskActivityEmptyHint')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /personalAgentPause|personalAgentResume|personalTaskRetry|personalTaskCancel/ })).toBeNull();
+
+      await act(async () => { vi.advanceTimersByTime(5000); });
+      expect(screen.queryByText('personalTaskActivityEmptyHint')).toBeNull();
+      expect(screen.getByText('personalTaskQueued')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'personalAgentPause' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'personalTaskCancel' })).toBeTruthy();
+      expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps existing files accessible before the first task starts', async () => {
+    api.readPersonalAgentTask.mockResolvedValueOnce({
+      room: { id: 'task', name: 'Side chat', creatorId: 'owner', createdAt: now, personalAgentThreadKind: 'task' },
+      files: detail().files, turns: [], messages: [], requests: [], actions: [], hasMore: false,
+    } satisfies PersonalAgentTaskDetail);
+    open();
+    expect(await screen.findByText('Ski trip.pdf')).toBeTruthy();
+    expect(screen.queryByText('personalAgentWorking')).toBeNull();
+  });
+
   it('never shows another task’s result or actions while loading a new task', async () => {
     const view = open();
     await screen.findByTestId('personal-task-outcome');

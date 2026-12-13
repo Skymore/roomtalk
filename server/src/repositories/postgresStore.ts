@@ -1582,8 +1582,15 @@ export class PostgresStore implements DurableRoomStore {
     return { id:row.id,clientId:row.client_id,roomId:row.room_id,turnId:row.turn_id,question:row.question,fields:row.fields,
       fileId:row.file_id || undefined,answer:row.answer || undefined,createdAt:toIsoString(row.created_at),answeredAt:row.answered_at ? toIsoString(row.answered_at) : undefined };
   }
+  async readPersonalAgentInputRequest(clientId: string,roomId: string,id: string): Promise<PersonalAgentInputRequest|null> {
+    const result=await this.pool.query('SELECT * FROM personal_agent_input_requests WHERE client_id=$1 AND room_id=$2 AND id=$3',[clientId,roomId,id]);
+    return result.rows[0] ? this.mapPersonalAgentInputRequest(result.rows[0]) : null;
+  }
   async readPersonalAgentInputRequests(clientId: string,roomId: string): Promise<PersonalAgentInputRequest[]> {
-    const rows=await this.pool.query('SELECT * FROM personal_agent_input_requests WHERE client_id=$1 AND room_id=$2 ORDER BY created_at,id LIMIT 100',[clientId,roomId]);
+    const rows=await this.pool.query(`SELECT * FROM (
+      SELECT * FROM personal_agent_input_requests WHERE client_id=$1 AND room_id=$2
+      ORDER BY (answered_at IS NULL) DESC,created_at DESC,id DESC LIMIT 100
+    ) recent ORDER BY created_at,id`,[clientId,roomId]);
     return rows.rows.map(row=>this.mapPersonalAgentInputRequest(row));
   }
   async answerPersonalAgentInputRequest(clientId:string,id:string,answer:PersonalAgentInputRequest['answer'],continuation?:Message):Promise<PersonalAgentInputRequest|null>{
@@ -1925,6 +1932,10 @@ export class PostgresStore implements DurableRoomStore {
       const actions=await client.query(`SELECT data FROM personal_google_records WHERE client_id=$1 AND kind='action' AND id=ANY($2::text[])`,[clientId,pending.rows.map(item=>item.id)]);
       const queue=await client.query(`SELECT id FROM room_messages WHERE room_id=$1 AND code_agent_queued_input->>'state' IN ('queued','starting')`,[roomId]);
       const inputs=await client.query('SELECT id FROM personal_agent_input_requests WHERE room_id=$1 AND answered_at IS NULL',[roomId]);
+      if(!latest.rows.length && !queue.rows.length && !inputs.rows.length && !row.personal_agent_goal_id){
+        const task=await client.query('SELECT 1 FROM personal_agent_tasks WHERE client_id=$1 AND room_id=$2',[clientId,roomId]);
+        if(!task.rows.length)throw new PersonalAgentTaskControlError('No task has started in this conversation');
+      }
       const waitingReview=actions.rows.some(item=>['awaiting_review','executing'].includes(item.data.status));
       const pendingOutcome=actions.rows.some(item=>!item.data.taskContinuationMessageId && !item.data.taskOutcomeRecorded);
       const status=row.personal_agent_task_control || (latest.rows[0]?.status==='running'?'running':queue.rows.length?'queued':latest.rows[0]?.status==='error'?'error':latest.rows[0]?.status==='cancelled' && row.personal_agent_resumed_turn_id!==latest.rows[0].id?'cancelled':inputs.rows.length?'waiting_input':waitingReview?'waiting_review':pendingOutcome?'queued':latest.rows[0]?.status || 'queued');

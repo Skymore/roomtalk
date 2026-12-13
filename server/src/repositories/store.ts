@@ -813,6 +813,7 @@ export interface DurableRoomStore {
   savePersonalGoogleRecord?(record: PersonalGoogleRecord, expectedUpdatedAt?: string): Promise<PersonalGoogleRecord | null>;
   claimPersonalGoogleAction?(clientId: string, id: string, expectedUpdatedAt: string, status: string): Promise<PersonalGoogleRecord | null>;
   savePersonalAgentInputRequest?(input: PersonalAgentInputRequest): Promise<PersonalAgentInputRequest | null>;
+  readPersonalAgentInputRequest?(clientId: string,roomId: string,id: string): Promise<PersonalAgentInputRequest|null>;
   readPersonalAgentInputRequests?(clientId: string,roomId: string): Promise<PersonalAgentInputRequest[]>;
   answerPersonalAgentInputRequest?(clientId: string,id: string,answer: PersonalAgentInputRequest['answer'],continuation?:Message): Promise<PersonalAgentInputRequest | null>;
   savePersonalAgentFile?(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }): Promise<PersonalAgentFile | null>;
@@ -1113,6 +1114,7 @@ export class CompositeRoomStore implements RoomStore {
   savePersonalGoogleRecord(record: PersonalGoogleRecord, expectedUpdatedAt?: string) { return this.durableStore.savePersonalGoogleRecord!(record,expectedUpdatedAt); }
   claimPersonalGoogleAction(clientId: string, id: string, expectedUpdatedAt: string, status: string) { return this.durableStore.claimPersonalGoogleAction!(clientId,id,expectedUpdatedAt,status); }
   savePersonalAgentInputRequest(input: PersonalAgentInputRequest) { return this.durableStore.savePersonalAgentInputRequest!(input); }
+  readPersonalAgentInputRequest(clientId: string,roomId: string,id: string) { return this.durableStore.readPersonalAgentInputRequest!(clientId,roomId,id); }
   readPersonalAgentInputRequests(clientId: string,roomId: string) { return this.durableStore.readPersonalAgentInputRequests!(clientId,roomId); }
   async answerPersonalAgentInputRequest(clientId:string,id:string,answer:PersonalAgentInputRequest['answer'],continuation?:Message){
     const saved=await this.durableStore.answerPersonalAgentInputRequest!(clientId,id,answer,continuation);

@@ -8,6 +8,91 @@ import {PersonalAgentTaskService} from '../services/personalAgentTasks';
 const url=process.env.ROOM_EVENT_TEST_DATABASE_URL;
 if(url && !/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(url).pathname.slice(1)))throw Error('Task controls require a test database');
 const logger={info(){},warn(){},error(){},debug(){}};
+test('an empty side chat has no task to control',{skip:!url},async t=>{
+  const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`empty-chat-${randomUUID()}`;
+  try{
+    await store.initializeSchema();
+    await store.createPasswordAccountForClient({clientId:owner,accountId:owner,now:new Date().toISOString()});
+    await store.ensurePersonalAgentProfile(owner);
+    const room=await store.createPersonalAgentThread(owner,'Side chat');
+    let wakes=0,interrupts=0;
+    const scheduler=new PersonalAgentScheduler(store as any,{resumeQueuedTurns:async()=>{wakes++;}},logger as any,{selectedModel:{id:'gpt-5',apiModel:'gpt-5',provider:'openai',label:'GPT',description:''}});
+    const service=new PersonalAgentTaskService(store as any,{create:(clientId,roomId,content)=>scheduler.createQueuedMessage(clientId,roomId,content),wake:room=>scheduler.wakeTask(room),interrupt:async()=>{interrupts++;}});
+    await t.test('the room list and details agree that nothing is queued',async()=>{
+      const listed=(await store.readPersonalAgentRooms(owner)).find(item=>item.id===room.id)!;
+      assert.equal(listed.personalAgentTaskStatus,undefined);
+      assert.equal((await service.detail(owner,room.id)).room.personalAgentTaskStatus,undefined);
+    });
+    await t.test('controls cannot create work or prevent a first turn',async()=>{
+      for(const action of ['pause','resume','retry','cancel']){
+        await assert.rejects(service.control(owner,room.id,{action}),{statusCode:409},action);
+      }
+      assert.equal((await store.getRoomById(room.id))!.personalAgentTaskControl,undefined);
+      assert.equal(await store.readPersonalAgentTask(owner,room.id),null);
+      assert.deepEqual(await store.readMessagesByRoom(room.id),[]);
+      assert.equal(wakes,0);
+      assert.equal(interrupts,0);
+    });
+  }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}
+});
+
+test('a task can ask for input after 100 answered questions',{skip:!url},async t=>{
+  const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`long-input-${randomUUID()}`;
+  try{
+    await store.initializeSchema();
+    await store.createPasswordAccountForClient({clientId:owner,accountId:owner,now:new Date().toISOString()});
+    await store.ensurePersonalAgentProfile(owner);
+    const room=await store.createPersonalAgentThread(owner,'Long task'),now=new Date().toISOString(),turnId=randomUUID();
+    const turn={id:turnId,roomId:room.id,status:'running' as const,startedAt:now,backend:'codex-app-server' as const,assistantName:'Agent',updatedAt:now};
+    await store.upsertRoomAgentTurn(turn);
+    const lease=await store.acquireCodeAgentRoomLease(room.id,turnId,'long-input',now,60000);
+    assert.ok(lease);
+    // Seed ordered history, then ask the next question through the live turn.
+    await pool.query(`INSERT INTO personal_agent_input_requests
+      (id,client_id,room_id,turn_id,question,fields,answer,created_at,answered_at)
+      SELECT $3 || '-' || n,$1,$2,$3,'Question ' || n,'[]'::jsonb,
+        jsonb_build_object('text','Answer ' || n,'fields','{}'::jsonb),
+        now() - (101-n) * interval '1 second',now()
+      FROM generate_series(1,100) AS n`,[owner,room.id,turnId]);
+    let wakes=0;
+    const scheduler=new PersonalAgentScheduler(store as any,{resumeQueuedTurns:async()=>{wakes++;}},logger as any,{selectedModel:{id:'gpt-5',apiModel:'gpt-5',provider:'openai',label:'GPT',description:''}});
+    const service=new PersonalAgentTaskService(store as any,{create:(clientId,roomId,content)=>scheduler.createQueuedMessage(clientId,roomId,content),wake:room=>scheduler.wakeTask(room)});
+    const {request}=await service.request({clientId:owner,roomId:room.id,turnId},{question:'Question 101'});
+    await store.upsertRoomAgentTurn({...turn,status:'complete'});
+    await store.releaseCodeAgentRoomLease(room.id,turnId,'long-input',lease.fence);
+    const listed=async()=>(await store.readPersonalAgentRooms(owner)).find(item=>item.id===room.id)!;
+    await t.test('the latest unanswered question is visible in the list and detail',async()=>{
+      assert.equal((await listed()).personalAgentTaskStatus,'waiting_input');
+      const detail=await service.detail(owner,room.id);
+      assert.equal(detail.room.personalAgentTaskStatus,'waiting_input');
+      assert.equal(detail.requests.length,100);
+      assert.deepEqual(detail.requests.filter(item=>!item.answeredAt).map(item=>item.id),[request.id]);
+      assert.equal(await store.readPersonalAgentInputRequest('another-owner',room.id,request.id),null);
+      assert.equal(await store.readPersonalAgentInputRequest(owner,'another-room',request.id),null);
+      // A pending question must remain visible even if newer answers fill the page.
+      await pool.query("UPDATE personal_agent_input_requests SET created_at=now()-interval '1 day' WHERE id=$1",[request.id]);
+      const [first]=await store.readPersonalAgentInputRequests(owner,room.id);
+      assert.equal(first.id,request.id);
+    });
+    await t.test('answering and replaying recent and old answers queues one continuation',async()=>{
+      const answer=await service.answer(owner,room.id,request.id,{text:'Answer 101'});
+      assert.equal(answer.request.answer?.text,'Answer 101');
+      assert.ok(answer.request.answeredAt);
+      assert.deepEqual(await service.answer(owner,room.id,request.id,{text:'Answer 101'}),answer);
+      const old=await service.answer(owner,room.id,`${turnId}-1`,{text:'Repeated answer'});
+      assert.equal(old.request.answer?.text,'Answer 1');
+      assert.equal((await listed()).personalAgentTaskStatus,'queued');
+      const detail=await service.detail(owner,room.id);
+      assert.equal(detail.room.personalAgentTaskStatus,'queued');
+      assert.equal(detail.requests.some(item=>!item.answeredAt),false);
+      assert.equal(detail.messages.length,1);
+      assert.equal(detail.messages[0].codeAgentQueuedInput?.state,'queued');
+      assert.match(detail.messages[0].content,/Question 101\nAnswer 101/);
+      assert.equal(wakes,1);
+    });
+  }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}
+});
+
 test('source task controls persist pauses, preserve queued input, fence execution and cancel review',{skip:!url},async()=>{
   const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`control-${randomUUID()}`;
   try{
