@@ -101,6 +101,113 @@ describe('Media viewer', () => {
     expect(stage.querySelector('[data-active-media="true"] img')?.getAttribute('src')).toBe(photo('two', 2).url);
   });
 
+  it.each(['older', 'newer'])('honors a swipe toward %s photos while grid prefetch is pending', async edge => {
+    let resolvePage!: () => void;
+    history.mockResolvedValueOnce({ items: [photo('one', 1)], hasMore: true, nextCursor: 'older', newerCursor: 'newer' })
+      .mockImplementationOnce(() => new Promise(resolve => {
+        resolvePage = () => resolve({ items: [photo('zero', 0)], hasMore: false });
+      }))
+      .mockResolvedValueOnce({ items: [photo('two', 2)], hasMore: false });
+    await act(async () => { render(<MediaViewerModal {...props} />); });
+    fireEvent.click(screen.getByLabelText('openMediaHistory'));
+    const grid = screen.getByTestId('media-history-scroll-container');
+    fireEvent.scroll(grid);
+    expect(history).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(grid).getByLabelText('openMediaItem'));
+    const stage = screen.getByTestId('history-media-stage');
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 390 });
+    const older = edge === 'older';
+    touch(stage, 'pointerdown', 1, older ? 65 : 300);
+    touch(stage, 'pointermove', 1, older ? 300 : 65);
+    touch(stage, 'pointerup', 1, older ? 300 : 65);
+    await act(async () => resolvePage());
+    expect(history).toHaveBeenCalledTimes(older ? 2 : 3);
+    expect(stage.querySelector('[data-active-media="true"] img')?.getAttribute('src'))
+      .toBe(older ? photo('zero', 0).url : photo('two', 2).url);
+  });
+
+  it('cancels a slow edge swipe if the reader has returned to the grid', async () => {
+    let finish!: () => void;
+    history.mockResolvedValueOnce({ items: [photo('one', 1)], hasMore: false, newerCursor: 'newer' })
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ items: [photo('two', 2)], hasMore: false });
+      }));
+    await act(async () => { render(<MediaViewerModal {...props} />); });
+    fireEvent.click(screen.getByLabelText('openMediaHistory'));
+    const selected = screen.getByLabelText('openMediaItem');
+    fireEvent.click(selected);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(history).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByLabelText('backToMediaHistory'));
+    await act(async () => finish());
+    expect(screen.getAllByLabelText('openMediaItem')).toHaveLength(2);
+    expect(selected.getAttribute('aria-current')).toBe('true');
+  });
+
+  it.each(['back', 'escape'])('reveals an offscreen selected photo on return via %s', async exit => {
+    history.mockResolvedValueOnce({ items: [photo('two', 2), photo('one', 1)], hasMore: false });
+    await act(async () => { render(<MediaViewerModal {...props} />); });
+    fireEvent.click(screen.getByLabelText('openMediaHistory'));
+    const grid = screen.getByTestId('media-history-scroll-container');
+    const [first, second] = within(grid).getAllByLabelText('openMediaItem');
+    Object.defineProperty(grid, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(second, 'offsetHeight', { configurable: true, value: 80 });
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 400));
+    vi.spyOn(second, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 1160 - grid.scrollTop, 80, 80));
+    grid.scrollTop = 150;
+    fireEvent.click(first);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    if (exit === 'back') fireEvent.click(screen.getByLabelText('backToMediaHistory'));
+    else fireEvent.keyDown(window, { key: 'Escape' });
+    expect(second.getAttribute('aria-current')).toBe('true');
+    expect(grid.scrollTop).toBe(1000);
+  });
+
+  it('does not announce a delayed share on a different photo', async () => {
+    let resolveShare!: () => void;
+    const writeText = vi.fn(() => new Promise<void>(resolve => { resolveShare = resolve; }));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    history.mockResolvedValueOnce({ items: [photo('two', 2), photo('one', 1)], hasMore: false });
+    await act(async () => { render(<MediaViewerModal {...props} />); });
+    await act(async () => { fireEvent.click(screen.getByLabelText('shareMedia')); });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await act(async () => resolveShare());
+    expect(screen.queryByText('shareSucceeded')).toBeNull();
+  });
+
+  it('does not overwrite the clipboard with a stale share when signing finishes after a swipe', async () => {
+    let finish!: () => void;
+    const writeText = vi.fn();
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    download.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ url: 'https://media.example/old' });
+    }));
+    history.mockResolvedValueOnce({ items: [photo('two', 2), photo('one', 1)], hasMore: false });
+    await act(async () => { render(<MediaViewerModal {...props} />); });
+    fireEvent.click(screen.getByLabelText('shareMedia'));
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await act(async () => { fireEvent.click(screen.getByLabelText('shareMedia')); });
+    await act(async () => finish());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('https://media.example/fresh');
+  });
+
+  it('offers retry when an active photo stalls without a load or error event', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => { render(<MediaViewerModal {...props} historyEnabled={false} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(screen.queryByText('imageLoadFailed')).toBeTruthy();
+      await act(async () => { fireEvent.click(screen.getByText('retry')); });
+      expect(screen.getByAltText('Photo').getAttribute('src')).toBe('https://media.example/fresh');
+      fireEvent.load(screen.getByAltText('Photo'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(screen.queryByText('imageLoadFailed')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not join a photo outside the history window to unrelated recent photos', async () => {
     history.mockResolvedValueOnce({ items: [photo('recent', 15)], hasMore: true, nextCursor: 'older' });
     await act(async () => { render(<MediaViewerModal {...props} createdAt={photo('one', 1).createdAt} />); });
