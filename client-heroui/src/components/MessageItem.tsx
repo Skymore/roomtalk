@@ -13,7 +13,9 @@ import {
   DropdownItem,
 } from "@heroui/react";
 import { Icon } from "@iconify/react";
-import { Check, Copy, Ellipsis, LoaderCircle, Reply, RotateCcw } from 'lucide-react';
+import { Copy, CornerDownRight, LoaderCircle, Pencil, RefreshCw, Reply, RotateCcw, Square, TextSelect, ThumbsDown, ThumbsUp, Trash2, Volume2 } from 'lucide-react';
+import { MessageActionMenu, type MessageAction } from './MessageActionMenu';
+import { useMessagePress } from '../hooks/useMessagePress';
 import { clientId, getAudioTranscription, getMediaDownloadUrl, requestAudioTranscription, sendA2UIAction } from "../utils/socket";
 import { formatPercentage, formatTime, formatUsdCost } from "../utils/formatters";
 import { A2UIActionEvent, AudioTranscription, Message, MessageMediaAsset, MessageReactionType, RoomMemberRole, RoomPermissions } from "../utils/types";
@@ -343,7 +345,6 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const isAI = message.messageType === 'ai' || message.clientId === 'ai_assistant';
   const isMine = !isAI && message.clientId === clientId;
   const isTouchDevice = useIsTouchDevice();
-  const replyGesture = React.useRef<{ x: number; y: number } | null>(null);
   const [mediaError, setMediaError] = React.useState(false);
   const [isMediaElementLoading, setIsMediaElementLoading] = React.useState(false);
   const [mediaLoadAttempt, setMediaLoadAttempt] = React.useState(0);
@@ -379,6 +380,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const isFailed = message.deliveryStatus === 'failed';
   // A temporary message ID cannot be resolved by the server as a quote.
   const canReply = !isInteractionDisabled && !isStreaming && !isPending && !isFailed;
+  const menu = useMessagePress(isInteractionDisabled, canReply && (isText || isAI) ? () => onReply(message) : undefined);
   const queuedInput = message.codeAgentQueuedInput;
   const isQueuedInput = Boolean(queuedInput && queuedInput.state !== 'started');
   const canControlQueuedInput = isMine && queuedInput?.state === 'queued';
@@ -391,7 +393,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     && Boolean(onRetryDelivery);
   const canBeEdited = isText || (message.messageType === 'ai' && message.status !== 'streaming');
   const sentAt = Date.parse(message.timestamp);
-  const isWithinMutationWindow = Number.isFinite(sentAt) && Date.now() - sentAt <= 24 * 60 * 60 * 1000;
+  const isWithinMutationWindow = !isPending && !isFailed && Number.isFinite(sentAt) && Date.now() - sentAt <= 24 * 60 * 60 * 1000;
   const canEditMessage = onStartEdit && !isInteractionDisabled && !isQueuedInput && canBeEdited && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canEditAnyMessage));
   const canDeleteMessage = onDeleteMessage && !isInteractionDisabled && !isQueuedInput && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canDeleteAnyMessage));
   const { t, i18n } = useTranslation();
@@ -453,11 +455,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       ].filter(Boolean)
     : [];
   const messageDetails = [
-    (!isAI || turnGrouped) && formatTime(message.timestamp, i18n.language),
     isStreaming && t('typing'),
-    isPending && t('messageSending'),
     isFailed && (message.deliveryError || t('messageFailedToSend')),
-    aiMetadataParts.join(' · '),
   ].filter(Boolean).join(' • ');
   const replyReference = !isAI && message.replyTo ? (
     <ReplyReference replyTo={message.replyTo} roomId={message.roomId} onJumpToMessage={onJumpToMessage} isInteractionDisabled={isInteractionDisabled} />
@@ -1010,19 +1009,6 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               </span>
             </span>
           )}
-          {showsDeliveryRetry && message.localMediaPreviewUrl && (
-            <button
-              type="button"
-              aria-label={t('retry')}
-              className="absolute inset-0 flex items-center justify-center bg-black/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
-              onClick={() => onRetryDelivery?.(message)}
-              disabled={isInteractionDisabled || roomPermissions?.canPost !== true}
-            >
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-danger-600 text-white shadow-lg">
-                <RotateCcw className="h-5 w-5" />
-              </span>
-            </button>
-          )}
         </div>
       );
     } else if (displayMediaUrl && isAudio) {
@@ -1130,14 +1116,13 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     }
   }
 
-  const copyLabel = copyStatus === 'success' ? t('copied') : copyStatus === 'error' ? t('copyFailed') : isImage ? t('copyImage') : t('copy');
   const handleCopyMessage = async () => {
     if (interactionDisabledRef.current) return;
     const success = isImage
       ? imageRef.current
         ? await copyImageToClipboard(imageRef.current)
         : false
-      : await navigator.clipboard.writeText(message.content).then(() => true).catch((error) => {
+      : await navigator.clipboard?.writeText(message.content).then(() => true).catch((error) => {
         console.error("Failed to copy message:", error);
         return false;
       });
@@ -1229,6 +1214,49 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     );
   };
 
+  const actions: MessageAction[] = [];
+  if (menu.anchor && !isInteractionDisabled) {
+    if (!isMedia || isImage) {
+      actions.push({
+        label: isImage ? t('copyImage') : t('copy'), icon: Copy, run: handleCopyMessage,
+        disabled: isMedia && (!displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME),
+      });
+    }
+    if (canReply) actions.push({ label: t('replyToMessage'), icon: Reply, run: () => onReply(message) });
+    if (isMine && isQueuedInput) {
+      if (onEditQueuedMessage) actions.push({ label: t('edit'), icon: Pencil, run: () => onEditQueuedMessage(message.id), disabled: !canControlQueuedInput });
+      if (onSteerQueuedMessage) actions.push({ label: t('codeAgentSteerInstead'), icon: CornerDownRight, run: () => onSteerQueuedMessage(message.id), disabled: !canSteerQueuedInput });
+      if (onCancelQueuedMessage) actions.push({ label: t('codeAgentCancelQueued'), icon: Trash2, run: () => onCancelQueuedMessage(message.id), disabled: !canControlQueuedInput, danger: true });
+    }
+    if (canEditMessage) actions.push({ label: t('edit'), icon: Pencil, run: () => onStartEdit?.(message.id) });
+    if (showsDeliveryRetry) actions.push({ label: t('retry'), icon: RotateCcw, run: () => onRetryDelivery?.(message), disabled: roomPermissions?.canPost !== true });
+    if (isAI && !isStreaming && onRefreshAI) actions.push({ label: t('retry'), icon: RefreshCw, run: handleRefreshAIClick });
+    if (isAI && !isStreaming && message.content.trim()) {
+      actions.push({ label: t(speech.isSpeaking ? 'stopReadingAloud' : 'readAloud'), icon: speech.isSpeaking ? Square : Volume2, run: speech.toggleSpeech });
+    }
+    if ((isText || isAI) && message.content.trim()) {
+      const body = menu.anchor.element;
+      actions.push({ label: t('selectText'), icon: TextSelect, run: () => {
+        const text = body.querySelector<HTMLElement>('[data-message-text]');
+        if (!text) return;
+        text.classList.add('roomtalk-select-text');
+        window.getSelection()?.selectAllChildren(text);
+        const release = () => {
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed && selection.containsNode(text, true)) return;
+          text.classList.remove('roomtalk-select-text');
+          document.removeEventListener('selectionchange', release);
+        };
+        document.addEventListener('selectionchange', release);
+      } });
+    }
+    if (onSetReaction && !isPending && !isFailed) {
+      actions.push({ label: t(liked ? 'cancelLike' : 'like'), icon: ThumbsUp, active: liked, run: toggleLike });
+      actions.push({ label: t(disliked ? 'cancelDislike' : 'dislike'), icon: ThumbsDown, active: disliked, run: toggleDislike });
+    }
+    if (canDeleteMessage) actions.push({ label: t('delete'), icon: Trash2, danger: true, run: () => onDeleteMessage?.(message.id) });
+  }
+
   if (isCodeAgentEvent) {
     return (
       <div
@@ -1261,26 +1289,12 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       role="article"
       aria-labelledby={accessibilityLabelId}
       aria-busy={isStreaming || isPending}
-      tabIndex={-1}
+      tabIndex={isInteractionDisabled ? -1 : 0}
+      aria-haspopup={isInteractionDisabled ? undefined : 'menu'}
+      aria-expanded={Boolean(menu.anchor)}
       data-continuation={continuesSender || undefined}
       data-speaker={isAI ? 'assistant' : isMine ? 'self' : 'member'}
-      onTouchStart={event => {
-        const point = event.touches[0];
-        const canSwipe = event.touches.length === 1 && canReply
-          && (isText || isAI) && point.clientX > 24
-          && !(event.target as Element).closest('button, a, input, textarea, pre, table, [role="button"]');
-        replyGesture.current = canSwipe ? { x: point.clientX, y: point.clientY } : null;
-      }}
-      onTouchCancel={() => { replyGesture.current = null; }}
-      onTouchEnd={event => {
-        const start = replyGesture.current;
-        replyGesture.current = null;
-        if (!start || !canReply || event.touches.length > 0) return;
-        const point = event.changedTouches[0];
-        if (point.clientX - start.x >= 55 && Math.abs(point.clientY - start.y) < 25 && !window.getSelection()?.toString()) {
-          onReply(message);
-        }
-      }}
+      {...menu.handlers}
       className={`group flex w-full items-start ${isMine ? 'justify-end' : 'justify-start'}`}
     >
       <span id={accessibilityLabelId} className="sr-only">{accessibilityLabel}</span>
@@ -1307,12 +1321,17 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               {displayName}
             </span>
             {namedAssistant && <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold leading-3 tracking-wide text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>}
-            {isAI && <time className="shrink-0 text-[11px] text-[#6b6963] dark:text-[#b0aea5]">{formatTime(message.timestamp, i18n.language)}</time>}
           </div>
         )}
 
+        {isPending && isMine && (
+          <span className="absolute right-full top-1/2 mr-2 -translate-y-1/2 text-default-500">
+            <LoaderCircle aria-hidden className="size-3.5 motion-safe:animate-spin" />
+            <span className="sr-only">{t('messageSending')}</span>
+          </span>
+        )}
         {/* Container for bubble/image */}
-        <div className={`relative min-w-0 max-w-full ${isAI ? 'w-full' : 'w-fit'}`}>
+        <div data-message-body className={`relative min-w-0 max-w-full ${isAI ? 'w-full' : 'w-fit'}`}>
           {isMedia ? (
             <div className="w-fit max-w-full">
               {replyReference}
@@ -1368,7 +1387,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               >
                 <div className="min-w-0 max-w-full px-3 py-1.5">
                   {replyReference}
-                  <div className="max-w-full overflow-hidden whitespace-pre-wrap break-words text-sm leading-6">
+                  <div data-message-text className="max-w-full overflow-hidden whitespace-pre-wrap break-words text-sm leading-6">
                     <div className="max-w-full overflow-x-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>
                       <React.Suspense fallback={
                         <div className="whitespace-pre-wrap break-words">
@@ -1435,229 +1454,30 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
             </>
           )}
         </div>
-        <div
-          className={`mt-0.5 flex min-h-8 max-w-full flex-wrap items-center md:min-h-5 ${isMine ? 'justify-end' : 'justify-start'}`}
-        >
-            {isMine && isQueuedInput && (
-              <span className="mr-1 inline-flex items-center gap-1 text-tiny font-medium text-[#87867f] dark:text-[#b0aea5]">
-                <Icon icon="lucide:list-end" width={12} height={12} />
-                {queuedInput?.state === 'steering' ? t('codeAgentSteeringConversation') : t('codeAgentQueued')}
-              </span>
-            )}
-            {/* Timestamp */}
-            <span className="mr-1 max-w-full text-tiny text-[#5e5d59] dark:text-[#b0aea5]">
-              {messageDetails}
-            </span>
-
-            {likeCount > 0 && (
-              <Button
-                size="sm"
-                variant={liked ? 'flat' : 'light'}
-                aria-label={`${t('like')} ${likeCount}`}
-                aria-pressed={liked}
-                data-testid={`message-reaction-like-${message.id}`}
-                className={`mr-0.5 h-8 min-w-10 gap-1 px-2 text-xs md:h-6 ${liked ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
-                onPress={toggleLike}
-                isDisabled={isInteractionDisabled || !onSetReaction}
-              >
-                <Icon icon="lucide:thumbs-up" className="h-3.5 w-3.5" />
-                <span>{likeCount}</span>
-              </Button>
-            )}
-            {dislikeCount > 0 && (
-              <Button
-                size="sm"
-                variant={disliked ? 'flat' : 'light'}
-                aria-label={`${t('dislike')} ${dislikeCount}`}
-                aria-pressed={disliked}
-                data-testid={`message-reaction-dislike-${message.id}`}
-                className={`mr-0.5 h-8 min-w-10 gap-1 px-2 text-xs md:h-6 ${disliked ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
-                onPress={toggleDislike}
-                isDisabled={isInteractionDisabled || !onSetReaction}
-              >
-                <Icon icon="lucide:thumbs-down" className="h-3.5 w-3.5" />
-                <span>{dislikeCount}</span>
-              </Button>
-            )}
-
-            <div className={`flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity md:opacity-55 md:group-hover:opacity-100 md:group-focus-within:opacity-100 ${isMine ? 'ml-1' : 'order-first mr-1'}`}>
-              {isMine && isQueuedInput && (
-                <Dropdown placement="top-end" shouldCloseOnScroll={false}>
-                  <DropdownTrigger>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="light"
-                      aria-label={t('codeAgentQueuedActions')}
-                      className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
-                      isDisabled={isInteractionDisabled}
-                    >
-                      <Ellipsis className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                    </Button>
-                  </DropdownTrigger>
-                  <DropdownMenu aria-label={t('codeAgentQueuedActions')}>
-                    <DropdownItem
-                      key="edit-queued"
-                      startContent={<Icon icon="lucide:pencil" />}
-                      onPress={() => {
-                        if (!isInteractionDisabled) onEditQueuedMessage?.(message.id);
-                      }}
-                      isDisabled={isInteractionDisabled || !canControlQueuedInput}
-                    >
-                      {t('editMessage')}
-                    </DropdownItem>
-                    <DropdownItem
-                      key="steer-queued"
-                      startContent={<Icon icon="lucide:corner-down-right" />}
-                      onPress={() => {
-                        if (!isInteractionDisabled) onSteerQueuedMessage?.(message.id);
-                      }}
-                      isDisabled={isInteractionDisabled || !canSteerQueuedInput}
-                    >
-                      {t('codeAgentSteerInstead')}
-                    </DropdownItem>
-                    <DropdownItem
-                      key="cancel-queued"
-                      color="danger"
-                      className="text-danger"
-                      startContent={<Icon icon="lucide:trash-2" />}
-                      onPress={() => {
-                        if (!isInteractionDisabled) onCancelQueuedMessage?.(message.id);
-                      }}
-                      isDisabled={isInteractionDisabled || !canControlQueuedInput}
-                    >
-                      {t('codeAgentCancelQueued')}
-                    </DropdownItem>
-                  </DropdownMenu>
-                </Dropdown>
-              )}
-              <span className="sr-only" role={copyStatus === 'error' ? 'alert' : 'status'} aria-atomic="true">
-                {copyStatus === 'success' ? t('copied') : copyStatus === 'error' ? t('copyFailed') : ''}
-              </span>
-              <Tooltip
-                content={copyLabel}
-                placement="top"
-                size="sm"
-                delay={500}
-                classNames={tooltipClassNames}
-                isDisabled={isTouchDevice}
-              >
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={copyLabel}
-                  className={`h-9 w-9 min-w-9 md:h-7 md:w-7 md:min-w-7 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
-                  onPress={handleCopyMessage}
-                  isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
-                >
-                  {copyStatus === 'success' ? <Check className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <Copy className="h-3.5 w-3.5 md:h-3 md:w-3" />}
-                </Button>
-              </Tooltip>
-              <Tooltip content={t('replyToMessage')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={t('replyToMessage')}
-                  className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
-                  onPress={() => onReply(message)}
-                  isDisabled={!canReply}
-                >
-                  <Reply className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                </Button>
-              </Tooltip>
-              {showsDeliveryRetry && (
-                <Tooltip content={t('retry')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="light"
-                    aria-label={t('retry')}
-                    className="h-9 w-9 min-w-9 text-danger-600 dark:text-danger-300 md:h-7 md:w-7 md:min-w-7"
-                    onPress={() => onRetryDelivery?.(message)}
-                    isDisabled={isInteractionDisabled || roomPermissions?.canPost !== true}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                  </Button>
-                </Tooltip>
-              )}
-              {(onStartEdit || onDeleteMessage || onSetReaction || onRefreshAI) && <Dropdown placement="top-end" shouldCloseOnScroll={false}>
-                <DropdownTrigger>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="light"
-                    aria-label={t('moreActions')}
-                    className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
-                    isDisabled={isInteractionDisabled}
-                  >
-                    <Ellipsis className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                  </Button>
-                </DropdownTrigger>
-                <DropdownMenu aria-label={t('moreActions')}>
-                  {isAI && !isStreaming && message.content.trim() ? (
-                    <DropdownItem
-                      key="read-aloud"
-                      startContent={<Icon icon={speech.isSpeaking ? 'lucide:square' : 'lucide:volume-2'} />}
-                      onPress={speech.toggleSpeech}
-                    >
-                      {t(speech.isSpeaking ? 'stopReadingAloud' : 'readAloud')}
-                    </DropdownItem>
-                  ) : null}
-                  {canEditMessage ? (
-                    <DropdownItem
-                      key="edit"
-                      startContent={<Icon icon="lucide:pencil" />}
-                      onPress={() => onStartEdit?.(message.id)}
-                    >
-                      {t('editMessage')}
-                    </DropdownItem>
-                  ) : null}
-                  {isAI && !isStreaming && onRefreshAI ? (
-                    <DropdownItem
-                      key="retry-ai"
-                      startContent={<Icon icon="lucide:refresh-cw" />}
-                      onPress={handleRefreshAIClick}
-                    >
-                      {t('retry')}
-                    </DropdownItem>
-                  ) : null}
-                  <DropdownItem
-                    key="like"
-                    startContent={<Icon icon="lucide:thumbs-up" />}
-                    onPress={toggleLike}
-                    className={liked ? "text-[#c96442] dark:text-[#d97757]" : ""}
-                    isDisabled={isInteractionDisabled || !onSetReaction}
-                  >
-                    {liked ? t('cancelLike') : t('like')}
-                  </DropdownItem>
-                  <DropdownItem
-                    key="dislike"
-                    startContent={<Icon icon="lucide:thumbs-down" />}
-                    onPress={toggleDislike}
-                    className={disliked ? "text-[#c96442] dark:text-[#d97757]" : ""}
-                    isDisabled={isInteractionDisabled || !onSetReaction}
-                  >
-                    {disliked ? t('cancelDislike') : t('dislike')}
-                  </DropdownItem>
-                  {canDeleteMessage ? (
-                    <DropdownItem
-                      key="delete"
-                      color="danger"
-                      className="text-danger"
-                      startContent={<Icon icon="lucide:trash-2" />}
-                      onPress={() => onDeleteMessage?.(message.id)}
-                    >
-                      {t('deleteMessage')}
-                    </DropdownItem>
-                  ) : null}
-                </DropdownMenu>
-              </Dropdown>}
-              {speech.error && <span role="alert" className="text-xs text-danger">{t(`readAloudError_${speech.error}`)}</span>}
-            </div>
-        </div>
+        {(messageDetails || (isMine && isQueuedInput) || likeCount > 0 || dislikeCount > 0 || speech.error) && (
+          <div className="mt-1 flex max-w-full flex-wrap items-center gap-2 text-xs text-[#6b6963] dark:text-[#b0aea5]">
+            {isMine && isQueuedInput && <span>{t(queuedInput?.state === 'steering' ? 'codeAgentSteeringConversation' : 'codeAgentQueued')}</span>}
+            {messageDetails && <span className={isFailed ? 'text-danger' : undefined}>{messageDetails}</span>}
+            {likeCount > 0 && <span data-testid={`message-reaction-like-${message.id}`} aria-label={`${t('like')} ${likeCount}`} className={`inline-flex items-center gap-1 ${liked ? 'text-[#ba5535]' : ''}`}><ThumbsUp size={13} />{likeCount}</span>}
+            {dislikeCount > 0 && <span data-testid={`message-reaction-dislike-${message.id}`} aria-label={`${t('dislike')} ${dislikeCount}`} className={`inline-flex items-center gap-1 ${disliked ? 'text-[#ba5535]' : ''}`}><ThumbsDown size={13} />{dislikeCount}</span>}
+            {speech.error && <span role="alert" className="text-danger">{t(`readAloudError_${speech.error}`)}</span>}
+          </div>
+        )}
+        {copyStatus !== 'idle' && (
+          <span role={copyStatus === 'error' ? 'alert' : 'status'} className="pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-lg bg-[#373737] px-3 py-1.5 text-xs text-white">
+            {copyStatus === 'success' ? t('copied') : t('copyFailed')}
+          </span>
+        )}
       </div>
+      {menu.anchor && actions.length > 0 && (
+        <MessageActionMenu
+          anchor={menu.anchor}
+          actions={actions}
+          label={t('moreActions')}
+          details={aiMetadataParts.join(' · ')}
+          onClose={menu.close}
+        />
+      )}
 
       <MediaViewerModal
         isOpen={isMediaViewerOpen && canOpenMediaViewer}

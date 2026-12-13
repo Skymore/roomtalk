@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { createRoomViaApi, openRoomFromCard, openRoomsPage, seedClient } from './helpers';
+import { createRoomViaApi, holdMessage, openRoomFromCard, openRoomsPage, seedClient } from './helpers';
 
 test.use({ serviceWorkers: 'block', timezoneId: 'America/Los_Angeles' });
 
@@ -46,10 +46,16 @@ test('finds a chat day without loading the full transcript, previews a photo and
   await expect(timeline.getByText('Next day')).toBeVisible();
   await expect(timeline.getByText('A spring walk')).toBeInViewport();
   expect(calls).toEqual(['calendar', day]);
+  await holdMessage(timeline.locator('[data-message-id="photo"]'));
+  await expect(page.getByRole('menuitem', { name: 'Copy Image' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Reply' })).toBeVisible();
+  await expect(page.getByTestId('media-viewer-stage')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await button('Open media viewer').tap();
   await expect(page.getByTestId('media-viewer-stage')).toBeVisible();
   await page.getByRole('dialog', { name: 'Images & videos' }).getByRole('button', { name: 'Close', exact: true }).tap();
-  await timeline.locator('[data-message-id="original"]').getByRole('button', { name: 'Reply', exact: true }).tap();
+  await holdMessage(timeline.locator('[data-message-id="original"]'));
+  await page.getByRole('menuitem', { name: 'Reply', exact: true }).tap();
   await expect(button('Cancel reply')).toBeVisible();
   await expect(timeline.getByText('A spring walk')).toBeVisible();
 });

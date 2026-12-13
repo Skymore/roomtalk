@@ -490,6 +490,17 @@ describe('MessageList optimistic messages', () => {
     expect(messageRenderMock).toHaveBeenCalledWith(second.id);
   });
 
+  it('centers time at the first message, after a five-minute gap and at local midnight regardless of sender', async () => {
+    const { container } = render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);
+    const messages = ['23:45:00', '23:49:59', '23:54:59', '23:58:00', '00:00:05'].map((time, index) => message({
+      id: 'time-' + index, clientId: index === 1 ? 'another' : 'sender',
+      timestamp: new Date((index < 4 ? '2026-06-01' : '2026-06-02') + 'T' + time).toISOString(),
+    }));
+    await resolveNextHistory({ roomId: 'room-1', messages, snapshotSeq: 5, hasMore: false, mode: 'replace' });
+    await waitFor(() => expect(Array.from(container.querySelectorAll<HTMLTimeElement>('.roomtalk-timeline > time'), el => el.dateTime))
+      .toEqual([messages[0].timestamp, messages[2].timestamp, messages[4].timestamp]));
+  });
+
   it('shows pending messages and replaces matching server messages without duplicates', async () => {
     const ref = createRef<MessageListHandle>();
     render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);

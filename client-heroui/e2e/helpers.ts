@@ -129,6 +129,20 @@ export async function sendTextMessage(page: Page, text: string) {
   await expectMessage(page, text).toBeVisible({ timeout: 10000 });
 }
 
+export async function holdMessage(item: Locator) {
+  const bubble = item.locator('[data-message-body]');
+  await bubble.scrollIntoViewIfNeeded();
+  await bubble.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    const point = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    element.dispatchEvent(Object.assign(new Event('touchstart', { bubbles: true }), { touches: [point] }));
+  });
+  await expect(item.page().getByRole('menu')).toBeVisible();
+  await bubble.evaluate(element => {
+    element.dispatchEvent(Object.assign(new Event('touchend', { bubbles: true }), { touches: [], changedTouches: [] }));
+  });
+}
+
 export function messageItem(page: Page, text: string): Locator {
   return page.getByTestId('message-item').filter({ hasText: text }).first();
 }
@@ -139,9 +153,8 @@ export function expectMessage(page: Page, text: string) {
 
 export async function editMessage(page: Page, originalText: string, updatedText: string, askAI = false) {
   const item = messageItem(page, originalText);
-  await item.hover();
-  await item.getByLabel('More', { exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Edit Message' }).click();
+  await item.locator('[data-message-body]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit Message' });
   await expect(dialog).toBeVisible();
   await dialog.getByPlaceholder('Enter your message').fill(updatedText);
@@ -152,9 +165,8 @@ export async function editMessage(page: Page, originalText: string, updatedText:
 
 export async function deleteMessage(page: Page, text: string) {
   const item = messageItem(page, text);
-  await item.hover();
-  await item.getByLabel('More', { exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Delete Message' }).click();
+  await item.locator('[data-message-body]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm Deletion' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();

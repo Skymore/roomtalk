@@ -75,6 +75,9 @@ vi.mock('./A2UIRenderer', () => ({
   ),
 }));
 
+const openMenu = () => fireEvent.contextMenu(screen.getByTestId('message-item'));
+const action = (name: string) => screen.getByRole('menuitem', { name });
+
 const message = {
   id: 'reply',
   clientId: 'sender',
@@ -141,7 +144,7 @@ describe('MessageItem replies', () => {
     document.getElementById('root')?.remove();
   });
 
-  it('keeps copy and reply beside more on touch screens before and after a reaction', async ({ onTestFinished }) => {
+  it('keeps actions off the timeline and opens them by long press or keyboard', async ({ onTestFinished }) => {
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query.includes('pointer: coarse'),
       addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(),
@@ -156,34 +159,61 @@ describe('MessageItem replies', () => {
     const onReply = vi.fn();
     const props = { roomPermissions: null, onStartEdit: vi.fn(), onDeleteMessage: vi.fn(), onReply };
     const { rerender } = render(<MessageItem message={message} {...props} />);
-    const copy = screen.getByRole('button', { name: 'copy' });
-    const reply = screen.getByRole('button', { name: 'replyToMessage' });
-    const more = screen.getByRole('button', { name: 'moreActions' });
-    fireEvent.click(copy);
+    const body = screen.getByText('follow up');
+    expect(screen.queryByRole('button', { name: 'copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'replyToMessage' })).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.touchStart(body, { touches: [{ clientX: 70, clientY: 70 }] });
+      act(() => vi.advanceTimersByTime(400));
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.touchMove(body, { touches: [{ clientX: 70, clientY: 46 }] });
+      act(() => vi.advanceTimersByTime(100));
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.touchStart(body, { touches: [{ clientX: 70, clientY: 70 }] });
+      act(() => vi.advanceTimersByTime(450));
+      fireEvent.touchEnd(body);
+      expect(action('replyToMessage')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(action('copy'));
     expect(writeText).toHaveBeenCalledWith(message.content);
-    await screen.findByRole('button', { name: 'copied' });
-    fireEvent.click(reply);
-    expect(onReply).toHaveBeenCalledWith(message);
+    await screen.findByText('copied');
+    expect(screen.queryByRole('menu')).toBeNull();
     rerender(<MessageItem message={{ ...message, reactions: [{ type: 'like', clientId: 'other' }] }} {...props} />);
-    expect(screen.getByRole('button', { name: 'copied' })).toBe(copy);
-    expect(screen.getByRole('button', { name: 'replyToMessage' })).toBe(reply);
-    expect(screen.getByRole('button', { name: 'moreActions' })).toBe(more);
-    fireEvent.click(more);
-    await screen.findByRole('menu');
-    expect(screen.queryByRole('menuitem', { name: /replyToMessage|copy/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('article'), { key: 'F10', shiftKey: true });
+    fireEvent.click(action('replyToMessage'));
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: message.id }));
   });
 
-  it.each(['pending', 'failed'] as const)('keeps Reply visible but unavailable for a %s local message until saved', state => {
+  it.each(['pending', 'failed'] as const)('hides Reply for a %s local message until saved', state => {
     const onReply = vi.fn();
     const props = { roomPermissions: null, onStartEdit: vi.fn(), onDeleteMessage: vi.fn(), onReply };
     const { rerender } = render(<MessageItem {...props} message={{ ...message, id: 'temp-local', deliveryStatus: state }} />);
-    const reply = screen.getByRole('button', { name: 'replyToMessage' }) as HTMLButtonElement;
-    expect(reply.disabled).toBe(true);
-    fireEvent.click(reply);
+    openMenu();
+    expect(screen.queryByRole('menuitem', { name: 'replyToMessage' })).toBeNull();
     expect(onReply).not.toHaveBeenCalled();
     rerender(<MessageItem {...props} message={message} />);
-    fireEvent.click(screen.getByRole('button', { name: 'replyToMessage' }));
+    fireEvent.click(action('replyToMessage'));
     expect(onReply).toHaveBeenCalledWith(message);
+  });
+
+  it('ignores WebKit auto-selection on right click but preserves an existing selection', () => {
+    render(<MessageItem message={message} roomPermissions={null} onReply={vi.fn()} />);
+    const target = screen.getByText('follow up');
+    const selection = window.getSelection()!;
+    fireEvent.mouseDown(target, { button: 2 });
+    selection.selectAllChildren(target);
+    fireEvent.contextMenu(target);
+    expect(selection.toString()).toBe('');
+    fireEvent.keyDown(action('copy'), { key: 'Escape' });
+    selection.selectAllChildren(target);
+    fireEvent.mouseDown(target, { button: 2 });
+    fireEvent.contextMenu(target);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(selection.toString()).toBe('follow up');
+    selection.removeAllRanges();
   });
 
   it('shows the quoted text as a link without a redundant sender line', () => {
@@ -206,7 +236,8 @@ describe('MessageItem replies', () => {
     expect(onJumpToMessage).toHaveBeenCalledWith('quoted');
     expect(onReply).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByLabelText('replyToMessage'));
+    openMenu();
+    fireEvent.click(action('replyToMessage'));
     expect(onReply).toHaveBeenCalledWith(message);
   });
 
@@ -252,20 +283,22 @@ describe('MessageItem replies', () => {
       onReply: vi.fn(),
     };
     const rendered = render(<MessageItem {...props} message={message} />);
-    fireEvent.click(screen.getByLabelText('moreActions'));
-    expect(await screen.findByText('like')).toBeTruthy();
+    openMenu();
+    expect(action('copy')).toBeTruthy();
     expect(screen.queryByText('readAloud')).toBeNull();
     rendered.unmount();
 
     const reply = { ...message, messageType: 'ai' as const, content: '你好。Hello.' };
     const ai = render(<MessageItem {...props} message={{ ...reply, status: 'streaming' }} />);
-    expect((screen.getByRole('button', { name: 'moreActions' }) as HTMLButtonElement).disabled).toBe(false);
+    openMenu();
+    expect(screen.queryByText('readAloud')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     ai.rerender(<MessageItem {...props} message={reply} />);
-    fireEvent.click(screen.getByRole('button', { name: 'moreActions' }));
+    openMenu();
     fireEvent.click(await screen.findByText('readAloud'));
     expect(synthesis.speak).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: 'moreActions' }));
+    openMenu();
     fireEvent.click(await screen.findByText('stopReadingAloud'));
     expect(synthesis.cancel).toHaveBeenCalledTimes(1);
   });
@@ -307,7 +340,7 @@ describe('MessageItem replies', () => {
       />
     );
 
-    fireEvent.click(screen.getByLabelText('moreActions'));
+    openMenu();
     fireEvent.click(await screen.findByText('like'));
     expect(onSetReaction).toHaveBeenLastCalledWith(message.id, 'like');
 
@@ -330,8 +363,8 @@ describe('MessageItem replies', () => {
 
     const visibleReaction = screen.getByTestId(`message-reaction-like-${message.id}`);
     expect(visibleReaction.textContent).toContain('2');
-    expect(visibleReaction.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(visibleReaction);
+    openMenu();
+    fireEvent.click(action('cancelLike'));
     expect(onSetReaction).toHaveBeenLastCalledWith(message.id, null);
   });
 
@@ -387,14 +420,14 @@ describe('MessageItem replies', () => {
 
     const failed: Message = { ...pending, deliveryStatus: 'failed', deliveryError: 'upload failed' };
     rerender(<MessageItem {...props} message={failed} />);
-    const retries = screen.getAllByLabelText('retry');
-    expect(retries).toHaveLength(kind === 'image' ? 2 : 1);
-    fireEvent.click(retries[0]);
+    openMenu();
+    fireEvent.click(action('retry'));
     expect(props.onRetryDelivery).toHaveBeenCalledWith(failed);
 
     cancelRegisteredMediaUpload(clientMessageId);
     rerender(<MessageItem {...props} message={{ ...failed }} />);
-    expect(screen.queryAllByLabelText('retry')).toHaveLength(0);
+    openMenu();
+    expect(screen.queryByRole('menuitem', { name: 'retry' })).toBeNull();
     expect(getMediaDownloadUrlMock).not.toHaveBeenCalled();
   });
 
@@ -474,10 +507,10 @@ describe('MessageItem replies', () => {
       />
     );
 
-    expect(screen.queryByLabelText('editMessage')).toBeNull();
-    expect(screen.queryByLabelText('deleteMessage')).toBeNull();
-    expect((screen.getByLabelText('moreActions') as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByLabelText('replyToMessage') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByLabelText('edit')).toBeNull();
+    expect(screen.queryByLabelText('delete')).toBeNull();
+    openMenu();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('applies a stable sender outline to text message bubbles from clientId', () => {
@@ -524,7 +557,7 @@ describe('MessageItem replies', () => {
     expect(item.getAttribute('data-message-id')).toBe('ai-message');
     expect(screen.getByText('Coco')).toBeTruthy();
     expect(screen.getByText('assistant response')).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('moreActions'));
+    openMenu();
     expect(await screen.findByText('retry')).toBeTruthy();
   });
 
@@ -779,8 +812,8 @@ describe('MessageItem replies', () => {
       />
     );
 
-    expect(screen.queryByLabelText('editMessage')).toBeNull();
-    expect(screen.queryByLabelText('deleteMessage')).toBeNull();
+    expect(screen.queryByLabelText('edit')).toBeNull();
+    expect(screen.queryByLabelText('delete')).toBeNull();
 
     rerender(
       <MessageItem
@@ -805,9 +838,9 @@ describe('MessageItem replies', () => {
       />
     );
 
-    fireEvent.click(screen.getByLabelText('moreActions'));
-    expect(await screen.findByText('editMessage')).toBeTruthy();
-    expect(await screen.findByText('deleteMessage')).toBeTruthy();
+    openMenu();
+    expect(await screen.findByText('edit')).toBeTruthy();
+    expect(await screen.findByText('delete')).toBeTruthy();
   });
 
   it('allows the room owner to delete an AI reply while it is streaming', async () => {
@@ -821,10 +854,10 @@ describe('MessageItem replies', () => {
         onReply={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'moreActions' }));
-    fireEvent.click(await screen.findByText('deleteMessage'));
+    openMenu();
+    fireEvent.click(await screen.findByText('delete'));
     expect(onDeleteMessage).toHaveBeenCalledWith(message.id);
-    expect(screen.queryByText('editMessage')).toBeNull();
+    expect(screen.queryByText('edit')).toBeNull();
   });
 
   it('hides editing and deletion after 24 hours', () => {
@@ -842,9 +875,9 @@ describe('MessageItem replies', () => {
       />
     );
 
-    fireEvent.click(screen.getByLabelText('moreActions'));
-    expect(screen.queryByText('editMessage')).toBeNull();
-    expect(screen.queryByText('deleteMessage')).toBeNull();
+    openMenu();
+    expect(screen.queryByText('edit')).toBeNull();
+    expect(screen.queryByText('delete')).toBeNull();
   });
 
   it('shows queued state and routes queued message actions separately', async () => {
@@ -875,20 +908,20 @@ describe('MessageItem replies', () => {
     );
 
     expect(screen.getByText('codeAgentQueued')).toBeTruthy();
-    expect(screen.queryByLabelText('editMessage')).toBeNull();
-    expect(screen.queryByLabelText('deleteMessage')).toBeNull();
+    expect(screen.queryByLabelText('edit')).toBeNull();
+    expect(screen.queryByLabelText('delete')).toBeNull();
 
-    fireEvent.click(screen.getByLabelText('codeAgentQueuedActions'));
-    fireEvent.click(await screen.findByText('editMessage'));
+    openMenu();
+    fireEvent.click(await screen.findByText('edit'));
     expect(onEditQueuedMessage).toHaveBeenCalledWith('queued-1');
 
     await waitFor(() => expect(screen.queryByText('codeAgentSteerInstead')).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: 'codeAgentQueuedActions' }));
+    openMenu();
     fireEvent.click(await screen.findByText('codeAgentSteerInstead'));
     expect(onSteerQueuedMessage).toHaveBeenCalledWith('queued-1');
 
     await waitFor(() => expect(screen.queryByText('codeAgentCancelQueued')).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: 'codeAgentQueuedActions' }));
+    openMenu();
     fireEvent.click(await screen.findByText('codeAgentCancelQueued'));
     expect(onCancelQueuedMessage).toHaveBeenCalledWith('queued-1');
   });
@@ -921,10 +954,8 @@ describe('MessageItem replies', () => {
       />
     );
 
-    const trigger = screen.getByLabelText('codeAgentQueuedActions') as HTMLButtonElement;
-    expect(trigger.disabled).toBe(true);
-    fireEvent.click(trigger);
-    expect(screen.queryByText('editMessage')).toBeNull();
+    openMenu();
+    expect(screen.queryByRole('menu')).toBeNull();
     expect(onEditQueuedMessage).not.toHaveBeenCalled();
     expect(onSteerQueuedMessage).not.toHaveBeenCalled();
     expect(onCancelQueuedMessage).not.toHaveBeenCalled();
@@ -996,7 +1027,8 @@ describe('MessageItem replies', () => {
       />
     );
 
-    fireEvent.click(screen.getByLabelText('retry'));
+    openMenu();
+    fireEvent.click(action('retry'));
     expect(onRetryDelivery).toHaveBeenCalledWith(failedMessage);
 
     rendered.rerender(
@@ -1010,9 +1042,8 @@ describe('MessageItem replies', () => {
         onReply={vi.fn()}
       />
     );
-    const retry = screen.getByLabelText('retry') as HTMLButtonElement;
-    expect(retry.disabled).toBe(true);
-    fireEvent.click(retry);
+    openMenu();
+    expect(screen.queryByRole('menu')).toBeNull();
     expect(onRetryDelivery).toHaveBeenCalledTimes(1);
 
     rendered.rerender(
@@ -1025,7 +1056,8 @@ describe('MessageItem replies', () => {
         onReply={vi.fn()}
       />
     );
-    expect(screen.queryByLabelText('retry')).toBeNull();
+    openMenu();
+    expect(screen.queryByRole('menuitem', { name: 'retry' })).toBeNull();
   });
 
   it('sends current room AI settings with A2UI actions', async () => {
@@ -1652,7 +1684,10 @@ describe('MessageItem replies', () => {
       />
     );
 
-    expect((await screen.findByLabelText('copyImage')).hasAttribute('disabled')).toBe(false);
+    await screen.findByLabelText('openMediaViewer');
+    openMenu();
+    expect(action('copyImage').hasAttribute('disabled')).toBe(false);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     fireEvent.click(await screen.findByLabelText('openMediaViewer'));
 
     const dialog = await screen.findByRole('dialog', { name: 'mediaViewer' });

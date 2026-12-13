@@ -3,6 +3,7 @@ import {
   createRoomViaApi,
   expectChatRoom,
   expectMessage,
+  holdMessage,
   openRoomFromCard,
   openRoomsPage,
   postMessageViaApi,
@@ -40,18 +41,22 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   const rows = page.getByTestId('message-item');
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(1)).toHaveAttribute('data-continuation', 'true');
+  await expect(rows.last()).toHaveAttribute('aria-busy', 'false');
   const spacing = await rows.evaluateAll(([first, second]) => {
     const a = first.getBoundingClientRect();
     const b = second.getBoundingClientRect();
     return { gap: b.top - a.bottom, height: b.height };
   });
   expect(spacing.gap).toBeCloseTo(4);
-  expect(spacing.height).toBeLessThanOrEqual(76);
+  expect(spacing.height).toBeLessThanOrEqual(48);
+  await expect(page.getByTestId('message-list-scroll').locator('time')).toHaveCount(1);
   for (const action of ['Copy', 'Reply', 'More']) {
-    await expect(rows.first().getByRole('button', { name: action, exact: true })).toBeVisible();
-    await expect(rows.last().getByRole('button', { name: action, exact: true })).toBeVisible();
+    await expect(rows.getByRole('button', { name: action, exact: true })).toHaveCount(0);
   }
-  await rows.first().getByRole('button', { name: 'Reply', exact: true }).click();
+  await holdMessage(rows.first());
+  await expect(page.getByRole('menuitem', { name: 'Copy', exact: true })).toBeInViewport();
+  await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeInViewport();
+  await page.getByRole('menuitem', { name: 'Reply', exact: true }).tap();
   await expect(page.getByLabel('Cancel reply')).toBeVisible();
   await expect(page.getByRole('menu', { includeHidden: true })).toHaveCount(0);
   await sendTextMessage(page, 'Make that seven thirty.');

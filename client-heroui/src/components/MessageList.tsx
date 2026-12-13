@@ -17,7 +17,7 @@ import { AgentTurnItem } from './AgentTurnItem';
 import { readMemoryRoomMessageWindow } from '../utils/messageHistoryCache';
 import { useTranslation } from 'react-i18next';
 import { getRoomAIRequestSettingsForKind, type AIRequestRoomKind } from '../utils/aiRequestSettings';
-import { formatUsdCost } from '../utils/formatters';
+import { formatTime, formatUsdCost } from '../utils/formatters';
 import { addToast, Button, Modal, ModalContent, ModalHeader, ModalBody } from '@heroui/react';
 import { downloadTranscriptHtml, downloadTranscriptZip, type ExportMediaResolver } from '../utils/chatExport';
 import {
@@ -60,12 +60,20 @@ type MessageTimelineItem =
   | { kind: 'message'; message: Message }
   | { kind: 'agent-turn'; turn: RoomAgentTurn; messages: Message[] };
 
+const startsTimeGroup = (previous: MessageTimelineItem | undefined, current: MessageTimelineItem) => {
+  if (!previous) return true;
+  const last = previous.kind === 'message' ? previous.message : previous.messages.at(-1)!;
+  const first = current.kind === 'message' ? current.message : current.messages[0];
+  const before = new Date(last.timestamp);
+  const after = new Date(first.timestamp);
+  return after.getTime() - before.getTime() >= 5 * 60_000 || after.toDateString() !== before.toDateString();
+};
+
 const continuesSender = (previous: MessageTimelineItem | undefined, current: Message) => {
   if (previous?.kind !== 'message' || current.messageType !== 'text' || current.replyTo) return false;
   const last = previous.message;
   if (last.messageType !== 'text' || last.clientId !== current.clientId || last.username !== current.username) return false;
-  const elapsed = Date.parse(current.timestamp) - Date.parse(last.timestamp);
-  return elapsed >= 0 && elapsed < 3 * 60_000;
+  return Date.parse(current.timestamp) >= Date.parse(last.timestamp);
 };
 
 export const buildMessageTimeline = (
@@ -227,7 +235,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   onRoomDeleted,
   onRoomAccessDenied,
 }, ref) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // generate a stable ID for the scroll container
   const scrollContainerId = `message-list-scroll-${roomId}`;
   const canManageCodeAgentMode = Boolean(roomPermissions?.canManageRoom);
@@ -1472,20 +1480,32 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
             {!isLoading && messages.length > 0 && (
               <div ref={timelineRef} className="roomtalk-timeline flex flex-col space-y-2">
                 {timelineItems.map((item, index) => {
-                  if (item.kind === 'agent-turn') {
-                    if (presentation === 'personal-agent') return <PersonalAgentTurn key={`turn:${item.turn.id}`} clientId={clientId} transcript={messages} busy={room?.codeAgentStatus==='running'} onChoice={onSendPersonalChoice} onOpenWorkspace={onOpenPersonalWorkspace} canInteract={canUseRetainedRoomAccess} turn={item.turn} messages={item.messages} desktopSteps={desktopSteps.filter(step=>step.turnId===item.turn.id)} liveDesktopStepId={desktopSteps.at(-1)?.id} onOpenComputer={onOpenPersonalComputer} renderMessage={renderMessage} />;
-                    return (
-                      <AgentTurnItem
-                        key={`turn:${item.turn.id}`}
-                        turn={item.turn}
-                        messages={item.messages}
-                        renderAgentMessage={renderAgentMessage}
-                        renderStandaloneMessage={renderMessage}
-                        onRestoreCheckpoint={roomPermissions?.canManageRoom ? handleRestoreAgentCheckpoint : undefined}
-                      />
+                  const previous = timelineItems[index - 1];
+                  const first = item.kind === 'message' ? item.message : item.messages[0];
+                  if (presentation === 'personal-agent') {
+                    return item.kind === 'message' ? renderMessage(item.message) : (
+                      <PersonalAgentTurn key={`turn:${item.turn.id}`} clientId={clientId} transcript={messages} busy={room?.codeAgentStatus==='running'} onChoice={onSendPersonalChoice} onOpenWorkspace={onOpenPersonalWorkspace} canInteract={canUseRetainedRoomAccess} turn={item.turn} messages={item.messages} desktopSteps={desktopSteps.filter(step=>step.turnId===item.turn.id)} liveDesktopStepId={desktopSteps.at(-1)?.id} onOpenComputer={onOpenPersonalComputer} renderMessage={renderMessage} />
                     );
                   }
-                  return renderMessage(item.message, false, continuesSender(timelineItems[index - 1], item.message));
+                  const showTime = startsTimeGroup(previous, item);
+                  return (
+                    <React.Fragment key={item.kind === 'message' ? messageRowKey(item.message) : `turn:${item.turn.id}`}>
+                      {showTime && (
+                        <time dateTime={first.timestamp} className="my-1 self-center rounded-md bg-black/[0.045] px-2 py-0.5 text-[12px] leading-4 text-[#67655f] dark:bg-white/[0.07] dark:text-[#c3c2bb]">
+                          {formatTime(first.timestamp, i18n?.language)}
+                        </time>
+                      )}
+                      {item.kind === 'message' ? renderMessage(item.message, false, !showTime && continuesSender(previous, item.message)) : (
+                        <AgentTurnItem
+                          turn={item.turn}
+                          messages={item.messages}
+                          renderAgentMessage={renderAgentMessage}
+                          renderStandaloneMessage={renderMessage}
+                          onRestoreCheckpoint={roomPermissions?.canManageRoom ? handleRestoreAgentCheckpoint : undefined}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
                 })}
               </div>
             )}

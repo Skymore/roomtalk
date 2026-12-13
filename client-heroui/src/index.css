@@ -178,6 +178,23 @@ body {
   outline-color: var(--roomtalk-sender-outline-dark, rgba(77, 76, 72, 0.8));
 }
 
+/* Keep iOS callouts from opening underneath the message menu. */
+@media (pointer: coarse) {
+  [data-message-body] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  [data-message-body] :is(.roomtalk-select-text, input, textarea, [contenteditable=true]) {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+[data-message-id][aria-expanded=true] [data-message-body] {
+  filter: brightness(0.93);
+}
+
 /* Override the timeline's space-y-2 only between consecutive messages. */
 .roomtalk-timeline > [data-speaker][data-continuation] {
   margin-block-start: 0.25rem;

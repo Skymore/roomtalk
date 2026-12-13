@@ -74,9 +74,12 @@ test('streams a fake AI response and shows cost and cache metadata', async ({ pa
   await askAI(page, prompt);
 
   const aiMessage = messageItem(page, fakeAIResponseText(prompt));
-  await expect(aiMessage).toContainText('DeepSeek V4 Pro');
-  await expect(aiMessage).toContainText(/\$0\.000/);
-  await expect(aiMessage).toContainText('cache hit 25%');
+  await expect(aiMessage).toHaveAttribute('aria-busy', 'false');
+  await aiMessage.locator('[data-message-body]').click({ button: 'right' });
+  const menu = page.getByRole('menu');
+  await expect(menu).toContainText('DeepSeek V4 Pro');
+  await expect(menu).toContainText(/\$0\.000/);
+  await expect(menu).toContainText('cache hit 25%');
 });
 
 test('retries a completed AI response without duplicating the old answer', async ({ page, context, request }) => {
@@ -86,15 +89,14 @@ test('retries a completed AI response without duplicating the old answer', async
 
   await askAI(page, prompt);
   const aiMessage = messageItem(page, responseText);
-  await expect(aiMessage).toContainText('cache hit 25%');
+  await expect(aiMessage).toHaveAttribute('aria-busy', 'false');
   const previousId = await aiMessage.getAttribute('data-message-id');
   expect(previousId).toBeTruthy();
-  await aiMessage.hover();
-  await aiMessage.getByLabel('More', { exact: true }).click();
+  await aiMessage.locator('[data-message-body]').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Retry' }).click();
 
   await expect(page.locator(`[data-message-id="${previousId}"]`)).toHaveCount(0);
-  await expect(aiMessage).toContainText('cache hit 25%');
+  await expect(aiMessage).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByTestId('message-item').filter({ hasText: responseText })).toHaveCount(1);
 });
 

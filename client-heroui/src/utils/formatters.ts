@@ -28,7 +28,7 @@ export const formatTime = (timestamp: string, language?: string): string => {
   });
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const diffDay = Math.floor((startOfToday.getTime() - startOfDate.getTime()) / 86_400_000);
+  const diffDay = Math.round((startOfToday.getTime() - startOfDate.getTime()) / 86_400_000);
 
   // 今天内的消息显示时间
   if (diffDay <= 0) {
