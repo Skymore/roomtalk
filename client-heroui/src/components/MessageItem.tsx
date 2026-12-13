@@ -958,7 +958,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       mediaContent = (
         <div
           aria-busy={showImageLoading}
-          className={`relative inline-block max-w-full overflow-hidden rounded-xl bg-black/5 shadow-[0_0_0_1px_rgba(194,192,182,0.45)] dark:bg-white/5 dark:shadow-[0_0_0_1px_rgba(77,76,72,0.8)] ${showImageLoading ? 'h-24 w-36' : ''} ${senderOutlineClassName}`}
+          className={`relative inline-block align-top max-w-full overflow-hidden rounded-xl bg-black/5 shadow-[0_0_0_1px_rgba(194,192,182,0.45)] dark:bg-white/5 dark:shadow-[0_0_0_1px_rgba(77,76,72,0.8)] ${showImageLoading ? 'h-24 w-36' : ''} ${senderOutlineClassName}`}
           style={senderOutlineElementStyle}
         >
           {message.mediaAsset?.mimeType === LIVE_PHOTO_MIME ? (
@@ -1085,7 +1085,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
         </div>
       ) : (
         <div
-          className={`relative inline-block max-w-full overflow-hidden rounded-xl bg-black shadow-[0_0_0_1px_rgba(20,20,19,0.35)] ${senderOutlineClassName}`}
+          className={`relative inline-block align-top max-w-full overflow-hidden rounded-xl bg-black shadow-[0_0_0_1px_rgba(20,20,19,0.35)] ${senderOutlineClassName}`}
           style={senderOutlineElementStyle}
         >
           <button
