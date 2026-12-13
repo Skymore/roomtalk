@@ -150,15 +150,16 @@ export const readAssistantRunQueueHealth = async (
   }
   await client.ping();
   const heartbeatKey = resolveAssistantRunWorkerHeartbeatKey(env);
-  const [rawHeartbeat, heartbeatTtl, counts, waiting, delayed] = await Promise.all([
+  const [rawHeartbeat, heartbeatTtl, counts, waiting, prioritized, delayed] = await Promise.all([
     client.get(heartbeatKey),
     client.pttl(heartbeatKey),
-    queue.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+    queue.getJobCounts('waiting', 'prioritized', 'active', 'delayed', 'failed'),
     queue.getJobs('waiting', 0, 0, true),
+    queue.getJobs('prioritized', 0, 0, true),
     queue.getJobs('delayed', 0, 0, true),
   ]);
   const heartbeat = decodeAssistantRunWorkerHeartbeat(rawHeartbeat);
-  const oldestTimestamp = [...waiting, ...delayed]
+  const oldestTimestamp = [...waiting, ...prioritized, ...delayed]
     .map(job => job.timestamp)
     .filter(timestamp => Number.isFinite(timestamp) && timestamp > 0)
     .sort((left, right) => left - right)[0];
@@ -169,7 +170,7 @@ export const readAssistantRunQueueHealth = async (
       workerHeartbeatAt: heartbeat.heartbeatAt,
     } : {}),
     ...(heartbeatTtl > 0 ? { workerHeartbeatExpiresInMs: heartbeatTtl } : {}),
-    waitingCount: counts.waiting || 0,
+    waitingCount: (counts.waiting || 0) + (counts.prioritized || 0),
     activeCount: counts.active || 0,
     delayedCount: counts.delayed || 0,
     failedCount: counts.failed || 0,

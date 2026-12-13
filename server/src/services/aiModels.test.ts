@@ -62,6 +62,15 @@ describe('AI model registry', () => {
     assert.equal(cost!.inputUsd + cost!.outputUsd, cost!.totalUsd);
   });
 
+  it('keeps the full reported charge on input when a stream ends without output', () => {
+    const model = createAIModelRegistry().normalizeAIModel('gpt-6.1-sol');
+    const cost = calculateAICost(model, {
+      promptTokens: 107, completionTokens: 0, totalTokens: 107, source: 'reported',
+    }, 0.000214);
+    assert.equal(cost?.outputUsd, 0);
+    assert.equal(cost?.inputUsd, 0.000214);
+  });
+
   it('returns undefined for models without pricing', () => {
     const model: AIModelOption = {
       id: 'custom/model',

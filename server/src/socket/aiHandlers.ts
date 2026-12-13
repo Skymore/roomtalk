@@ -333,6 +333,7 @@ const streamAnthropicWithA2UI = async (params: {
   const providerMessages = [...params.messages];
   let fullContent = '';
   let reportedUsage: ReportedUsage = null;
+  let pendingUsage: ReportedUsage = null;
 
   try {
     for (let round = 0; round < MAX_A2UI_TOOL_ROUNDS; round++) {
@@ -346,8 +347,17 @@ const streamAnthropicWithA2UI = async (params: {
         ...(/claude-(?:opus-5-5|fable-5-1)/.test(params.model) ? { thinking: { type: 'adaptive' } } : {}),
       } as any, params.signal ? { signal: params.signal } : undefined);
 
+      let initialUsage: ReportedUsage = null;
       for await (const event of stream as any) {
         params.signal?.throwIfAborted();
+        if (event.type === 'message_start') initialUsage = event.message.usage;
+        if (event.type === 'message_delta' && event.usage) {
+          // Counts are cumulative. Null fields keep the initial input/cache counts.
+          pendingUsage ??= { ...initialUsage };
+          for (const [key, value] of Object.entries(event.usage)) {
+            if (typeof value === 'number') pendingUsage[key] = value;
+          }
+        }
         if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
           const contentChunk: string = event.delta.text;
           fullContent += contentChunk;
@@ -357,6 +367,7 @@ const streamAnthropicWithA2UI = async (params: {
 
       const finalMsg = await stream.finalMessage();
       reportedUsage = addReportedUsage(reportedUsage, finalMsg.usage);
+      pendingUsage = null;
       const assistantContent = Array.isArray(finalMsg.content) ? finalMsg.content : [];
       const toolUses = assistantContent.filter((block: any) => block?.type === 'tool_use');
 
@@ -404,6 +415,8 @@ const streamAnthropicWithA2UI = async (params: {
     }
   } catch (error) {
     if (params.signal?.aborted) params.signal.throwIfAborted();
+    // A disconnect after message_delta can prevent the SDK from producing a final message.
+    reportedUsage = addReportedUsage(reportedUsage, pendingUsage);
     if (fullContent.trim().length > 0 || reportedUsage) {
       throw new PartialAIStreamError(error, {
         fullContent,
@@ -705,6 +718,15 @@ export const executeAssistantRun = async (
 
   const stageAndProject = async (terminal: AssistantRunTerminalPayloadV1): Promise<void> => {
     execution.signal.throwIfAborted();
+    // Persist the same token breakdown used by calculateAICost. Inconsistent provider
+    // counters would otherwise fail terminal validation and retry the paid request.
+    const usage = terminal.message.usage;
+    if (usage) {
+      usage.totalTokens = usage.promptTokens + usage.completionTokens;
+      if (usage.cachedPromptTokens !== undefined) {
+        usage.cachedPromptTokens = Math.min(usage.cachedPromptTokens, usage.promptTokens);
+      }
+    }
     const payload = typeof reportedCostUsd === 'number' && Number.isFinite(reportedCostUsd) && reportedCostUsd >= 0 && terminal.message.cost
       ? { ...terminal, metadata: { ...terminal.metadata, reportedCostUsd } }
       : terminal;

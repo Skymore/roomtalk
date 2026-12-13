@@ -174,6 +174,7 @@ export class AssistantRunQueueReconciler {
           ...assistantRunJobOptions(),
           ...this.options.jobOptions,
           jobId: dispatch.runId,
+          priority: dispatch.queuePriority || 100,
         });
         metrics.missingRequeued += 1;
         return;

@@ -1049,6 +1049,28 @@ describe('AI socket handlers', () => {
     assert.doesNotMatch(String(providerMessages[0].content), /latest user message is exactly "hi"/);
   });
 
+  it('stages a reported charge even when cache and total counters disagree with the token breakdown', async () => {
+    process.env.E2E_FAKE_AI = 'false';
+    const usage = {
+      prompt_tokens: 100, completion_tokens: 25, total_tokens: 120,
+      prompt_tokens_details: { cached_tokens: 400 }, cost: 0.000123,
+    };
+    const client = { chat: { completions: { create: () => asyncIterable([
+      { choices: [{ delta: { content: 'Answer' } }] },
+      { choices: [], usage },
+    ]) } } };
+    const { socket, store } = createHarness({ aiClientWrapper: { provider: 'deepseek', client } });
+    await socket.invoke('ask_ai', { roomId: 'room-1', model: selectedModel.id });
+
+    const terminal = store.assistantRuns[0].terminalPayload;
+    assert.ok(decodeAssistantRunTerminalPayload(terminal, {
+      roomId: 'room-1', messageId: terminal.message.id, model: selectedModel,
+    }));
+    assert.equal(terminal.message.usage.totalTokens, 125);
+    assert.equal(terminal.message.usage.cachedPromptTokens, 100);
+    assert.equal(terminal.message.cost.totalUsd, usage.cost);
+  });
+
   it('includes the automatic A2UI hi demo trigger for the A2UI demo role', async () => {
     process.env.E2E_FAKE_AI = 'false';
     const createCalls: any[] = [];
@@ -1148,7 +1170,9 @@ describe('AI socket handlers', () => {
           if (streamCalls.length === 1) {
             return {
               ...asyncIterable([
+                { type: 'message_start', message: { usage: { input_tokens: 12, output_tokens: 1 } } },
                 { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Building the surface. ' } },
+                { type: 'message_delta', usage: { output_tokens: 7 } },
               ]),
               finalMessage: async () => ({
                 content: [
@@ -1191,6 +1215,35 @@ describe('AI socket handlers', () => {
     assert.equal(store.upsertedMessages[1].uiPayload?.messages.length, 2);
     assert.equal(store.upsertedMessages[1].usage?.promptTokens, 20);
     assert.equal(store.upsertedMessages[1].usage?.completionTokens, 10);
+  });
+
+  it('retains cumulative Anthropic usage if the stream ends before message_stop', async () => {
+    process.env.E2E_FAKE_AI = 'false';
+    const client = {
+      messages: {
+        stream: () => ({
+          ...asyncIterable([
+            { type: 'message_start', message: { usage: {
+              input_tokens: 1234, output_tokens: 1, cache_read_input_tokens: 10000, cache_creation_input_tokens: 100,
+            } } },
+            { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Spring is here.' } },
+            { type: 'message_delta', usage: { output_tokens: 12 } },
+            { type: 'message_delta', usage: { input_tokens: null, output_tokens: 26, cache_read_input_tokens: null } },
+          ]),
+          finalMessage: async () => { throw new Error('Stream ended without a message'); },
+        }),
+      },
+    };
+    const { socket, store } = createHarness({ model: anthropicModel, aiClientWrapper: { provider: 'anthropic', client } });
+    await socket.invoke('ask_ai', { roomId: 'room-1', model: anthropicModel.id });
+
+    const finalMessage = store.upsertedMessages[1];
+    assert.equal(finalMessage.status, 'error');
+    assert.equal(finalMessage.usage?.source, 'reported');
+    assert.equal(finalMessage.usage?.promptTokens, 11334);
+    assert.equal(finalMessage.usage?.completionTokens, 26);
+    assert.equal(finalMessage.usage?.cachedPromptTokens, 10000);
+    assert.equal(finalMessage.cost?.estimated, false);
   });
 
   it('treats premature provider close after streamed content as a completed AI response', async () => {

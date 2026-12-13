@@ -3,6 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import { Queue, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import type { TaskDispatchRecord } from '../repositories/store';
+import { readAssistantRunQueueHealth } from './assistantRunQueue';
 import { AssistantRunQueueReconciler } from './assistantRunQueueReconciler';
 
 const redisUrl = process.env.BULLMQ_TEST_REDIS_URL;
@@ -94,7 +95,22 @@ describe('BullMQ assistant run integration', { skip: !redisUrl }, () => {
     }
   });
 
-  it('recreates a missing dispatched job from the active PostgreSQL run', async () => {
+  it('reports pending priority jobs in queue health', async () => {
+    const runId = `run-health-${Date.now()}`;
+    const job = await queue.add('execute-assistant-run', { schemaVersion: 1, runId }, {
+      jobId: runId,
+      priority: 20,
+    });
+    try {
+      const health = await readAssistantRunQueueHealth(queue);
+      assert.equal(health.waitingCount, 1);
+      assert.equal(health.oldestQueuedAt, new Date(job.timestamp).toISOString());
+    } finally {
+      await job.remove();
+    }
+  });
+
+  it('recreates a missing dispatched job with its original PostgreSQL priority', async () => {
     const runId = `run-missing-${Date.now()}`;
     const job = await queue.add('execute-assistant-run', { schemaVersion: 1, runId }, {
       jobId: runId,
@@ -107,7 +123,7 @@ describe('BullMQ assistant run integration', { skip: !redisUrl }, () => {
     const reconciler = new AssistantRunQueueReconciler({
       store: {
         withMaintenanceLock: async (_name, operation) => ({ acquired: true, result: await operation() }),
-        readActiveDispatchedTaskDispatches: async () => [dispatch(runId)],
+        readActiveDispatchedTaskDispatches: async () => [{ ...dispatch(runId), queuePriority: 20 }],
       },
       queue,
       logger: logger as any,
@@ -116,7 +132,9 @@ describe('BullMQ assistant run integration', { skip: !redisUrl }, () => {
     const metrics = await reconciler.reconcileOnce();
 
     assert.equal(metrics.missingRequeued, 1);
-    assert.equal(await (await queue.getJob(runId))?.getState(), 'waiting');
+    const restored = await queue.getJob(runId);
+    assert.equal(restored?.priority, 20);
+    assert.equal(await restored?.getState(), 'prioritized');
   });
 
   it('retries an exhausted BullMQ job while PostgreSQL still says the run is active', async () => {

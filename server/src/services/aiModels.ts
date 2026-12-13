@@ -714,9 +714,9 @@ export function calculateAICost(model: AIModelOption, usage: AIUsage, reportedCo
   const reportedTotal = typeof reportedCostUsd === 'number' && Number.isFinite(reportedCostUsd) && reportedCostUsd >= 0
     ? reportedCostUsd : undefined;
   const totalUsd = reportedTotal ?? estimatedTotal;
-  // Providers often report only the total. Allocate it proportionally for the cost breakdown.
+  // Compute the fraction first so a zero-output response cannot round input above the total.
   const inputUsd = reportedTotal === undefined ? estimatedInputUsd
-    : estimatedTotal > 0 ? totalUsd * estimatedInputUsd / estimatedTotal : totalUsd;
+    : estimatedTotal > 0 ? totalUsd * (estimatedInputUsd / estimatedTotal) : totalUsd;
   const outputUsd = reportedTotal === undefined ? estimatedOutputUsd : totalUsd - inputUsd;
 
   return {

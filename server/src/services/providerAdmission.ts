@@ -137,6 +137,7 @@ export class RedisProviderAdmissionController {
     provider: AIModelProvider,
     concurrencyKey: string,
     requestId: string,
+    leaseId = requestId,
   ): ProviderAdmissionLease {
     let released = false;
     let renewal: Promise<unknown> | null = null;
@@ -146,7 +147,7 @@ export class RedisProviderAdmissionController {
         RENEW_PROVIDER_ADMISSION_SCRIPT,
         1,
         concurrencyKey,
-        requestId,
+        leaseId,
         this.concurrencyLeaseMs,
       ).catch(error => {
         this.logger?.error('Failed to renew provider concurrency admission', {
@@ -171,7 +172,7 @@ export class RedisProviderAdmissionController {
           RELEASE_PROVIDER_ADMISSION_SCRIPT,
           1,
           concurrencyKey,
-          requestId,
+          leaseId,
         );
       },
     };
@@ -207,6 +208,7 @@ export class RedisProviderAdmissionController {
           this.concurrencyLeaseMs,
           DEFAULT_WAITER_LEASE_MS,
           priority,
+          requestId,
         ));
         if (admissionResult === 1) {
           admitted = true;
@@ -262,6 +264,8 @@ export class RedisProviderAdmissionController {
     const requestId = options.requestId.trim();
     if (!requestId) throw new Error('Provider admission requestId is required');
 
+    // Retries keep their place in line, but must never renew or release a different attempt.
+    const leaseId = randomUUID();
     const keys = this.providerKeys(provider);
     const [admissionResult, retryAfterMs] = toNumberTuple(await this.redis.eval(
       ACQUIRE_PROVIDER_ADMISSION_SCRIPT,
@@ -277,6 +281,7 @@ export class RedisProviderAdmissionController {
       this.concurrencyLeaseMs,
       DEFAULT_WAITER_LEASE_MS,
       this.normalizePriority(options.priority),
+      leaseId,
     ));
     if (admissionResult !== 1) {
       return {
@@ -287,7 +292,7 @@ export class RedisProviderAdmissionController {
       };
     }
     return {
-      lease: this.createLease(provider, keys.concurrency, requestId),
+      lease: this.createLease(provider, keys.concurrency, requestId, leaseId),
       retryAfterMs: 0,
     };
   }
@@ -320,6 +325,7 @@ local max_concurrent = tonumber(ARGV[3])
 local lease_ms = tonumber(ARGV[4])
 local waiter_lease_ms = tonumber(ARGV[5])
 local priority = tonumber(ARGV[6])
+local lease_id = ARGV[7]
 local redis_time = redis.call('TIME')
 local now_ms = (tonumber(redis_time[1]) * 1000) + math.floor(tonumber(redis_time[2]) / 1000)
 
@@ -369,8 +375,8 @@ redis.call('ZREM', wait_expiry_key, request_id)
 if redis.call('ZCARD', wait_queue_key) == 0 then
   redis.call('DEL', wait_sequence_key)
 end
-redis.call('ZADD', rate_key, now_ms, request_id)
-redis.call('ZADD', concurrency_key, now_ms + lease_ms, request_id)
+redis.call('ZADD', rate_key, now_ms, lease_id)
+redis.call('ZADD', concurrency_key, now_ms + lease_ms, lease_id)
 redis.call('PEXPIRE', rate_key, 2000)
 redis.call('PEXPIRE', concurrency_key, lease_ms * 2)
 return {1, 0}

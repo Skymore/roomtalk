@@ -52,6 +52,40 @@ describe('provider admission priority queue integration', { skip: !redisUrl }, (
     await lowLease.release();
   });
 
+  it('does not let a late release free the replacement lease for the same run', async () => {
+    const controller = new RedisProviderAdmissionController(
+      redis, { deepseek: { maxConcurrent: 1 } }, undefined, 10_000, keyPrefix,
+    );
+    const requestId = 'assistant-run:reclaimed';
+    const first = await controller.tryAcquire('deepseek', { requestId });
+    assert.ok(first.lease);
+    // Expire this slot without waiting for the worker's renewal timer.
+    const key = `${keyPrefix}:deepseek:concurrency`;
+    const [member] = await redis.zrange(key, 0, 0);
+    await redis.zadd(key, 0, member);
+    const replacement = await controller.tryAcquire('deepseek', { requestId });
+    assert.ok(replacement.lease);
+    await first.lease.release();
+    const other = await controller.tryAcquire('deepseek', { requestId: 'other' });
+    await replacement.lease.release();
+    await other.lease?.release();
+    assert.equal(other.lease, undefined);
+  });
+
+  it('counts admitted retries of the same run against the request rate', async () => {
+    const controller = new RedisProviderAdmissionController(
+      redis, { openrouter: { requestsPerSecond: 2 } }, undefined, 10_000, keyPrefix,
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { lease } = await controller.tryAcquire('openrouter', { requestId: 'assistant-run:retry' });
+      assert.ok(lease);
+      await lease.release();
+    }
+    const other = await controller.tryAcquire('openrouter', { requestId: 'other' });
+    await other.lease?.release();
+    assert.equal(other.lease, undefined);
+  });
+
   it('keeps yielded waiters registered while workers retry without holding a processor slot', async () => {
     const controller = new RedisProviderAdmissionController(
       redis,
