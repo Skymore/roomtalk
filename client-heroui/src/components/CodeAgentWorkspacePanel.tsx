@@ -699,7 +699,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                   className={`${statusPillClassName} cursor-pointer border-[#b9c7ba] bg-[#f4f8f3] text-[#31533b] transition-colors duration-200 hover:border-[#8fac94] hover:bg-[#eaf3e8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4c7a56] focus-visible:ring-offset-2 dark:border-[#405744] dark:bg-[#1c2820] dark:text-[#9fd3aa] dark:hover:border-[#5c7c62] dark:hover:bg-[#24352a] dark:focus-visible:ring-[#78b985] dark:focus-visible:ring-offset-[#141413]`}
                 >
                   <Icon icon="lucide:gauge" className="h-3 w-3 flex-shrink-0" />
-                  Context: {contextUsage.usedPercent}%
+                  {t('codeAgentContextLabel')}: {contextUsage.usedPercent}%
                 </button>
               </PopoverTrigger>
               <PopoverContent className="w-[212px] items-stretch rounded-[18px] border border-[#dedbd0] bg-[#faf9f5] p-0 text-[#141413] shadow-lg dark:border-[#4a4a47] dark:bg-[#2b2b2a] dark:text-[#faf9f5]">

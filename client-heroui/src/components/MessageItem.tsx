@@ -29,7 +29,6 @@ import { getRoomAIRequestSettingsForKind, type AIRequestRoomKind } from "../util
 import { CodeAgentToolMessage } from './CodeAgentToolMessage';
 import { getSenderColorTheme } from "../utils/userProfile";
 import { parseReviewCommentMessageSegments } from "../utils/codeAgentReviewComments";
-import { CodeAgentReviewCommentMessage } from "./CodeAgentReviewCommentMessage";
 import { getCodeAgentAssistantDisplayName, getCodeAgentModeLabelKey, normalizeCodeAgentMode } from "../utils/codeAgent";
 import { clearCachedMediaAsset, getCachedMediaObjectUrlFromCache } from "../utils/mediaCache";
 import type { EnsureRoomOperationReady } from '../utils/roomSessionController';
@@ -70,6 +69,10 @@ type SenderOutlineStyle = React.CSSProperties & {
 const tooltipClassNames = {
   content: "border border-[#dedbd0] bg-[#faf9f5] px-2 py-1 text-xs font-medium text-[#141413] shadow-lg dark:border-[#30302e] dark:bg-[#1d1d1b] dark:text-[#faf9f5]",
 };
+
+const CodeAgentReviewCommentMessage = React.lazy(() =>
+  import("./CodeAgentReviewCommentMessage").then(module => ({ default: module.CodeAgentReviewCommentMessage }))
+);
 
 const importMarkdownContent = () => import("./MarkdownContent");
 

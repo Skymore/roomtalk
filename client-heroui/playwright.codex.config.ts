@@ -5,6 +5,7 @@ const clientPort = Number(process.env.E2E_CLIENT_PORT || 3331);
 const serverPort = Number(process.env.E2E_SERVER_PORT || 3332);
 const clientURL = `http://127.0.0.1:${clientPort}`;
 const serverURL = `http://127.0.0.1:${serverPort}`;
+const titlePort = serverPort + 2;
 const databaseUrl = requireSafeE2EDatabaseUrl();
 const redisUrl = requireSafeE2ERedisUrl();
 const fakeCodexStateDir = `/tmp/roomtalk-codex-ui-e2e-${serverPort}`;
@@ -33,6 +34,11 @@ export default defineConfig({
     },
   ],
   webServer: [
+    {
+      command: `node e2e/title-provider.mjs ${titlePort}`,
+      url: `http://127.0.0.1:${titlePort}/ready`,
+      reuseExistingServer: false,
+    },
     {
       command: [
         `PORT=${serverPort}`,
@@ -69,6 +75,7 @@ export default defineConfig({
         'AI_MODEL=deepseek-v4-pro',
         'OPENAI_API_KEY=e2e',
         'OPENROUTER_API_KEY=e2e',
+        `OPENROUTER_BASE_URL=http://127.0.0.1:${titlePort}/v1`,
         'DEEPSEEK_API_KEY=e2e',
         'ANTHROPIC_API_KEY=e2e',
         'npm run start:e2e',

@@ -52,18 +52,18 @@ test('requires both confirmations before switching to a premium model', async ({
   await page.getByRole('button', { name: 'AI Settings' }).click();
   const settingsDialog = page.getByRole('dialog', { name: 'AI Settings' });
   await settingsDialog.getByRole('button', { name: /Select AI Model/ }).click();
-  await page.getByRole('option', { name: /GPT-5\.6 Sol/ }).click();
+  await page.getByRole('option', { name: /Claude Opus 5\.5/ }).click();
 
   const pricingDialog = page.getByRole('dialog', { name: 'Confirm premium model pricing' });
   await expect(pricingDialog).toBeVisible();
-  await expect(pricingDialog.getByText('$5/M in · $0.5/M cached · $30/M out', { exact: true })).toBeVisible();
+  await expect(pricingDialog.getByText('$4/M in · $0.2/M cached · $20/M out', { exact: true })).toBeVisible();
   await pricingDialog.getByRole('button', { name: 'I understand' }).click();
 
   const switchDialog = page.getByRole('dialog', { name: 'Confirm model switch' });
   await expect(switchDialog).toBeVisible();
   await switchDialog.getByRole('button', { name: 'Switch model' }).click();
 
-  await expect(settingsDialog.getByTestId('ai-model-select')).toContainText('GPT-5.6 Sol');
+  await expect(settingsDialog.getByTestId('ai-model-select')).toContainText('Claude Opus 5.5');
   await settingsDialog.getByRole('button', { name: 'Apply' }).click();
 });
 

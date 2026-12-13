@@ -745,7 +745,6 @@ test('imports a real fillable PDF and downloads a distinct saved copy on mobile'
 });
 
 test('automatically titles a new side chat and preserves a manual rename across reload', async ({page,context,request}) => {
-  test.skip(!process.env.E2E_TITLE_PROVIDER_FIXTURE, 'Requires the local OpenRouter title response fixture');
   test.setTimeout(90000);
   await page.setViewportSize({width:390,height:844});
   const clientId=await seedClient(context,uniqueName('automatic-title-owner'));

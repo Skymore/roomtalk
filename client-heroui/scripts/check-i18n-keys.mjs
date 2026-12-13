@@ -132,7 +132,10 @@ const extractUsedKeys = () => {
   return keys;
 };
 
-const HARD_CODED_UI_ALLOWLIST = new Set(["RoomTalk", "ID:"]);
+// Brand, technical abbreviations and URL examples are shared by all locales.
+const HARD_CODED_UI_ALLOWLIST = new Set([
+  "RoomTalk", "ID:", "IP:", "E", "KB", "https://", "https://example.com", "https://example.com/product",
+]);
 const LOCALIZED_LITERAL_ALLOWLIST = new Set([
   "src/pages/MessagePage.tsx",
   "src/utils/i18n.ts",
@@ -142,49 +145,32 @@ const LOCALIZED_LITERAL_ALLOWLIST = new Set([
 const hasHumanText = (value) => /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/u.test(value);
 const hasLocalizedScript = (value) => /[\u0900-\u097F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/u.test(value);
 const cleanLiteral = (value) => value.replace(/\s+/g, " ").trim();
-const isExpressionFragment = (value) =>
-  value.startsWith(":") ||
-  value.startsWith(")") ||
-  value.endsWith("(") ||
-  value.includes("?.") ||
-  value.includes("=>") ||
-  value.includes("&&") ||
-  /^[A-Za-z_$][\w$]*\s*[?:]/.test(value);
+const UI_PROPS = new Set(["aria-label", "title", "placeholder", "content", "label", "description"]);
 
 const findHardcodedUiStrings = () => {
   const issues = [];
-  const files = walk(SRC_DIR).filter((filePath) => filePath.endsWith(".tsx"));
-  const patterns = [
-    {
-      name: "JSX text",
-      regex: />\s*([^<>{}\n]*[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF][^<>{}\n]*)\s*</gu,
-    },
-    {
-      name: "literal UI prop",
-      regex: /\b(?:aria-label|title|placeholder|content|label|description)=["']([^"']+)["']/gu,
-    },
-  ];
-
-  for (const filePath of files) {
-    const content = read(filePath);
-
-    for (const { name, regex } of patterns) {
-      let match;
-      while ((match = regex.exec(content))) {
-        const value = cleanLiteral(match[1]);
-        if (!value || !hasHumanText(value) || HARD_CODED_UI_ALLOWLIST.has(value) || isExpressionFragment(value)) continue;
-
-        const line = content.slice(0, match.index).split("\n").length;
-        issues.push({
-          file: path.relative(ROOT, filePath),
-          line,
-          value,
-          kind: name,
-        });
+  for (const filePath of walk(SRC_DIR).filter(file => file.endsWith(".tsx"))) {
+    const source = ts.createSourceFile(filePath, read(filePath), ts.ScriptTarget.Latest, true);
+    const visit = node => {
+      // JSX text nodes exclude TypeScript generics, comparisons and arrow functions.
+      const prop = ts.isJsxAttribute(node) && UI_PROPS.has(node.name.getText(source))
+        && node.initializer && ts.isStringLiteral(node.initializer) ? node.initializer : undefined;
+      const text = ts.isJsxText(node) ? node : prop;
+      if (text) {
+        const value = cleanLiteral(text.text);
+        if (hasHumanText(value) && !HARD_CODED_UI_ALLOWLIST.has(value)) {
+          issues.push({
+            file: path.relative(ROOT, filePath),
+            line: source.getLineAndCharacterOfPosition(text.getStart(source)).line + 1,
+            value,
+            kind: prop ? "literal UI prop" : "JSX text",
+          });
+        }
       }
-    }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
   }
-
   return issues;
 };
 

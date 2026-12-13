@@ -31,7 +31,7 @@ export default defineConfig({
       // Match only the spec basename. This checkout commonly lives below a
       // `.codex/worktrees` directory; testing the full absolute path would
       // otherwise exclude every desktop spec as if it were a Codex spec.
-      testIgnore: /(?:^|[\\/])[^\\/]*(?:mobile|postgres|codex)[^\\/]*\.spec\.ts$/,
+      testIgnore: /(?:^|[\\/])[^\\/]*(?:mobile|postgres|codex|personal-agent)[^\\/]*\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
     },
     {

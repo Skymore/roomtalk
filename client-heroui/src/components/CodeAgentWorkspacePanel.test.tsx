@@ -288,7 +288,7 @@ describe('CodeAgentWorkspacePanel', () => {
       />
     );
 
-    expect(screen.getByTestId('code-agent-context-usage').textContent).toBe('Context: 35%');
+    expect(screen.getByTestId('code-agent-context-usage').textContent).toBe('codeAgentContextLabel: 35%');
     expect(screen.queryByTestId('code-agent-context-usage-details')).toBeNull();
 
     fireEvent.click(screen.getByTestId('code-agent-context-usage'));

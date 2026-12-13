@@ -42,12 +42,36 @@ import { RoomJoinModal } from "../components/RoomJoinModal";
 import { BottomNav } from "../components/BottomNav";
 import { DesktopSidebar } from "../components/DesktopSidebar";
 import { WelcomeView } from "../components/WelcomeView";
-import { ChatRoomView } from "../components/ChatRoomView";
-import { CodeAgentRoomView } from "../components/CodeAgentRoomView";
-import { PersonalAgentConversation } from '../components/PersonalAgentConversation';
-import { PersonalAgentView } from "../components/PersonalAgentView";
 import { StatusMessage } from "../components/StatusMessage";
 import { useRoomSession } from "../hooks/useRoomSession";
+
+function RoomLoadError() {
+  const { t } = useTranslation();
+  return (
+    <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
+      <p>{t("errorLoading")}</p>
+      <button type="button" className="min-h-11 px-4 underline" onClick={() => window.location.reload()}>
+        {t("refresh")}
+      </button>
+    </div>
+  );
+}
+
+// A failed chunk must leave the room list and navigation usable.
+function lazyRoom<Props extends object>(load: () => Promise<React.ComponentType<Props>>) {
+  return React.lazy<React.ComponentType<Props>>(async () => {
+    try {
+      return { default: await load() };
+    } catch {
+      return { default: RoomLoadError };
+    }
+  });
+}
+
+const ChatRoomView = lazyRoom(async () => (await import("../components/ChatRoomView")).ChatRoomView);
+const CodeAgentRoomView = lazyRoom(async () => (await import("../components/CodeAgentRoomView")).CodeAgentRoomView);
+const PersonalAgentView = lazyRoom(async () => (await import("../components/PersonalAgentView")).PersonalAgentView);
+const PersonalAgentConversation = lazyRoom(async () => (await import("../components/PersonalAgentConversation")).PersonalAgentConversation);
 
 const isDesktopLayout = () => (
   typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches
@@ -1328,17 +1352,16 @@ export const MessagePage: React.FC = () => {
           ? t("personalAgent")
         : currentRoom?.name || t("welcomeMessage");
 
-  // Render content based on current view
+  const roomLoading = (
+    <div role="status" className="flex h-full w-full flex-col items-center justify-center p-4">
+      <Icon icon="lucide:loader" aria-hidden="true" className="mb-4 h-9 w-9 motion-safe:animate-spin text-[#c96442]" />
+      <h2 className="mb-2 font-serif text-xl font-medium text-[#141413] dark:text-[#faf9f5]">{t("loading")}</h2>
+      <p className="text-center text-[#5e5d59] dark:text-[#b0aea5]">{t("loadingDescription")}</p>
+    </div>
+  );
+
   const renderContent = () => {
-    if (isLoadingRoom) {
-      return (
-        <div className="flex h-full w-full flex-col items-center justify-center p-4"> {/* 保持全屏居中 */}
-          <Icon icon="lucide:loader" className="mb-4 h-16 w-16 animate-spin text-[#c96442]" />
-          <h2 className="mb-2 font-serif text-xl font-medium text-[#141413] dark:text-[#faf9f5]">{t("loading")}</h2>
-          <p className="text-center text-[#5e5d59] dark:text-[#b0aea5]">{t("loadingDescription")}</p>
-        </div>
-      );
-    }
+    if (isLoadingRoom) return roomLoading;
 
     switch (view) {
       case "personal":
@@ -1411,8 +1434,6 @@ export const MessagePage: React.FC = () => {
         if (!currentRoom) {
           return <WelcomeView onEnterRooms={() => handleViewChange("rooms")} />;
         }
-
-
 
         const codeAgentBackend = getCodeAgentBackend(currentRoom, featureFlags.codeAgent.defaultBackend);
         if (codeAgentBackend) {
@@ -1524,7 +1545,7 @@ export const MessagePage: React.FC = () => {
         {/* 主内容区域， flex-1 使其填充剩余空间，overflow-hidden 避免双重滚动条 */}
         <main aria-labelledby="main-view-title" className="flex min-h-0 min-w-0 flex-1 overflow-hidden md:min-w-[480px]">
           <h1 id="main-view-title" className="sr-only">{mainViewTitle}</h1>
-          {renderContent()} {/* 渲染当前视图 */}
+          <React.Suspense fallback={roomLoading}>{renderContent()}</React.Suspense>
         </main>
       </div>
 
