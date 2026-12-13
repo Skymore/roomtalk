@@ -2117,6 +2117,11 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
     return count;
   }
 
+  async readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string) {
+    const messages = await this.readMessagesByRoom(roomId);
+    return messages.find(item => item.clientId === clientId && item.clientMessageId === clientMessageId) || null;
+  }
+
   async readMessagesByRoom(roomId: string): Promise<Message[]> {
     try {
       const messages = await this.redisClient.lRange(`room:${roomId}:messages`, 0, -1);
@@ -2542,12 +2547,14 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
     }
   }
 
-  async deletePendingMediaUpload(assetId: string): Promise<void> {
+  async deletePendingMediaUpload(assetId: string): Promise<boolean> {
     try {
-      await this.redisClient.hDel(PENDING_MEDIA_UPLOADS_KEY, assetId);
+      const removed = await this.redisClient.hDel(PENDING_MEDIA_UPLOADS_KEY, assetId);
       await (this.redisClient as any).zRem(PENDING_MEDIA_UPLOADS_BY_EXPIRY_KEY, assetId);
+      return Boolean(removed) && !(await this.redisClient.hExists('media_assets', assetId));
     } catch (error) {
       this.logger.error('Error deleting Redis pending media upload', { error, assetId });
+      return false;
     }
   }
 
@@ -2575,8 +2582,9 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
 
       const uploads = (await Promise.all(ids.map(assetId => this.getPendingMediaUpload(assetId))))
         .filter((upload): upload is PendingMediaUpload => !!upload);
-      await Promise.all(ids.map(assetId => this.deletePendingMediaUpload(assetId)));
-      return uploads;
+      const claimed = await Promise.all(ids.map(assetId => this.deletePendingMediaUpload(assetId)));
+      const discarded = new Set(ids.filter((_, index) => claimed[index]));
+      return uploads.filter(upload => discarded.has(upload.assetId));
     } catch (error) {
       this.logger.error('Error claiming expired Redis pending media uploads', { error, now, limit: safeLimit });
       return [];

@@ -317,7 +317,8 @@ const durableMediaAssetStubs = () => ({
   async getPendingMediaUpload(assetId: string) {
     return pendingUpload({ assetId });
   },
-  async deletePendingMediaUpload() {},
+  async readMessageByClientMessageId() { return null; },
+  async deletePendingMediaUpload() { return true; },
   async claimExpiredPendingMediaUploads() {
     return [pendingUpload()];
   },
@@ -408,7 +409,8 @@ describe('CompositeRoomStore', () => {
       async deleteMediaAsset(_assetId: string) { calls.push('durable.deleteMediaAsset'); },
       async savePendingMediaUpload(_upload: PendingMediaUpload) { calls.push('durable.savePendingMediaUpload'); },
       async getPendingMediaUpload(assetId: string) { calls.push('durable.getPendingMediaUpload'); return pendingUpload({ assetId }); },
-      async deletePendingMediaUpload(_assetId: string) { calls.push('durable.deletePendingMediaUpload'); },
+      async readMessageByClientMessageId() { return null; },
+      async deletePendingMediaUpload(_assetId: string) { calls.push('durable.deletePendingMediaUpload'); return true; },
       async claimExpiredPendingMediaUploads(_now: string) { calls.push('durable.claimExpiredPendingMediaUploads'); return [pendingUpload()]; },
       async getAudioTranscription(assetId: string) { calls.push('durable.getAudioTranscription'); return audioTranscription({ assetId }); },
       async createAudioTranscription(record: AudioTranscriptionRecord) { calls.push('durable.createAudioTranscription'); return record; },

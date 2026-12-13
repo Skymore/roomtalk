@@ -854,7 +854,7 @@ export interface DurableRoomStore {
   appendMessage(message: Message): Promise<Room | null>;
   appendMessageIdempotent(message: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null>;
   appendMessageWithAtomicPosition(message: Message): Promise<Room | null>;
-  appendMediaMessageWithAsset(message: Message, asset: MediaAsset): Promise<MediaMessageAppendResult | null>;
+  appendMediaMessageWithAsset(message: Message, asset: MediaAsset, mode?: 'complete-upload'): Promise<MediaMessageAppendResult | 'conflict' | null>;
   upsertMessage(message: Message): Promise<Room | null>;
   claimAIMessageStream(roomId: string, messageId: string, ownership: AIStreamOwnership): Promise<AIStreamClaimResult>;
   finalizeAIMessage(message: Message, expectedOwnership: AIStreamOwnership): Promise<AITerminalTransitionResult>;
@@ -877,6 +877,7 @@ export interface DurableRoomStore {
   updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string, assistant?: ChatPromptRun): Promise<MessageUpdateAndTruncateResult | null>;
   saveMessageHistory(roomId: string, messages: Message[]): Promise<Room | null>;
   clearRoomMessages(roomId: string): Promise<number>;
+  readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string): Promise<Message | null>;
   readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]>;
   readMessagePageByRoom(roomId: string, options?: RoomMessagePageOptions): Promise<RoomMessagePage>;
   readRoomSnapshot?(roomId: string, options?: RoomMessagePageOptions): Promise<RoomSnapshot>;
@@ -918,7 +919,8 @@ export interface DurableRoomStore {
   deleteMediaAsset(assetId: string): Promise<void>;
   savePendingMediaUpload(upload: PendingMediaUpload): Promise<void>;
   getPendingMediaUpload(assetId: string): Promise<PendingMediaUpload | null>;
-  deletePendingMediaUpload(assetId: string): Promise<void>;
+  /** True only when this caller claimed an unreferenced object for deletion. */
+  deletePendingMediaUpload(assetId: string): Promise<boolean>;
   claimExpiredPendingMediaUploads(now: string, limit?: number): Promise<PendingMediaUpload[]>;
   getAudioTranscription(assetId: string): Promise<AudioTranscriptionRecord | null>;
   createAudioTranscription(record: AudioTranscriptionRecord): Promise<AudioTranscriptionRecord>;
@@ -1267,9 +1269,9 @@ export class CompositeRoomStore implements RoomStore {
     return updatedRoom;
   }
 
-  async appendMediaMessageWithAsset(message: Message, asset: MediaAsset) {
-    const result = await this.durableStore.appendMediaMessageWithAsset(message, asset);
-    if (result) {
+  async appendMediaMessageWithAsset(message: Message, asset: MediaAsset, mode?: 'complete-upload') {
+    const result = await this.durableStore.appendMediaMessageWithAsset(message, asset, mode);
+    if (result && result !== 'conflict') {
       await this.invalidateRoomMessagesCache(message.roomId);
     }
     return result;
@@ -1438,6 +1440,10 @@ export class CompositeRoomStore implements RoomStore {
     const count = await this.durableStore.clearRoomMessages(roomId);
     await this.invalidateRoomMessagesCache(roomId);
     return count;
+  }
+
+  readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string) {
+    return this.durableStore.readMessageByClientMessageId(roomId, clientId, clientMessageId);
   }
 
   async readMessagesByRoom(roomId: string, messageIds?: string[]) {

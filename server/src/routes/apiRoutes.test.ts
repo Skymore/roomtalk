@@ -57,7 +57,8 @@ type TestServer = {
     clientAuthTokens: Map<string, ClientAuthTokenRecord>;
     accountRoles: Map<string, Set<'admin'>>;
     nicknames: Map<string, string>;
-    readMessagesByRoom: (roomId: string) => Promise<Message[]>;
+    readMessagesByRoom: (roomId: string, messageIds?: string[]) => Promise<Message[]>;
+    readMessageByClientMessageId: (roomId: string, clientId: string, clientMessageId: string) => Promise<Message | null>;
     addRoomMember: (roomId: string, clientId: string, role: 'owner' | 'member', joinedAt?: string) => Promise<{ roomId: string; clientId: string; role: 'owner' | 'member'; joinedAt: string } | null>;
     getRoomMember: (roomId: string, clientId: string) => Promise<{ roomId: string; clientId: string; role: 'owner' | 'member'; joinedAt: string } | null>;
     setRoomMemberNickname: (roomId: string, clientId: string, nickname: string | null) => Promise<{ roomId: string; clientId: string; role: 'owner' | 'member'; joinedAt: string; nickname?: string } | null>;
@@ -94,7 +95,7 @@ type TestServer = {
     generateUniqueRoomId: () => Promise<string>;
     saveRoom: (room: Room) => Promise<Room | null>;
     appendMessage: (message: Message) => Promise<Room | null>;
-    appendMediaMessageWithAsset: (message: Message, asset: MediaAsset) => Promise<{ room: Room; message: Message; asset: MediaAsset } | null>;
+    appendMediaMessageWithAsset: (message: Message, asset: MediaAsset, mode?: 'complete-upload') => Promise<{ room: Room; message: Message; asset: MediaAsset } | 'conflict' | null>;
     saveMediaAsset: (asset: MediaAsset) => Promise<MediaAsset | null>;
     getMediaAsset: (assetId: string) => Promise<MediaAsset | null>;
     readMediaAssetsByRoom: (roomId: string) => Promise<MediaAsset[]>;
@@ -102,7 +103,7 @@ type TestServer = {
     deleteMediaAsset: (assetId: string) => Promise<void>;
     savePendingMediaUpload: (upload: PendingMediaUpload) => Promise<void>;
     getPendingMediaUpload: (assetId: string) => Promise<PendingMediaUpload | null>;
-    deletePendingMediaUpload: (assetId: string) => Promise<void>;
+    deletePendingMediaUpload: (assetId: string) => Promise<boolean>;
     claimExpiredPendingMediaUploads: (now: string, limit?: number) => Promise<PendingMediaUpload[]>;
     getAudioTranscription: (assetId: string) => Promise<AudioTranscriptionRecord | null>;
     createAudioTranscription: (record: AudioTranscriptionRecord) => Promise<AudioTranscriptionRecord>;
@@ -248,8 +249,11 @@ async function createTestServer(overrides: {
     clientAuthTokens: new Map<string, ClientAuthTokenRecord>(),
     accountRoles: new Map<string, Set<'admin'>>(),
     nicknames: new Map<string, string>(),
-    async readMessagesByRoom(roomId: string) {
-      return this.messages.filter(message => message.roomId === roomId);
+    async readMessagesByRoom(roomId: string, messageIds?: string[]) {
+      return this.messages.filter(message => message.roomId === roomId && (!messageIds || messageIds.includes(message.id)));
+    },
+    async readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string) {
+      return this.messages.find(item => item.roomId === roomId && item.clientId === clientId && item.clientMessageId === clientMessageId) || null;
     },
     async addRoomMember(roomId: string, memberClientId: string, role: 'owner' | 'member', joinedAt = '2026-05-03T00:00:00.000Z') {
       this.members.add(`${roomId}:${memberClientId}`);
@@ -603,7 +607,9 @@ async function createTestServer(overrides: {
       this.messages.push(message);
       return sampleRoom({ lastActivityAt: message.timestamp });
     },
-    async appendMediaMessageWithAsset(message: Message, asset: MediaAsset) {
+    async appendMediaMessageWithAsset(message: Message, asset: MediaAsset, mode?: 'complete-upload') {
+      assert.equal(mode, 'complete-upload');
+      if (!this.pendingMediaUploads.delete(asset.id)) return 'conflict' as const;
       const savedAsset = {
         ...asset,
         roomId: message.roomId,
@@ -676,7 +682,7 @@ async function createTestServer(overrides: {
       return this.pendingMediaUploads.get(assetId) || null;
     },
     async deletePendingMediaUpload(assetId: string) {
-      this.pendingMediaUploads.delete(assetId);
+      return this.pendingMediaUploads.delete(assetId) && !this.mediaAssets.has(assetId);
     },
     async claimExpiredPendingMediaUploads(now: string, limit = 50) {
       const nowMs = Date.parse(now);
@@ -2967,7 +2973,8 @@ describe('API routes', () => {
         byteSize: 123,
       },
     });
-    server.store.readMessagesByRoom = async () => [existing];
+    server.store.messages.push(existing);
+    server.store.readMessagesByRoom = async () => { throw new Error('Must not read full history for a retry'); };
     const assetId = 'asset-retried';
     const objectKey = `rooms/room-1/media/image/${assetId}`;
 
@@ -2989,6 +2996,53 @@ describe('API routes', () => {
     assert.deepEqual(await response.json(), existing);
     assert.deepEqual(server.emitted, []);
     assert.equal(server.store.appendedMessages.length, 0);
+  });
+
+  it('returns the winning attachment on a concurrent retry and only removes an unused second upload', async () => {
+    server.store.members.add('room-1:client-2');
+    const first = pendingUpload({ assetId: 'won' });
+    const second = pendingUpload({ assetId: 'unused' });
+    const complete = (upload: PendingMediaUpload) => fetch(`${server.baseUrl}/api/media/uploads/${upload.assetId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...upload, clientId: 'client-2', clientMessageId: 'same-message',
+      }),
+    });
+    server.store.pendingMediaUploads.set(first.assetId, first);
+    const winner = await complete(first);
+    assert.equal(winner.status, 201);
+    const message = await winner.json();
+    const events = server.emitted.length;
+    server.store.appendMediaMessageWithAsset = async () => 'conflict';
+    server.store.pendingMediaUploads.set(second.assetId, second);
+    for (const upload of [first, second]) {
+      const replay = await complete(upload);
+      assert.equal(replay.status, 200);
+      assert.deepEqual(await replay.json(), message);
+    }
+    assert.deepEqual(server.deletedMediaObjects, [second.objectKey]);
+    assert.equal(server.emitted.length, events);
+    assert.equal(server.store.appendedMessages.length, 1);
+  });
+
+  it('requests a fresh upload after expiry but never deletes an object already claimed elsewhere', async () => {
+    server.store.members.add('room-1:client-2');
+    const upload = pendingUpload({ assetId: 'expired', expiresAt: '2000-01-01T00:00:00Z' });
+    server.store.pendingMediaUploads.set(upload.assetId, upload);
+    const complete = () => fetch(`${server.baseUrl}/api/media/uploads/${upload.assetId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...upload, clientId: 'client-2', clientMessageId: 'file-retry' }),
+    });
+    const expired = await complete();
+    assert.equal(expired.status, 410);
+    assert.equal((await expired.json() as { code: string }).code, 'MEDIA_UPLOAD_RESTART_REQUIRED');
+    const swept = await complete();
+    assert.equal(swept.status, 409);
+    assert.equal((await swept.json() as { code: string }).code, 'MEDIA_UPLOAD_RESTART_REQUIRED');
+    assert.deepEqual(server.deletedMediaObjects, [upload.objectKey]);
+    assert.deepEqual(server.emitted, []);
   });
 
   it('does not emit ghost media messages and deletes uploaded objects when atomic persistence fails', async () => {

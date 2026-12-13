@@ -398,6 +398,10 @@ const MESSAGE_COLUMNS = 'id, room_id, client_id, client_message_id, client_batch
 const ROOM_MEMBER_COLUMNS = 'room_id, client_id, role, joined_at, nickname';
 const MEDIA_ASSET_COLUMNS = 'id, room_id, message_id, object_key, kind, mime_type, byte_size, filename, width, height, duration_ms, uploaded_by_client_id, created_at';
 const PENDING_MEDIA_UPLOAD_COLUMNS = 'id, room_id, object_key, kind, mime_type, byte_size, filename, uploaded_by_client_id, expires_at, created_at';
+// Old completions could commit the asset and leave a pending row behind.
+// Retire these rows as well, but never hand their object to the deleter.
+const UNREFERENCED_UPLOADS_SQL = `SELECT p.* FROM claimed p
+  WHERE NOT EXISTS (SELECT 1 FROM media_assets a WHERE a.id = p.id OR a.object_key = p.object_key)`;
 const AUDIO_TRANSCRIPTION_COLUMNS = 'asset_id, room_id, message_id, requested_by_client_id, status, transcript, language_code, provider, provider_transcript_id, error, created_at, updated_at, completed_at';
 const ASSISTANT_RUN_COLUMNS = 'id, room_id, requested_by_client_id, user_message_id, ai_message_id, status, model_id, api_model, provider, role_name, system_prompt, max_context_messages, retry_for_message_id, edited_message_id, error, metadata, created_at, queued_at, started_at, completed_at, updated_at, request_payload, terminal_payload, generation, attempt, available_at, lease_owner, lease_expires_at, billing_account_id, membership_tier, credit_state, queue_priority, charged_cost_usd, credit_applied_usd';
 const CLAIMED_ASSISTANT_RUN_COLUMNS = ASSISTANT_RUN_COLUMNS
@@ -2245,7 +2249,9 @@ export class PostgresStore implements DurableRoomStore {
     return this.appendMessage(message);
   }
 
-  async appendMediaMessageWithAsset(message: Message, asset: MediaAsset): Promise<MediaMessageAppendResult | null> {
+  async appendMediaMessageWithAsset(
+    message: Message, asset: MediaAsset, mode?: 'complete-upload',
+  ): Promise<MediaMessageAppendResult | 'conflict' | null> {
     const mediaMessage: Message = {
       ...message,
       messageType: 'media',
@@ -2267,6 +2273,25 @@ export class PostgresStore implements DurableRoomStore {
           return null;
         }
 
+        // Under the room lock, consume the upload in the same transaction as its message.
+        // A concurrent completion or expiry sweep can win the pending row, never both.
+        if (mode === 'complete-upload') {
+          const claimed = await client.query(
+            `DELETE FROM pending_media_uploads p
+             WHERE p.id = $1 AND p.room_id = $2 AND p.uploaded_by_client_id = $3
+               AND p.object_key = $4 AND p.kind = $5 AND p.mime_type = $6 AND p.byte_size = $7
+               AND p.expires_at > clock_timestamp()
+               AND NOT EXISTS (SELECT 1 FROM media_assets a WHERE a.id = p.id OR a.object_key = p.object_key)
+               AND NOT EXISTS (
+                 SELECT 1 FROM room_messages
+                 WHERE room_id = $2 AND client_id = $3 AND client_message_id = $8
+               )`,
+            [mediaAsset.id, mediaMessage.roomId, mediaMessage.clientId, mediaAsset.objectKey, mediaAsset.kind,
+              mediaAsset.mimeType, mediaAsset.byteSize, mediaMessage.clientMessageId || null],
+          );
+          if (!claimed.rowCount) return 'conflict';
+        }
+
         const nextPosition = await client.query<{ position: number | string }>(
           'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM room_messages WHERE room_id = $1',
           [mediaMessage.roomId]
@@ -2280,7 +2305,7 @@ export class PostgresStore implements DurableRoomStore {
           throw new Error(`Failed to append media message ${mediaMessage.id}`);
         }
 
-        const savedAsset = await this.saveMediaAssetWithClient(client, mediaAsset);
+        const savedAsset = await this.saveMediaAssetWithClient(client, mediaAsset, 'insert');
         if (!savedAsset) {
           throw new Error('Failed to save media asset');
         }
@@ -3078,6 +3103,17 @@ export class PostgresStore implements DurableRoomStore {
       this.logger.error('Error clearing PostgreSQL room messages', { error, roomId });
       throw error;
     }
+  }
+
+  async readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string): Promise<Message | null> {
+    const result = await this.pool.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} FROM room_messages
+       WHERE room_id = $1 AND client_id = $2 AND client_message_id = $3`,
+      [roomId, clientId, clientMessageId],
+    );
+    if (!result.rows.length) return null;
+    const [message] = await this.attachMediaAssetsWithQueryable(this.pool, roomId, result.rows.map(mapMessage));
+    return message;
   }
 
   async readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]> {
@@ -4627,15 +4663,21 @@ export class PostgresStore implements DurableRoomStore {
       return result.rows[0] ? mapPendingMediaUpload(result.rows[0]) : null;
     } catch (error) {
       this.logger.error('Error reading PostgreSQL pending media upload', { error, assetId });
-      return null;
+      throw error;
     }
   }
 
-  async deletePendingMediaUpload(assetId: string): Promise<void> {
+  async deletePendingMediaUpload(assetId: string): Promise<boolean> {
     try {
-      await this.pool.query('DELETE FROM pending_media_uploads WHERE id = $1', [assetId]);
+      const result = await this.pool.query(
+        `WITH claimed AS (DELETE FROM pending_media_uploads WHERE id = $1 RETURNING id, object_key)
+         ${UNREFERENCED_UPLOADS_SQL}`,
+        [assetId],
+      );
+      return result.rowCount === 1;
     } catch (error) {
       this.logger.error('Error deleting PostgreSQL pending media upload', { error, assetId });
+      return false;
     }
   }
 
@@ -4643,15 +4685,19 @@ export class PostgresStore implements DurableRoomStore {
     const safeLimit = Math.min(200, Math.max(1, Math.floor(limit)));
     try {
       const result = await this.pool.query<PendingMediaUploadRow>(
-        `DELETE FROM pending_media_uploads
-        WHERE id IN (
-          SELECT id
-          FROM pending_media_uploads
-          WHERE expires_at <= $1
-          ORDER BY expires_at ASC
-          LIMIT $2
+        `WITH claimed AS (
+          DELETE FROM pending_media_uploads
+          WHERE id IN (
+            SELECT id
+            FROM pending_media_uploads
+            WHERE expires_at <= $1
+            ORDER BY expires_at ASC
+            LIMIT $2
+            FOR UPDATE SKIP LOCKED
+          )
+          RETURNING ${PENDING_MEDIA_UPLOAD_COLUMNS}
         )
-        RETURNING ${PENDING_MEDIA_UPLOAD_COLUMNS}`,
+        ${UNREFERENCED_UPLOADS_SQL}`,
         [now, safeLimit]
       );
       return result.rows.map(mapPendingMediaUpload);
@@ -8320,7 +8366,9 @@ export class PostgresStore implements DurableRoomStore {
     return updatedRoom.rows[0] ? mapRoom(updatedRoom.rows[0]) : null;
   }
 
-  private async saveMediaAssetWithClient(client: Pick<PostgresPool, 'query'>, asset: MediaAsset): Promise<MediaAsset | null> {
+  private async saveMediaAssetWithClient(
+    client: PostgresQueryable, asset: MediaAsset, mode: 'insert' | 'upsert' = 'upsert',
+  ): Promise<MediaAsset | null> {
     const result = await client.query<MediaAssetRow>(
       `INSERT INTO media_assets (
         id,
@@ -8337,7 +8385,7 @@ export class PostgresStore implements DurableRoomStore {
         uploaded_by_client_id,
         created_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-      ON CONFLICT (id) DO UPDATE SET
+      ${mode === 'insert' ? '' : `ON CONFLICT (id) DO UPDATE SET
         message_id = EXCLUDED.message_id,
         object_key = EXCLUDED.object_key,
         kind = EXCLUDED.kind,
@@ -8347,7 +8395,7 @@ export class PostgresStore implements DurableRoomStore {
         width = EXCLUDED.width,
         height = EXCLUDED.height,
         duration_ms = EXCLUDED.duration_ms,
-        uploaded_by_client_id = EXCLUDED.uploaded_by_client_id
+        uploaded_by_client_id = EXCLUDED.uploaded_by_client_id`}
       RETURNING ${MEDIA_ASSET_COLUMNS}`,
       [
         asset.id,

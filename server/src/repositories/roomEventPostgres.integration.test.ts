@@ -498,6 +498,82 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     assert.deepEqual(await store.readMediaAssetsByRoom(roomId), []);
   });
 
+  const savePending = (asset: MediaAsset, expiresAt = new Date(Date.now() + 60_000).toISOString()) =>
+    store.savePendingMediaUpload({
+      ...asset, assetId: asset.id, uploadedByClientId: asset.uploadedByClientId!, expiresAt,
+    });
+
+  const completeUpload = (asset: MediaAsset, clientMessageId?: string) =>
+    store.appendMediaMessageWithAsset(
+      message(asset.roomId, asset.messageId!, { messageType: 'media', content: asset.id, clientMessageId }),
+      asset, 'complete-upload',
+    );
+
+  for (const { scenario, clientMessageId, reupload } of [
+    { scenario: 'one upload without an idempotency key', clientMessageId: undefined, reupload: false },
+    { scenario: 'one upload with an idempotency key', clientMessageId: 'same-send', reupload: false },
+    { scenario: 'two uploads with the same idempotency key', clientMessageId: 'same-send', reupload: true },
+  ]) {
+    it(`commits exactly one media message for concurrent completions of ${scenario}`, async () => {
+      const roomId = 'media-completion-race';
+      assert.ok(await store.saveRoom(room(roomId)));
+      const original = mediaAsset(roomId, 'photo');
+      const retry = reupload ? mediaAsset(roomId, 'retry') : { ...original, messageId: 'retry' };
+      await savePending(original);
+      if (reupload) await savePending(retry);
+
+      const results = await Promise.all([original, retry].map(asset => completeUpload(asset, clientMessageId)));
+      assert.equal(results.filter(result => result === 'conflict').length, 1);
+      const saved = results.find(result => result !== 'conflict');
+      assert.ok(saved);
+      assert.equal(await store.getPendingMediaUpload(saved.asset.id), null);
+      const messages = await store.readMessagesByRoom(roomId);
+      assert.deepEqual(messages.map(m => [m.id, m.mediaAsset?.id]), [[saved.message.id, saved.asset.id]]);
+      const assets = await store.readMediaAssetsByRoom(roomId);
+      assert.deepEqual(assets.map(a => [a.id, a.messageId]), [[saved.asset.id, saved.message.id]]);
+      if (clientMessageId) {
+        const replay = await store.readMessageByClientMessageId(roomId, saved.message.clientId, clientMessageId);
+        assert.equal(replay?.id, saved.message.id);
+        assert.equal(replay?.mediaAsset?.id, saved.asset.id);
+        assert.equal(await store.readMessageByClientMessageId(roomId, 'other-client', clientMessageId), null);
+      }
+    });
+  }
+
+  it('never offers a bound object for deletion when a legacy pending row survives completion', async () => {
+    const roomId = 'media-legacy-pending';
+    assert.ok(await store.saveRoom(room(roomId)));
+    for (const id of ['individual', 'sweep']) {
+      const asset = mediaAsset(roomId, id);
+      assert.ok(await store.appendMediaMessageWithAsset(message(roomId, id, { content: asset.id }), asset));
+      await savePending(asset, createdAt);
+    }
+    const orphan = mediaAsset(roomId, 'orphan');
+    await savePending(orphan, createdAt);
+    assert.equal(await store.deletePendingMediaUpload('asset-individual'), false);
+    const expired = await store.claimExpiredPendingMediaUploads('2026-07-20T12:05:00.000Z');
+    assert.deepEqual(expired.map(item => item.assetId), [orphan.id]);
+    assert.equal((await store.readMediaAssetsByRoom(roomId)).length, 2);
+  });
+
+  it('rejects mismatched, expired or already reclaimed uploads without creating messages', async () => {
+    const roomId = 'media-expiration';
+    assert.ok(await store.saveRoom(room(roomId)));
+    const asset = mediaAsset(roomId, 'photo');
+    await savePending(asset);
+    assert.equal(await completeUpload({ ...asset, byteSize: asset.byteSize + 1 }), 'conflict');
+    assert.equal(await store.deletePendingMediaUpload(asset.id), true);
+    assert.equal(await store.deletePendingMediaUpload(asset.id), false);
+
+    await savePending(asset, new Date(Date.now() - 60_000).toISOString());
+    assert.equal(await completeUpload(asset), 'conflict');
+    const expired = await store.claimExpiredPendingMediaUploads(new Date().toISOString());
+    assert.deepEqual(expired.map(item => item.assetId), [asset.id]);
+    assert.equal(await completeUpload(asset), 'conflict');
+    assert.deepEqual(await store.readMessagesByRoom(roomId), []);
+    assert.deepEqual(await store.readMediaAssetsByRoom(roomId), []);
+  });
+
   it('loads only requested room messages with media resolved by message or asset ID', async () => {
     const roomId = 'media-subset-room';
     assert.ok(await store.saveRoom(room(roomId)));

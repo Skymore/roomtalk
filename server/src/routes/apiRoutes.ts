@@ -725,7 +725,7 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return null;
     }
 
-    const messages = await store.readMessagesByRoom(roomId);
+    const messages = await store.readMessagesByRoom(roomId, [messageId]);
     const message = messages.find(item => item.id === messageId);
     if (!message) {
       res.status(404).json({ error: 'Message not found' });
@@ -1729,18 +1729,6 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return res.status(403).json({ error: postAuth.message });
     }
 
-    if (clientMessageId) {
-      const existingMessage = (await store.readMessagesByRoom(roomId)).find(message => (
-        message.clientId === clientId && message.clientMessageId === clientMessageId
-      ));
-      if (existingMessage) {
-        if (existingMessage.messageType !== 'media') {
-          return res.status(409).json({ error: 'Client message ID is already used by another message' });
-        }
-        return res.status(200).json(existingMessage);
-      }
-    }
-
     if (!isAllowedMediaMimeType(kind, mimeType)) {
       return res.status(400).json({ error: 'Unsupported media MIME type' });
     }
@@ -1749,28 +1737,45 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return res.status(413).json({ error: 'Media file is too large' });
     }
 
-    if (await store.getMediaAsset(assetId)) {
-      return res.status(409).json({ error: 'Media upload has already been completed' });
-    }
-
     const pendingUpload = await store.getPendingMediaUpload(assetId);
-    if (!pendingUpload) {
-      return res.status(409).json({ error: 'Media upload was not initialized or has expired' });
-    }
-    if (
+    if (pendingUpload && (
       pendingUpload.roomId !== roomId ||
       pendingUpload.objectKey !== objectKey ||
       pendingUpload.kind !== kind ||
       pendingUpload.mimeType !== mimeType ||
       pendingUpload.byteSize !== byteSize ||
       pendingUpload.uploadedByClientId !== clientId
-    ) {
+    )) {
       return res.status(409).json({ error: 'Media upload metadata does not match the initialized upload' });
     }
+
+    const discardUpload = async (reason: string) => {
+      if (!pendingUpload || !await store.deletePendingMediaUpload(assetId)) return false;
+      await deleteMediaObjectBestEffort(objectKey, reason);
+      return true;
+    };
+    const uploadFailure = (status: number, error: string, restart: boolean) =>
+      res.status(status).json(restart && clientMessageId ? { error, code: 'MEDIA_UPLOAD_RESTART_REQUIRED' } : { error });
+    const resolveConflict = async () => {
+      const existing = clientMessageId && await store.readMessageByClientMessageId(roomId, clientId, clientMessageId);
+      if (existing) {
+        // A retry may have uploaded another object for the same logical message.
+        if (existing.mediaAsset?.id !== assetId) await discardUpload('media-complete-duplicate');
+        if (existing.messageType !== 'media') {
+          return res.status(409).json({ error: 'Client message ID is already used by another message' });
+        }
+        return res.status(200).json(existing);
+      }
+      if (await store.getMediaAsset(assetId)) {
+        return res.status(409).json({ error: 'Media upload has already been completed' });
+      }
+      return uploadFailure(409, 'Media upload was not initialized or has expired', true);
+    };
+
+    if (!pendingUpload) return resolveConflict();
     if (Date.parse(pendingUpload.expiresAt) <= getNowMs()) {
-      await store.deletePendingMediaUpload(assetId);
-      await deleteMediaObjectBestEffort(objectKey, 'pending-media-upload-expired-on-complete');
-      return res.status(410).json({ error: 'Media upload has expired' });
+      if (!await discardUpload('pending-media-upload-expired-on-complete')) return resolveConflict();
+      return uploadFailure(410, 'Media upload has expired', true);
     }
     const pendingFilenameResult = sanitizeUploadFilename(pendingUpload.filename);
     if (!pendingFilenameResult.ok) {
@@ -1783,19 +1788,17 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       return res.status(409).json({ error: 'Uploaded media object was not found' });
     }
     if (objectHead.byteSize !== undefined && objectHead.byteSize !== byteSize) {
-      await store.deletePendingMediaUpload(assetId);
-      await deleteMediaObjectBestEffort(objectKey, 'media-complete-size-mismatch');
-      return res.status(409).json({ error: 'Uploaded media object size does not match' });
+      if (!await discardUpload('media-complete-size-mismatch')) return resolveConflict();
+      return uploadFailure(409, 'Uploaded media object size does not match', true);
     }
     if (objectHead.mimeType && objectHead.mimeType.toLowerCase() !== mimeType) {
-      await store.deletePendingMediaUpload(assetId);
-      await deleteMediaObjectBestEffort(objectKey, 'media-complete-mime-mismatch');
-      return res.status(409).json({ error: 'Uploaded media object MIME type does not match' });
+      if (!await discardUpload('media-complete-mime-mismatch')) return resolveConflict();
+      return uploadFailure(409, 'Uploaded media object MIME type does not match', true);
     }
 
     let replyTo;
     if (typeof req.body?.replyToMessageId === 'string' && req.body.replyToMessageId) {
-      const roomMessages = await store.readMessagesByRoom(roomId);
+      const roomMessages = await store.readMessagesByRoom(roomId, [req.body.replyToMessageId]);
       const quotedMessage = roomMessages.find(message => message.id === req.body.replyToMessageId);
       if (!quotedMessage) {
         return res.status(400).json({ error: 'Quoted message not found' });
@@ -1841,14 +1844,13 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
       asset.filename = filename;
     }
 
-    const appendResult = await store.appendMediaMessageWithAsset(message, asset);
+    const appendResult = await store.appendMediaMessageWithAsset(message, asset, 'complete-upload');
+    if (appendResult === 'conflict') return resolveConflict();
     if (!appendResult) {
-      await store.deletePendingMediaUpload(assetId);
-      await deleteMediaObjectBestEffort(objectKey, 'media-complete-persistence-failed');
-      return res.status(500).json({ error: 'Failed to create media message' });
+      const removed = await discardUpload('media-complete-persistence-failed');
+      return uploadFailure(500, 'Failed to create media message', removed);
     }
 
-    await store.deletePendingMediaUpload(assetId);
     io.to(appendResult.room.creatorId).emit('room_updated', appendResult.room);
     notifyRoomMessageBestEffort({ store, room: appendResult.room, message: appendResult.message, logger: routeLogger });
     if (asset.kind === 'image' && asset.mimeType !== 'image/x-livp') {

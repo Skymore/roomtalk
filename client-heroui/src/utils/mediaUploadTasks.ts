@@ -130,6 +130,13 @@ export const completeRegisteredMediaUpload = async (clientMessageId: string): Pr
     height: task.height,
     durationMs: task.durationMs,
     signal: task.controller.signal,
+  }).catch((error: unknown) => {
+    // A lost completion response may already have committed the message.
+    // Only a definitive rejection can invalidate the upload for a manual retry.
+    if (error instanceof Error && 'code' in error && error.code === 'MEDIA_UPLOAD_RESTART_REQUIRED') {
+      task.preparedUpload = undefined;
+    }
+    throw error;
   });
   tasks.delete(clientMessageId);
   if (task.previewUrl) {

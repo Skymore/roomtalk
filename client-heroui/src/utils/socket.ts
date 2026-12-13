@@ -948,17 +948,19 @@ export type PreparedMediaUpload = {
 
 export { apiPath };
 
-const parseApiError = async (response: Response, fallback: string) => {
+const readApiError = async (response: Response, fallback: string): Promise<{ error: string; code?: string }> => {
   try {
     const payload = await response.json();
     if (typeof payload?.error === 'string') {
-      return payload.error;
+      return payload;
     }
   } catch {
     // Ignore non-JSON error bodies.
   }
-  return fallback;
+  return { error: fallback };
 };
+
+const parseApiError = async (response: Response, fallback: string) => (await readApiError(response, fallback)).error;
 
 const postJson = async <T>(path: string, body: unknown, options: { signal?: AbortSignal } = {}): Promise<T> => {
   const response = await fetch(apiPath(path), {
@@ -968,7 +970,8 @@ const postJson = async <T>(path: string, body: unknown, options: { signal?: Abor
     ...(options.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(await parseApiError(response, 'Request failed'));
+    const { error, code } = await readApiError(response, 'Request failed');
+    throw Object.assign(new Error(error), typeof code === 'string' ? { code } : {});
   }
   return response.json() as Promise<T>;
 };

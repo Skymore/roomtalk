@@ -122,6 +122,13 @@ const {
   uploadMediaMessage,
 } = await import('./socket');
 
+const {
+  completeRegisteredMediaUpload,
+  hasRegisteredMediaUpload,
+  registerMediaUploadTask,
+  retryRegisteredMediaUpload,
+} = await import('./mediaUploadTasks');
+
 const message = (overrides: Partial<Message> = {}): Message => ({
   id: 'm1',
   clientId: 'client-uuid',
@@ -946,6 +953,59 @@ describe('socket message acknowledgement helpers', () => {
       headers: { 'Content-Type': 'image/webp' },
       body: expect.any(Blob),
     });
+  });
+
+  it.each([
+    { failure: 'explicit restart', code: 'MEDIA_UPLOAD_RESTART_REQUIRED', restart: true },
+    { failure: 'unknown server code', code: 'OTHER_ERROR', restart: false },
+    { failure: 'expiry text alone', code: undefined, restart: false },
+    { failure: 'lost response', code: null, restart: false },
+  ])('retries a registered file only on request after a failed completion ($failure)', async ({ code, restart }) => {
+    const put = vi.fn();
+    vi.stubGlobal('XMLHttpRequest', class {
+      upload = {};
+      status = 204;
+      onload?: () => void;
+      open = vi.fn();
+      setRequestHeader = vi.fn();
+      send(file: File) {
+        put(file);
+        this.onload?.();
+      }
+    });
+    const allocate = (assetId: string) => Response.json({
+      assetId, uploadUrl: `/upload/${assetId}`, objectKey: `files/${assetId}`,
+    }, { status: 201 });
+    const clientMessageId = 'file-retry';
+    const file = new File(['report'], 'report.pdf', { type: 'application/pdf' });
+    registerMediaUploadTask({
+      clientMessageId, roomId: 'room-1', kind: 'file', file, mimeType: file.type, filename: file.name,
+    });
+    fetchMock.mockResolvedValueOnce(allocate('first'));
+    if (code === null) fetchMock.mockRejectedValueOnce(new TypeError('Network error'));
+    else fetchMock.mockResolvedValueOnce(Response.json({ error: 'Upload expired', code }, { status: 410 }));
+
+    await expect(completeRegisteredMediaUpload(clientMessageId)).rejects.toThrow(code === null ? 'Network error' : 'Upload expired');
+    expect(hasRegisteredMediaUpload(clientMessageId)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(put).toHaveBeenCalledTimes(1);
+
+    if (restart) fetchMock.mockResolvedValueOnce(allocate('second'));
+    const saved = message({ clientMessageId, messageType: 'media' });
+    fetchMock.mockResolvedValueOnce(Response.json(saved, { status: 201 }));
+    const retried = await retryRegisteredMediaUpload(clientMessageId);
+
+    const assetId = restart ? 'second' : 'first';
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
+      '/api/media/uploads', '/api/media/uploads/first/complete',
+      ...(restart ? ['/api/media/uploads'] : []), `/api/media/uploads/${assetId}/complete`,
+    ]);
+    expect(put).toHaveBeenCalledTimes(restart ? 2 : 1);
+    for (const [body] of put.mock.calls) expect(body).toBe(file);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).clientMessageId).toBe(clientMessageId);
+    expect(JSON.parse(fetchMock.mock.lastCall?.[1].body)).toMatchObject({ clientMessageId, objectKey: `files/${assetId}` });
+    expect(retried).toEqual(saved);
+    expect(hasRegisteredMediaUpload(clientMessageId)).toBe(false);
   });
 
   it('reports object upload progress and completes after the XHR upload', async () => {
