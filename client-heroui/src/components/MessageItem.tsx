@@ -1442,7 +1442,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
 
             <div className="ml-1 flex items-center gap-0.5 opacity-100 transition-opacity md:opacity-55 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               {isMine && isQueuedInput && (
-                <Dropdown placement="top-end">
+                <Dropdown placement="top-end" shouldCloseOnScroll={false}>
                   <DropdownTrigger>
                     <Button
                       isIconOnly
@@ -1542,7 +1542,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   </Button>
                 </Tooltip>
               )}
-              <Dropdown placement="top-end">
+              <Dropdown placement="top-end" shouldCloseOnScroll={false}>
                 <DropdownTrigger>
                   <Button
                     isIconOnly

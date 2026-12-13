@@ -86,12 +86,16 @@ test('retries a completed AI response without duplicating the old answer', async
 
   await askAI(page, prompt);
   const aiMessage = messageItem(page, responseText);
+  await expect(aiMessage).toContainText('cache hit 25%');
+  const previousId = await aiMessage.getAttribute('data-message-id');
+  expect(previousId).toBeTruthy();
   await aiMessage.hover();
   await aiMessage.getByLabel('More', { exact: true }).click();
   await page.getByRole('menuitem', { name: 'Retry' }).click();
 
-  await expect(page.getByText(responseText)).toHaveCount(1);
-  await expect(messageItem(page, responseText)).toContainText('cache hit 25%');
+  await expect(page.locator(`[data-message-id="${previousId}"]`)).toHaveCount(0);
+  await expect(aiMessage).toContainText('cache hit 25%');
+  await expect(page.getByTestId('message-item').filter({ hasText: responseText })).toHaveCount(1);
 });
 
 test('edits a user message and asks AI against the updated text', async ({ page, context, request }) => {

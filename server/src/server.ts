@@ -698,11 +698,11 @@ const infrastructureReady = (async () => {
 
     unsubscribeAssistantRunEvents = await subscribeToAssistantRunEvents(
       assistantRunEventSubClient,
-      async event => {
-        if (event.target.kind === 'room' && !(await authorizeLocalRoomPayload(event.target.id))) {
-          return;
+      async (target, batch) => {
+        if (target.kind === 'room' && !(await authorizeLocalRoomPayload(target.id))) return;
+        for (const event of batch) {
+          io.local.to(target.id).emit(event.event, event.payload);
         }
-        io.local.to(event.target.id).emit(event.event, event.payload);
       },
       value => assistantRunLogger.warn('Ignored invalid assistant run transient event', {
         bytes: Buffer.byteLength(value, 'utf8'),

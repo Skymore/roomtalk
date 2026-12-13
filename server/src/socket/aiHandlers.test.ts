@@ -272,12 +272,17 @@ const createHarness = (options: {
       return room({ lastActivityAt: messages[messages.length - 1]?.timestamp || room().createdAt });
     },
     async appendMessage(newMessage: Message) {
+      return (await this.appendMessageIdempotent(newMessage))?.room || null;
+    },
+    async appendMessageIdempotent(newMessage: Message) {
+      const existing = newMessage.clientMessageId && this.messages.find(item =>
+        item.roomId === newMessage.roomId && item.clientId === newMessage.clientId
+        && item.clientMessageId === newMessage.clientMessageId);
+      if (existing) return { room: room(), message: existing, inserted: false };
       this.appendedMessages.push(newMessage);
-      if (options.rejectAppend) {
-        return null;
-      }
-      this.messages = [...this.messages, newMessage];
-      return room({ lastActivityAt: newMessage.timestamp });
+      if (options.rejectAppend) return null;
+      this.messages.push(newMessage);
+      return { room: room({ lastActivityAt: newMessage.timestamp }), message: newMessage, inserted: true };
     },
     async truncateBeforeMessage(roomId: string, messageId: string) {
       this.truncateBeforeCalls.push({ roomId, messageId });
@@ -821,6 +826,30 @@ describe('AI socket handlers', () => {
     assert.equal(io.roomEmits.some(event => event.event === 'ai_stream_error'), false);
   });
 
+  it('continues terminal notifications when room update delivery fails after commit', async () => {
+    const { socket, store } = createHarness({ autoRun: false });
+    await socket.invoke('ask_ai', { roomId: 'room-1' });
+    const run = store.assistantRuns[0];
+    Object.assign(run, { status: 'running', generation: 1, leaseOwner: 'worker-1' });
+    const delivered: string[] = [];
+    await executeAssistantRun(
+      { run, token: { workerId: 'worker-1', generation: 1 }, phase: 'execute' },
+      {
+        store: store as any,
+        socketLogger: logger as any,
+        openaiLogger: logger as any,
+        eventPublisher: { async emit(_target, event) {
+          if (event === 'room_updated') throw new Error('transient publish failed');
+          delivered.push(event);
+        } },
+        getAIClientForModel: () => { throw new Error('unexpected provider'); },
+      },
+      { signal: new AbortController().signal, maxAttempts: 10 },
+    );
+    assert.equal(store.assistantRuns[0].status, 'complete');
+    assert.deepEqual(delivered.slice(-2), ['ai_stream_end', 'ai_cost_total']);
+  });
+
   it('executes and prices a queued run from its durable model snapshot', async () => {
     const durableModel: AIModelOption = {
       id: 'retired-model',
@@ -1316,6 +1345,10 @@ describe('AI socket handlers', () => {
     assert.equal(store.messages[1].status, 'streaming');
     assert.equal(io.roomEmits.some(event => event.event === 'ai_stream_end'), false);
 
+    const pendingError = io.roomEmits.find(event => event.event === 'ai_stream_error');
+    assert.equal((pendingError?.args[0] as any)?.persisted, false);
+    assert.equal((pendingError?.args[0] as any)?.messageId, store.messages[1].id);
+
     const staged = store.assistantRuns[0];
     await executeAssistantRun(
       {
@@ -1522,6 +1555,64 @@ describe('AI socket handlers', () => {
 
     assert.equal(io.roomEmits.some(event => event.event === 'new_message'), false);
     assert.equal(store.upsertedMessages[1].content, expectedE2EFakeContent('fresh prompt'));
+  });
+
+  for (const workspace of [false, true]) {
+    it(`acknowledges concurrent retries with the saved message and starts one ${workspace ? 'workspace turn' : 'chat run'}`, async () => {
+      let turns = 0;
+      const { socket, store } = createHarness({
+        autoRun: false,
+        currentRoom: workspace ? room({ type: 'codeAgent' }) : room(),
+        codeAgentSessionService: {
+          async startTurn(_input, ack) {
+            turns++;
+            ack({ success: true, messageId: 'agent-answer' });
+          },
+        },
+      });
+      const acks: Array<{ userMessage: Message; aiStarted: boolean }> = [];
+      const payload = { roomId: 'room-1', content: 'run once', clientMessageId: 'retry-1' };
+      await Promise.all([1, 2].map(() => socket.invoke('send_message_and_ask_ai', payload,
+        (ack: typeof acks[number]) => acks.push(ack))));
+      assert.equal(store.appendedMessages.length, 1);
+      assert.equal(workspace ? turns : store.assistantRuns.length, 1);
+      assert.deepEqual(acks.map(ack => ack.userMessage.id), Array(2).fill(store.appendedMessages[0].id));
+      assert.equal(acks.filter(ack => ack.aiStarted).length, 1);
+    });
+  }
+
+  it('ends chat context at the saved prompt even if another member posts before the read', async () => {
+    const { socket, store } = createHarness({ autoRun: false });
+    const read = store.readMessagePageByRoom.bind(store);
+    store.readMessagePageByRoom = async (roomId, options) => {
+      store.messages.push(message({ id: 'later', clientId: 'other', content: 'unrelated' }));
+      return read(roomId, options);
+    };
+    await socket.invoke('send_message_and_ask_ai', { roomId: 'room-1', content: 'my prompt', maxContextMessages: 2 });
+    const [run] = store.assistantRuns;
+    assert.deepEqual(run.requestPayload.contextMessages.map((item: Message) => item.id),
+      [store.messages[0].id, store.appendedMessages[0].id]);
+    assert.equal(run.maxContextMessages, 2);
+  });
+
+  it('skips history reads for a prompt with context disabled', async () => {
+    const { socket, store } = createHarness({ autoRun: false });
+    store.readMessagePageByRoom = async () => { throw new Error('unexpected history read'); };
+    await socket.invoke('send_message_and_ask_ai', { roomId: 'room-1', content: 'just this', maxContextMessages: 0 });
+    assert.deepEqual(store.assistantRuns[0].requestPayload.contextMessages, store.appendedMessages);
+    assert.equal(store.assistantRuns[0].maxContextMessages, 0);
+  });
+
+  it('still acknowledges the saved prompt if its history boundary expires', async () => {
+    const { socket, store } = createHarness({ autoRun: false });
+    store.readMessagePageByRoom = async () => { throw new Error('expired'); };
+    const replies: unknown[] = [];
+    await socket.invoke('send_message_and_ask_ai', { roomId: 'room-1', content: 'prompt' },
+      (ack: unknown) => replies.push(ack));
+    assert.deepEqual(replies, [{
+      success: true, userMessage: store.appendedMessages[0], aiStarted: false, aiError: 'Unable to load durable AI context',
+    }]);
+    assert.equal(store.assistantRuns.length, 0);
   });
 
   it('keeps uploaded image references on normal chat Ask AI messages', async () => {

@@ -182,7 +182,6 @@ const Harness = ({
   turnsRef.current = turns;
   const getCurrentMessages = useCallback(() => messagesRef.current, []);
   const getCurrentAgentTurns = useCallback(() => turnsRef.current, []);
-  const containerRef = useRef<HTMLDivElement>(null);
   const localRequestHistoryRef = useRef<RoomMessageHistoryRequest | null>(null);
   const requestHistoryRef = externalRequestHistoryRef || localRequestHistoryRef;
   const scrollToBottom = useCallback(noop, []);
@@ -191,7 +190,6 @@ const Harness = ({
     roomId,
     isRoomSessionReady,
     messageSyncRequestId,
-    containerRef,
     getCurrentMessages,
     getCurrentAgentTurns,
     updateMessages: setMessages,
@@ -217,7 +215,6 @@ const Harness = ({
 
   return <>
     <div
-      ref={containerRef}
       data-testid="state"
       data-messages={messages.map(item => item.id).join(',')}
       data-contents={messages.map(item => item.content).join('|')}

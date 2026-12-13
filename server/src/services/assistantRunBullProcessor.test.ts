@@ -37,14 +37,13 @@ const claim = (phase: AssistantRunClaim['phase'] = 'execute'): AssistantRunClaim
 
 describe('processAssistantRunJob', () => {
   it('treats duplicate jobs for terminal runs as no-ops without calling the provider', async () => {
-    let claims = 0;
     let executions = 0;
     const result = await processAssistantRunJob(
       { schemaVersion: 1, runId: 'run-1' },
       {
         store: {
           getAssistantRun: async () => run({ status: 'complete' }),
-          claimAssistantRunById: async () => { claims += 1; return null; },
+          claimAssistantRunById: async () => null,
           renewAssistantRunLease: async () => true,
           releaseAssistantRunClaim: async () => true,
         },
@@ -55,7 +54,6 @@ describe('processAssistantRunJob', () => {
     );
 
     assert.equal(result, 'already-terminal');
-    assert.equal(claims, 0);
     assert.equal(executions, 0);
   });
 
@@ -66,7 +64,7 @@ describe('processAssistantRunJob', () => {
       { schemaVersion: 1, runId: 'run-1' },
       {
         store: {
-          getAssistantRun: async () => projectionClaim.run,
+          getAssistantRun: async () => assert.fail('claim already contains the snapshot'),
           claimAssistantRunById: async () => projectionClaim,
           renewAssistantRunLease: async () => true,
           releaseAssistantRunClaim: async () => true,
@@ -88,7 +86,7 @@ describe('processAssistantRunJob', () => {
         { schemaVersion: 1, runId: 'run-1' },
         {
           store: {
-            getAssistantRun: async () => run(),
+            getAssistantRun: async () => assert.fail('claim already contains the snapshot'),
             claimAssistantRunById: async () => claim(),
             renewAssistantRunLease: async () => true,
             releaseAssistantRunClaim: async (...args: unknown[]) => {
@@ -112,14 +110,32 @@ describe('processAssistantRunJob', () => {
     ]);
   });
 
+  it('distinguishes a missing run from an active lease held by another worker', async () => {
+    const process = (current: AssistantRunRecord | null) => processAssistantRunJob(
+      { schemaVersion: 1, runId: 'run-1' },
+      {
+        store: {
+          getAssistantRun: async () => current,
+          claimAssistantRunById: async () => null,
+          renewAssistantRunLease: async () => true,
+          releaseAssistantRunClaim: async () => true,
+        },
+        logger: logger as any,
+        workerId: 'worker-2',
+        execute: async () => assert.fail('unclaimed job must not execute'),
+      },
+    );
+    assert.equal(await process(null), 'missing');
+    await assert.rejects(process(claim().run), { name: 'AssistantRunClaimUnavailableError' });
+  });
+
   it('does not execute after a queued run is cancelled before the claim', async () => {
-    let reads = 0;
     let executions = 0;
     const result = await processAssistantRunJob(
       { schemaVersion: 1, runId: 'run-1' },
       {
         store: {
-          getAssistantRun: async () => (++reads === 1 ? run() : run({ status: 'cancelled' })),
+          getAssistantRun: async () => run({ status: 'cancelled' }),
           claimAssistantRunById: async () => null,
           renewAssistantRunLease: async () => true,
           releaseAssistantRunClaim: async () => true,

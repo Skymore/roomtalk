@@ -80,17 +80,41 @@ export class RedisAssistantRunEventPublisher implements AssistantRunEventPublish
 
 export const subscribeToAssistantRunEvents = async (
   redis: Pick<RedisClientType, 'subscribe' | 'unsubscribe'>,
-  handler: (event: AssistantRunEventEnvelopeV1) => void | Promise<void>,
+  deliver: (target: AssistantRunEventTarget, batch: AssistantRunEventEnvelopeV1[]) => Promise<void>,
   onInvalid?: (value: string) => void,
   onError?: (error: unknown, event: AssistantRunEventEnvelopeV1) => void,
 ): Promise<() => Promise<void>> => {
+  // Authorization is asynchronous. Keep one delivery in flight per target so a later
+  // chunk cannot overtake an earlier one. Arrivals during a check need a fresh check.
+  const pending = new Map<string, AssistantRunEventEnvelopeV1[]>();
+  const drain = async (key: string, first: AssistantRunEventEnvelopeV1) => {
+    const waiting: AssistantRunEventEnvelopeV1[] = [];
+    pending.set(key, waiting);
+    let batch = [first];
+    try {
+      while (batch.length) {
+        try {
+          await deliver(first.target, batch);
+        } catch (error) {
+          onError?.(error, batch[0]);
+        }
+        batch = waiting.splice(0);
+      }
+    } finally {
+      pending.delete(key);
+    }
+  };
+
   await redis.subscribe(ASSISTANT_RUN_TRANSIENT_CHANNEL, value => {
     const event = decodeAssistantRunEventEnvelope(value);
     if (!event) {
       onInvalid?.(value);
       return;
     }
-    void Promise.resolve(handler(event)).catch(error => onError?.(error, event));
+    const key = `${event.target.kind}:${event.target.id}`;
+    const waiting = pending.get(key);
+    if (waiting) waiting.push(event);
+    else void drain(key, event);
   });
   return async () => {
     await redis.unsubscribe(ASSISTANT_RUN_TRANSIENT_CHANNEL);

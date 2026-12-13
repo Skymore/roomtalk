@@ -28,15 +28,7 @@ export const processAssistantRunJob = async (
   data: AssistantRunJobDataV1,
   options: AssistantRunBullProcessorOptions,
 ): Promise<'executed' | 'already-terminal' | 'missing'> => {
-  const existing = await options.store.getAssistantRun(data.runId);
-  if (!existing) {
-    options.logger.warn('BullMQ assistant run job has no PostgreSQL aggregate', { runId: data.runId });
-    return 'missing';
-  }
-  if (existing.status === 'complete' || existing.status === 'error' || existing.status === 'cancelled') {
-    return 'already-terminal';
-  }
-
+  // The conditional UPDATE returns the full snapshot. Only read separately to explain a missed claim.
   const leaseMs = options.leaseMs ?? 60_000;
   const claim = await options.store.claimAssistantRunById(data.runId, {
     workerId: options.workerId,
@@ -44,8 +36,12 @@ export const processAssistantRunJob = async (
   });
   if (!claim) {
     const latest = await options.store.getAssistantRun(data.runId);
-    if (!latest || latest.status === 'complete' || latest.status === 'error' || latest.status === 'cancelled') {
-      return latest ? 'already-terminal' : 'missing';
+    if (!latest) {
+      options.logger.warn('BullMQ assistant run job has no PostgreSQL aggregate', { runId: data.runId });
+      return 'missing';
+    }
+    if (latest.status === 'complete' || latest.status === 'error' || latest.status === 'cancelled') {
+      return 'already-terminal';
     }
     throw new AssistantRunClaimUnavailableError(data.runId, latest.status);
   }

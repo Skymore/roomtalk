@@ -130,13 +130,25 @@ const start = async () => {
             });
           });
         }
-        return processAssistantRunJob(data, {
-          store,
-          logger,
-          workerId: `${workerId}:${job.id || data.runId}`,
-          execute: async () => undefined,
-        });
+        return run ? 'already-terminal' : 'missing';
       }
+      const processRun = () => processAssistantRunJob(data, {
+        store,
+        logger,
+        workerId: `${workerId}:${job.id || data.runId}`,
+        leaseMs: parsePositiveInt(process.env.ASSISTANT_RUN_WORKER_LEASE_MS, 60_000),
+        maxAttempts: parsePositiveInt(process.env.ASSISTANT_RUN_WORKER_MAX_ATTEMPTS, 10),
+        execute: (claim, execution) => executeAssistantRun(claim, {
+          store,
+          socketLogger: logger,
+          openaiLogger,
+          getAIClientForModel,
+          eventPublisher,
+        }, execution),
+      });
+      // A staged result only needs PostgreSQL. Do not wait for or consume a provider slot.
+      if (run.status === 'finalizing') return processRun();
+
       const admissionAttempt = await providerAdmission.tryAcquire(run.provider, {
         requestId: providerWaiterId,
         priority: run.queuePriority,
@@ -150,20 +162,7 @@ const start = async () => {
       }
       const admission = admissionAttempt.lease;
       try {
-        return await processAssistantRunJob(data, {
-          store,
-          logger,
-          workerId: `${workerId}:${job.id || data.runId}`,
-          leaseMs: parsePositiveInt(process.env.ASSISTANT_RUN_WORKER_LEASE_MS, 60_000),
-          maxAttempts: parsePositiveInt(process.env.ASSISTANT_RUN_WORKER_MAX_ATTEMPTS, 10),
-          execute: (claim, execution) => executeAssistantRun(claim, {
-            store,
-            socketLogger: logger,
-            openaiLogger,
-            getAIClientForModel,
-            eventPublisher,
-          }, execution),
-        });
+        return await processRun();
       } finally {
         await admission.release().catch(error => {
           logger.error('Failed to release provider admission lease', {

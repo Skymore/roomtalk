@@ -1,4 +1,4 @@
-import { Dispatch, MutableRefObject, RefObject, SetStateAction, useEffect, useRef } from 'react';
+import { Dispatch, MutableRefObject, SetStateAction, useEffect, useRef } from 'react';
 import { requestRoomAICost, requestRoomEvents, requestRoomSnapshot, SocketRequestError, socket } from '../utils/socket';
 import {
   A2UIUpdateEvent,
@@ -37,7 +37,6 @@ interface UseRoomMessageEventsArgs {
   roomId: string;
   isRoomSessionReady?: boolean;
   messageSyncRequestId?: number;
-  containerRef: RefObject<HTMLDivElement>;
   getCurrentMessages: () => Message[];
   getCurrentAgentTurns?: () => RoomAgentTurn[];
   updateMessages: (updater: SetStateAction<Message[]>) => void;
@@ -257,7 +256,6 @@ export const useRoomMessageEvents = ({
   roomId,
   isRoomSessionReady = true,
   messageSyncRequestId = 0,
-  containerRef,
   getCurrentMessages,
   getCurrentAgentTurns = getEmptyAgentTurns,
   updateMessages,
@@ -351,12 +349,12 @@ export const useRoomMessageEvents = ({
       oldestMessageId = value;
       setOldestMessageId(value);
     };
-    const scheduleScroll = (behavior: ScrollBehavior, delayMs: number) => {
+    const scheduleScroll = () => {
       if (scrollTimer) clearTimeout(scrollTimer);
       scrollTimer = setTimeout(() => {
         scrollTimer = null;
-        scrollToBottom(behavior);
-      }, delayMs);
+        scrollToBottom('auto');
+      }, 0);
     };
     const clearReplayRetry = () => {
       replayRetryAttempt = 0;
@@ -433,7 +431,6 @@ export const useRoomMessageEvents = ({
 
     const drainPendingAIEvents = (messages: Message[]) => {
       let nextMessages = messages;
-      let receivedChunk = false;
       let settledCount = 0;
       messages.forEach(message => {
         const pending = pendingAIEvents.take(message.id);
@@ -460,7 +457,6 @@ export const useRoomMessageEvents = ({
           switch (event.type) {
             case 'ai_chunk':
               nextMessages = appendAIChunk(nextMessages, event.data.messageId, event.data.chunk);
-              receivedChunk = true;
               break;
             case 'a2ui_update':
               nextMessages = appendA2UIPayload(nextMessages, event.data.messageId, event.data.uiPayload);
@@ -488,12 +484,6 @@ export const useRoomMessageEvents = ({
           }
         });
       });
-      if (receivedChunk) {
-        const container = containerRef.current;
-        if (container && container.scrollHeight - container.scrollTop - container.clientHeight < 150) {
-          scheduleScroll('smooth', 50);
-        }
-      }
       for (let index = 0; index < settledCount; index++) onAIStreamSettled?.();
       return nextMessages;
     };
@@ -537,7 +527,7 @@ export const useRoomMessageEvents = ({
       setIsLoading(false);
       if (!background) {
         setShowScrollButton(false);
-        scheduleScroll('auto', 0);
+        scheduleScroll();
       }
     };
 
@@ -911,7 +901,7 @@ export const useRoomMessageEvents = ({
       setHasMoreMessages(hasMoreMessages);
       setOldestMessageId(oldestMessageId);
       setIsLoading(false);
-      scheduleScroll('auto', 0);
+      scheduleScroll();
       if (cacheHasTerminalToolGap) {
         logRoomMessageDiagnostic('cached-terminal-tool-result-gap', { roomId, source: 'memory' });
         void clearCachedRoomMessageWindow(roomId);
@@ -946,7 +936,7 @@ export const useRoomMessageEvents = ({
           setHasMoreMessages(hasMoreMessages);
           setOldestMessageId(oldestMessageId);
           setIsLoading(false);
-          scheduleScroll('auto', 0);
+          scheduleScroll();
           if (cacheHasTerminalToolGap) {
             logRoomMessageDiagnostic('cached-terminal-tool-result-gap', { roomId, source: 'persistent' });
             void clearCachedRoomMessageWindow(roomId);
@@ -1067,10 +1057,6 @@ export const useRoomMessageEvents = ({
         : messages;
       canonicalMessages = appendAIChunk(prepare(canonicalMessages), data.messageId, data.chunk);
       updateMessages(previous => appendAIChunk(prepare(previous), data.messageId, data.chunk));
-      const container = containerRef.current;
-      if (container && container.scrollHeight - container.scrollTop - container.clientHeight < 150) {
-        scheduleScroll('smooth', 50);
-      }
     };
     const handleA2UIUpdate = (data: A2UIUpdateEvent) => {
       if (data.roomId !== roomId) return;
@@ -1217,7 +1203,6 @@ export const useRoomMessageEvents = ({
     };
   }, [
     roomId,
-    containerRef,
     getCurrentMessages,
     getCurrentAgentTurns,
     updateMessages,

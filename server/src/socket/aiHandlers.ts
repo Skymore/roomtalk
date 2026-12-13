@@ -458,7 +458,7 @@ const readCodeAgentImageMessageIds = async (
   clientId: string,
   value: unknown,
 ): Promise<{ ok: true; ids: string[] } | { ok: false; error: string }> => {
-  if (value === undefined) return { ok: true, ids: [] };
+  if (value === undefined || (Array.isArray(value) && !value.length)) return { ok: true, ids: [] };
   if (!Array.isArray(value) || value.length > 9 || value.some(id => typeof id !== 'string' || !id.trim())) {
     return { ok: false, error: 'Agent image attachments must contain at most 9 message IDs' };
   }
@@ -516,18 +516,18 @@ const buildSystemPromptWithA2UI = (systemPrompt: string, roleName: string) => (
 );
 
 const emitAssistantRunProjection = async (
-  events: AssistantRunEventPublisher,
+  emit: AssistantRunEventPublisher['emit'],
   projection: AssistantRunProjectionResult,
   stream: { runId: string; generation: number; chunkSeq: number },
 ): Promise<void> => {
   if (projection.outcome !== 'applied') return;
-  await events.emit(
+  await emit(
     { kind: 'client', id: projection.room.creatorId },
     'room_updated',
     projection.room as unknown as Record<string, unknown>,
   );
   if (projection.message.status === 'complete') {
-    await events.emit({ kind: 'room', id: projection.message.roomId }, 'ai_stream_end', {
+    await emit({ kind: 'room', id: projection.message.roomId }, 'ai_stream_end', {
       ...stream,
       messageId: projection.message.id,
       roomId: projection.message.roomId,
@@ -541,23 +541,18 @@ const emitAssistantRunProjection = async (
         ? { completedAfterPrematureClose: true }
         : {}),
     });
-    await events.emit(
-      { kind: 'room', id: projection.message.roomId },
-      'ai_cost_total',
-      projection.roomCostTotal as unknown as Record<string, unknown>,
-    );
-    return;
+  } else {
+    await emit({ kind: 'room', id: projection.message.roomId }, 'ai_stream_error', {
+      ...stream,
+      messageId: projection.message.id,
+      roomId: projection.message.roomId,
+      error: projection.run.terminalPayload?.error || 'The AI response ended with an error.',
+      persisted: true,
+      message: projection.message,
+      partial: Boolean(projection.run.terminalPayload?.metadata?.partial),
+    });
   }
-  await events.emit({ kind: 'room', id: projection.message.roomId }, 'ai_stream_error', {
-    ...stream,
-    messageId: projection.message.id,
-    roomId: projection.message.roomId,
-    error: projection.run.terminalPayload?.error || 'The AI response ended with an error.',
-    persisted: true,
-    message: projection.message,
-    partial: Boolean(projection.run.terminalPayload?.metadata?.partial),
-  });
-  await events.emit(
+  await emit(
     { kind: 'room', id: projection.message.roomId },
     'ai_cost_total',
     projection.roomCostTotal as unknown as Record<string, unknown>,
@@ -595,11 +590,7 @@ export const executeAssistantRun = async (
     generation: token.generation,
     chunkSeq: ++chunkSeq,
   });
-  const emitEvent = (
-    target: Parameters<AssistantRunEventPublisher['emit']>[0],
-    event: Parameters<AssistantRunEventPublisher['emit']>[1],
-    payload: Record<string, unknown>,
-  ): Promise<void> => {
+  const emitEvent: AssistantRunEventPublisher['emit'] = (target, event, payload) => {
     eventChain = eventChain
       .then(() => events.emit(target, event, payload))
       .catch(error => {
@@ -616,7 +607,22 @@ export const executeAssistantRun = async (
 
   const project = async (): Promise<AssistantRunProjectionResult> => {
     execution.signal.throwIfAborted();
-    const projection = await store.projectAssistantRunTerminal(run.id, token);
+    let projection: AssistantRunProjectionResult;
+    try {
+      projection = await store.projectAssistantRunTerminal(run.id, token);
+    } catch (error) {
+      // The staged payload survives. Notify the live placeholder once, then let BullMQ retry projection.
+      if (claim.phase === 'execute' && !execution.signal.aborted) {
+        await emitEvent({ kind: 'room', id: run.roomId }, 'ai_stream_error', {
+          ...nextStreamEvent(),
+          roomId: run.roomId,
+          messageId: run.aiMessageId,
+          error: 'The AI response is waiting to be saved. Retrying automatically.',
+          persisted: false,
+        });
+      }
+      throw error;
+    }
     if (projection.outcome === 'stale') {
       openaiLogger.info('Discarded assistant run projection after its claim was replaced', {
         runId: run.id,
@@ -634,8 +640,7 @@ export const executeAssistantRun = async (
       });
       return projection;
     }
-    await eventChain;
-    await emitAssistantRunProjection(events, projection, nextStreamEvent());
+    await emitAssistantRunProjection(emitEvent, projection, nextStreamEvent());
     openaiLogger.info('Projected durable assistant run terminal state', {
       runId: run.id,
       roomId: run.roomId,
@@ -973,7 +978,7 @@ export function registerAIHandlers({
     data: AIRequestData,
     clientId: string,
     callback?: AIAckCallback,
-    preparedHistory?: Message[],
+    context?: { prompt: Message } | { history: Message[] },
   ) => {
     const { roomId, systemPrompt = DEFAULT_SYSTEM_MESSAGE, roleName = 'AI Assistant', editedMessageId, retryForMessageId } = data;
     const resolvedRoleName = roleName || 'AI Assistant';
@@ -1053,8 +1058,17 @@ export function registerAIHandlers({
     let historyUsedForContext: Message[] = [];
 
     try {
-      if (preparedHistory) {
-        historyUsedForContext = preparedHistory;
+      if (context && 'prompt' in context) {
+        // Anchor the snapshot to this send, even when another member posts before we read it.
+        const prior = maxContextMessages > 1
+          ? (await store.readMessagePageByRoom(roomId, {
+              beforeMessageId: context.prompt.id,
+              limit: maxContextMessages - 1,
+            })).messages
+          : [];
+        historyUsedForContext = [...prior, context.prompt];
+      } else if (context) {
+        historyUsedForContext = context.history;
       } else if (retryForMessageId) {
         const truncation = await store.truncateBeforeMessage(roomId, retryForMessageId);
         if (!truncation) {
@@ -1109,7 +1123,7 @@ export function registerAIHandlers({
         }
       } else {
         historyUsedForContext = (await store.readMessagePageByRoom(roomId, {
-          limit: normalizeAIContextMessageLimit(maxContextMessages, MAX_CONTEXT_MESSAGES),
+          limit: Math.max(1, maxContextMessages),
         })).messages;
       }
 
@@ -1138,8 +1152,6 @@ export function registerAIHandlers({
       callback?.({ success: false, error: 'Unable to load durable AI context' });
       return;
     }
-
-    openaiLogger.debug('contextMessages', contextMessages);
 
     const initialAiMessage = createAIPlaceholderMessage({
       id: aiMessageId,
@@ -1396,17 +1408,6 @@ export function registerAIHandlers({
       return;
     }
 
-    const postAuth = await authorizeRoomAction({
-      store,
-      roomId: data.roomId,
-      clientId,
-      action: { type: 'message.post' },
-    });
-    if (!postAuth.ok) {
-      callback?.({ success: false, error: postAuth.message });
-      return;
-    }
-
     await startChatAIResponse(data, clientId, callback);
   });
 
@@ -1468,11 +1469,9 @@ export function registerAIHandlers({
       return;
     }
 
-    let roomMessages: Message[] = [];
     let replyTo;
     if (data.replyToMessageId) {
-      roomMessages = await store.readMessagesByRoom(data.roomId);
-      const quotedMessage = roomMessages.find(message => message.id === data.replyToMessageId);
+      const quotedMessage = await getRoomMessage(store, data.roomId, data.replyToMessageId);
       if (!quotedMessage) {
         callback?.({ success: false, error: 'Quoted message not found' });
         return;
@@ -1492,8 +1491,8 @@ export function registerAIHandlers({
     });
     if (imageMessageIds.ids.length > 0) userMessage.codeAgentImageMessageIds = imageMessageIds.ids;
 
-    const updatedRoom = await store.appendMessage(userMessage);
-    if (!updatedRoom) {
+    const saved = await store.appendMessageIdempotent(userMessage);
+    if (!saved) {
       socketLogger.error('Failed to append WebSocket message before AI request', {
         messageId: userMessage.id,
         roomId: data.roomId,
@@ -1504,17 +1503,30 @@ export function registerAIHandlers({
       return;
     }
 
-    io.to(updatedRoom.creatorId).emit('room_updated', updatedRoom);
-    notifyRoomMessageBestEffort({ store, room: updatedRoom, message: userMessage, logger: socketLogger });
+    // A lost ACK can replay this request while the first handler is still starting the run.
+    if (!saved.inserted) {
+      callback?.({ success: true, userMessage: saved.message, aiStarted: false });
+      return;
+    }
+    io.to(saved.room.creatorId).emit('room_updated', saved.room);
+    notifyRoomMessageBestEffort({ store, room: saved.room, message: saved.message, logger: socketLogger });
 
-    if (roomForAIRequest?.type === 'codeAgent') {
+    const workspace = roomForAIRequest.type === 'codeAgent';
+    const acknowledgeStart: AIAckCallback = response => {
+      const aiMessageId = response.success && response.messageId;
+      callback?.({
+        success: true,
+        userMessage: saved.message,
+        aiStarted: Boolean(aiMessageId),
+        ...(aiMessageId
+          ? { aiMessageId }
+          : { aiError: response.error || (workspace ? 'Failed to start agent response' : 'Failed to start AI response') }),
+      });
+    };
+
+    if (workspace) {
       if (!codeAgentSessionService) {
-        callback?.({
-          success: true,
-          userMessage,
-          aiStarted: false,
-          aiError: 'Workspace is unavailable',
-        });
+        acknowledgeStart({ success: false, error: 'Workspace is unavailable' });
         return;
       }
 
@@ -1528,64 +1540,19 @@ export function registerAIHandlers({
         codexServiceTier: data.codexServiceTier,
         maxContextMessages: data.maxContextMessages,
         socket,
-        promptMessage: userMessage,
-      }), (response) => {
-        if (response.success && response.messageId) {
-          callback?.({
-            success: true,
-            userMessage,
-            aiMessageId: response.messageId,
-            aiStarted: true,
-          });
-          return;
-        }
-
-        callback?.({
-          success: true,
-          userMessage,
-          aiStarted: false,
-          aiError: response.error || 'Failed to start agent response',
-        });
-      });
+        promptMessage: saved.message,
+      }), acknowledgeStart);
       return;
     }
 
-    const latestHistory = (await store.readMessagePageByRoom(data.roomId, {
-      limit: normalizeAIContextMessageLimit(data.maxContextMessages, MAX_CONTEXT_MESSAGES),
-    })).messages;
-    const preparedHistory = latestHistory.some(message => message.id === userMessage.id)
-      ? latestHistory
-      : [...latestHistory, userMessage];
-
-    await startChatAIResponse(
-      {
-        roomId: data.roomId,
-        systemPrompt: data.systemPrompt,
-        roleName: data.roleName,
-        model: data.model,
-        userMessageId: userMessage.id,
-      },
-      clientId,
-      (response) => {
-        if (response.success && response.messageId) {
-          callback?.({
-            success: true,
-            userMessage,
-            aiMessageId: response.messageId,
-            aiStarted: true,
-          });
-          return;
-        }
-
-        callback?.({
-          success: true,
-          userMessage,
-          aiStarted: false,
-          aiError: response.error || 'Failed to start AI response',
-        });
-      },
-      preparedHistory,
-    );
+    await startChatAIResponse({
+      roomId: data.roomId,
+      systemPrompt: data.systemPrompt,
+      roleName: data.roleName,
+      model: data.model,
+      maxContextMessages: data.maxContextMessages,
+      userMessageId: saved.message.id,
+    }, clientId, acknowledgeStart, { prompt: saved.message });
   });
 
   socket.on('edit_message_and_ask_ai', async (data: EditMessageAndAskAIData, callback?: AIAckCallback) => {
@@ -1673,7 +1640,8 @@ export function registerAIHandlers({
       systemPrompt: data.systemPrompt,
       roleName: data.roleName,
       model: data.model,
-    }, clientId, callback, editResult.messages);
+      maxContextMessages: data.maxContextMessages,
+    }, clientId, callback, { history: editResult.messages });
   });
 
   // A2UI follow-up wiring: when the user interacts with a component whose action the
@@ -1733,11 +1701,6 @@ export function registerAIHandlers({
     io.to(updatedRoom.creatorId).emit('room_updated', updatedRoom);
     notifyRoomMessageBestEffort({ store, room: updatedRoom, message: followUpMessage, logger: socketLogger });
 
-    const latestHistory = await store.readMessagesByRoom(roomId);
-    const preparedHistory = latestHistory.some(message => message.id === followUpMessage.id)
-      ? latestHistory
-      : [...latestHistory, followUpMessage];
-
     const followUpRequest = payload as { systemPrompt?: unknown; roleName?: unknown; model?: unknown; maxContextMessages?: unknown };
     await startChatAIResponse(
       {
@@ -1750,7 +1713,7 @@ export function registerAIHandlers({
       },
       clientId,
       undefined,
-      preparedHistory,
+      { prompt: followUpMessage },
     );
   });
 }

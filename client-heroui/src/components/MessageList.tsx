@@ -1075,32 +1075,21 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       console.error('Failed to restore room before retrying AI response:', error);
       return;
     }
-    console.log('Retrying AI response for message ID:', messageId);
-
-    // 找到消息的索引位置
     const retryResult = truncateBeforeMessage(messagesRef.current, messageId);
     if (!retryResult.found) {
       console.error("Cannot retry AI response: Message ID not found in current list.");
       return;
     }
 
-    // 截断本地消息列表到当前AI消息之前
-    // This effectively removes the target AI message and all subsequent messages from the UI optimistically
     updateMessages(retryResult.messages);
-    console.log('Truncated message list locally, count:', retryResult.messages.length);
-
-    // 向服务器发送 ask_ai 事件，并带上 retryForMessageId 标识
-    // 服务器将根据这个ID来截断 redis 中的历史记录
     requestAIResponse({
       roomId,
-      // prompt: '', // Prompt is now determined by the server based on truncated history
-      retryForMessageId: messageId, // 新增：告知服务器这是针对哪条消息的重试
+      retryForMessageId: messageId,
       ...getAIRequestSettingsForRoom(),
     }).catch((error) => {
       console.error('Failed to retry AI response:', error);
       void requestHistoryRef.current?.({ reason: 'ai-retry-recovery' });
     });
-    console.log('Emitted ask_ai for retry with retryForMessageId:', messageId);
 
     // 自动滚动到底部
     if (retryScrollTimerRef.current) {
@@ -1116,7 +1105,6 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     roomId,
     isRoomSessionReady,
     messageSyncRequestId,
-    containerRef,
     getCurrentMessages,
     getCurrentAgentTurns,
     updateMessages,
