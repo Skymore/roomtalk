@@ -142,6 +142,38 @@ describe('MessageItem replies', () => {
     document.getElementById('root')?.remove();
   });
 
+  it('keeps copy and reply beside more on touch screens before and after a reaction', async ({ onTestFinished }) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(),
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    onTestFinished(() => {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    });
+    const onReply = vi.fn();
+    const props = { roomPermissions: null, onStartEdit: vi.fn(), onDeleteMessage: vi.fn(), onReply };
+    const { rerender } = render(<MessageItem message={message} {...props} />);
+    const copy = screen.getByRole('button', { name: 'copy' });
+    const reply = screen.getByRole('button', { name: 'replyToMessage' });
+    const more = screen.getByRole('button', { name: 'moreActions' });
+    fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledWith(message.content);
+    await screen.findByRole('button', { name: 'copied' });
+    fireEvent.click(reply);
+    expect(onReply).toHaveBeenCalledWith(message);
+    rerender(<MessageItem message={{ ...message, reactions: [{ type: 'like', clientId: 'other' }] }} {...props} />);
+    expect(screen.getByRole('button', { name: 'copied' })).toBe(copy);
+    expect(screen.getByRole('button', { name: 'replyToMessage' })).toBe(reply);
+    expect(screen.getByRole('button', { name: 'moreActions' })).toBe(more);
+    fireEvent.click(more);
+    await screen.findByRole('menu');
+    expect(screen.queryByRole('menuitem', { name: /replyToMessage|copy/ })).toBeNull();
+  });
+
   it('shows the quoted text as a link without a redundant sender line', () => {
     const onReply = vi.fn();
     const onJumpToMessage = vi.fn();

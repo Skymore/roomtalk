@@ -379,7 +379,6 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const isFailed = message.deliveryStatus === 'failed';
   const queuedInput = message.codeAgentQueuedInput;
   const isQueuedInput = Boolean(queuedInput && queuedInput.state !== 'started');
-  const compactActions = isTouchDevice && isText && !isAI && !isPending && !isFailed && !isQueuedInput && !message.reactions?.length;
   const canControlQueuedInput = isMine && queuedInput?.state === 'queued';
   const canSteerQueuedInput = canControlQueuedInput && !message.codeAgentImageMessageIds?.length;
   const showsDeliveryRetry = isFailed
@@ -1294,9 +1293,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       )}
       <div className={`relative flex min-w-0 flex-col ${isAI || turnGrouped
         ? 'w-full max-w-[52rem]'
-        : compactActions
-          ? isMine ? 'max-w-[82%]' : 'max-w-[calc(100%-5rem)]'
-          : 'max-w-[82%] sm:max-w-[72%]'} ${isMine ? 'items-end' : 'items-start'}`}>
+        : 'max-w-[82%] sm:max-w-[72%]'} ${isMine ? 'items-end' : 'items-start'}`}>
         {!turnGrouped && !isMine && !continuesSender && (
           <div className="mb-1 flex max-w-full items-baseline gap-2 pr-1">
             <span
@@ -1308,7 +1305,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               {displayName}
             </span>
             {namedAssistant && <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>}
-            {(compactActions || isAI) && <time className="shrink-0 text-[11px] text-[#6b6963] dark:text-[#b0aea5]">{formatTime(message.timestamp, i18n.language)}</time>}
+            {isAI && <time className="shrink-0 text-[11px] text-[#6b6963] dark:text-[#b0aea5]">{formatTime(message.timestamp, i18n.language)}</time>}
           </div>
         )}
 
@@ -1436,11 +1433,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
             </>
           )}
         </div>
-        {/* Timestamp and Actions Area - Below the bubble/image */}
         <div
-            className={compactActions
-              ? `absolute bottom-0 ${isMine ? 'right-full' : 'left-full'}`
-              : `mt-0.5 flex min-h-8 max-w-full flex-wrap items-center md:min-h-5 ${isMine ? 'justify-end' : 'justify-start'}`}
+          className={`mt-0.5 flex min-h-8 max-w-full flex-wrap items-center md:min-h-5 ${isMine ? 'justify-end' : 'justify-start'}`}
         >
             {isMine && isQueuedInput && (
               <span className="mr-1 inline-flex items-center gap-1 text-tiny font-medium text-[#87867f] dark:text-[#b0aea5]">
@@ -1449,7 +1443,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               </span>
             )}
             {/* Timestamp */}
-            <span className={compactActions ? "sr-only" : "mr-1 max-w-full text-tiny text-[#5e5d59] dark:text-[#b0aea5]"}>
+            <span className="mr-1 max-w-full text-tiny text-[#5e5d59] dark:text-[#b0aea5]">
               {messageDetails}
             </span>
 
@@ -1484,7 +1478,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               </Button>
             )}
 
-            <div className="ml-1 flex items-center gap-0.5 opacity-100 transition-opacity md:opacity-55 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+            <div className={`flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity md:opacity-55 md:group-hover:opacity-100 md:group-focus-within:opacity-100 ${isMine ? 'ml-1' : 'order-first mr-1'}`}>
               {isMine && isQueuedInput && (
                 <Dropdown placement="top-end" shouldCloseOnScroll={false}>
                   <DropdownTrigger>
@@ -1538,43 +1532,39 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               <span className="sr-only" role={copyStatus === 'error' ? 'alert' : 'status'} aria-atomic="true">
                 {copyStatus === 'success' ? t('copied') : copyStatus === 'error' ? t('copyFailed') : ''}
               </span>
-              {!compactActions && (
-                <>
-                  <Tooltip
-                    content={copyLabel}
-                    placement="top"
-                    size="sm"
-                    delay={500}
-                    classNames={tooltipClassNames}
-                    isDisabled={isTouchDevice}
-                  >
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="light"
-                      aria-label={copyLabel}
-                      className={`h-9 w-9 min-w-9 md:h-7 md:w-7 md:min-w-7 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
-                      onPress={handleCopyMessage}
-                      isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
-                    >
-                      {copyStatus === 'success' ? <Check className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <Copy className="h-3.5 w-3.5 md:h-3 md:w-3" />}
-                    </Button>
-                  </Tooltip>
-                  <Tooltip content={t('replyToMessage')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="light"
-                      aria-label={t('replyToMessage')}
-                      className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
-                      onPress={() => onReply(message)}
-                      isDisabled={isStreaming || isInteractionDisabled}
-                    >
-                      <Reply className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                    </Button>
-                  </Tooltip>
-                </>
-              )}
+              <Tooltip
+                content={copyLabel}
+                placement="top"
+                size="sm"
+                delay={500}
+                classNames={tooltipClassNames}
+                isDisabled={isTouchDevice}
+              >
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="light"
+                  aria-label={copyLabel}
+                  className={`h-9 w-9 min-w-9 md:h-7 md:w-7 md:min-w-7 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
+                  onPress={handleCopyMessage}
+                  isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
+                >
+                  {copyStatus === 'success' ? <Check className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <Copy className="h-3.5 w-3.5 md:h-3 md:w-3" />}
+                </Button>
+              </Tooltip>
+              <Tooltip content={t('replyToMessage')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="light"
+                  aria-label={t('replyToMessage')}
+                  className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
+                  onPress={() => onReply(message)}
+                  isDisabled={isStreaming || isInteractionDisabled}
+                >
+                  <Reply className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                </Button>
+              </Tooltip>
               {showsDeliveryRetry && (
                 <Tooltip content={t('retry')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
                   <Button
@@ -1597,30 +1587,13 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                     size="sm"
                     variant="light"
                     aria-label={t('moreActions')}
-                    className={compactActions
-                      ? "h-10 w-10 min-w-10 text-[#79766e] dark:text-[#aaa79f]"
-                      : "h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"}
+                    className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
                     isDisabled={isInteractionDisabled}
                   >
-                    {compactActions && copyStatus === 'success' ? <Check className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <Ellipsis className="h-3.5 w-3.5 md:h-3 md:w-3" />}
+                    <Ellipsis className="h-3.5 w-3.5 md:h-3 md:w-3" />
                   </Button>
                 </DropdownTrigger>
-                <DropdownMenu
-                  aria-label={t('moreActions')}
-                  topContent={compactActions ? (
-                    <time className="px-2 py-1 text-xs text-default-500">{formatTime(message.timestamp, i18n.language)}</time>
-                  ) : undefined}
-                >
-                  {compactActions ? (
-                    <DropdownItem key="reply" startContent={<Reply size={16} />} onPress={() => onReply(message)}>
-                      {t('replyToMessage')}
-                    </DropdownItem>
-                  ) : null}
-                  {compactActions ? (
-                    <DropdownItem key="copy" startContent={<Copy size={16} />} onPress={handleCopyMessage}>
-                      {copyLabel}
-                    </DropdownItem>
-                  ) : null}
+                <DropdownMenu aria-label={t('moreActions')}>
                   {isAI && !isStreaming && message.content.trim() ? (
                     <DropdownItem
                       key="read-aloud"
