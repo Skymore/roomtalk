@@ -1303,18 +1303,15 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         if (transcriberRef.current === transcriber) {
           transcriberRef.current = null;
         }
-        if (transcriber) {
-          try { await transcriber.stop(); } catch { /* ignore */ }
-          const finalText = transcriber.getText().trim();
-          if (finalText) recognizedTextRef.current = finalText;
-        }
-
         stream.getTracks().forEach(track => track.stop());
-        if (!componentMountedRef.current || recordingSessionRef.current !== sessionId) {
-          return;
-        }
         if (audioStreamRef.current === stream) {
           audioStreamRef.current = null;
+        }
+        if (transcriber) {
+          try { await transcriber.stop(); } catch { /* ignore */ }
+        }
+        if (!componentMountedRef.current || recordingSessionRef.current !== sessionId) {
+          return;
         }
         if (mediaRecorderRef.current === recorder) {
           mediaRecorderRef.current = null;
@@ -1330,7 +1327,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         }
 
         if (stoppedIntent === 'transcript') {
-          const text = recognizedTextRef.current.trim();
+          const text = transcriber?.getText().trim() || recognizedTextRef.current.trim();
           setLiveTranscript('');
           setVoiceWorkflow('choice');
           setIsVoiceMode(false);
@@ -1367,21 +1364,21 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       }, 1000);
 
       if (intent === 'transcript') {
+        const isCurrentTranscription = () => (
+          recordingSessionRef.current === sessionId && audioStreamRef.current === stream
+        );
         startStreamingTranscription(stream, (text) => {
+          if (!isCurrentTranscription()) return;
           recognizedTextRef.current = text;
           setLiveTranscript(text);
         }).then((transcriber) => {
-          if (audioStreamRef.current === stream) {
+          if (isCurrentTranscription()) {
             transcriberRef.current = transcriber;
           } else {
             transcriber.stop().catch(() => { /* ignore */ });
           }
         }).catch((error) => {
-          if (
-            recordingSessionRef.current !== sessionId ||
-            recordingIntentRef.current !== 'transcript' ||
-            recordingStopActionRef.current === 'cancel'
-          ) {
+          if (!isCurrentTranscription() || recordingStopActionRef.current === 'cancel') {
             return;
           }
           console.warn('Voice transcription unavailable', error);

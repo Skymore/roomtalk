@@ -1785,6 +1785,34 @@ describe('MessageInput optimistic send flow', () => {
     expect(screen.queryByText('private room-one draft')).toBeNull();
   });
 
+  it.each(['live update', 'final result'])('ignores a late transcription %s from another room', async (late) => {
+    installVoiceRecordingMocks();
+    let finishStop!: () => void;
+    const stopping = new Promise<void>(resolve => { finishStop = resolve; });
+    const start = streamingTranscriptionMocks.startStreamingTranscription;
+    start.mockResolvedValueOnce({ stop: () => stopping, getText: () => 'private room-one text' });
+    const rendered = renderMessageInput();
+    const beginTranscription = async (count: number) => {
+      fireEvent.click(screen.getByLabelText('voiceInput'));
+      fireEvent.click(screen.getByText('voiceToText'));
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(count));
+      return start.mock.calls[count - 1][1] as (text: string) => void;
+    };
+
+    const oldTranscript = await beginTranscription(1);
+    if (late === 'final result') fireEvent.click(screen.getByText('stopRecording'));
+    rendered.rerender(<MessageInput {...rendered.props} roomId="room-2" />);
+    const currentTranscript = await beginTranscription(2);
+    act(() => currentTranscript('room-two text'));
+    await act(async () => {
+      if (late === 'live update') oldTranscript('private room-one text');
+      finishStop();
+    });
+    expect(screen.queryByText('private room-one text')).toBeNull();
+    fireEvent.click(screen.getByText('stopRecording'));
+    await waitFor(() => expect(screen.getByTestId('message-editor').textContent).toBe('room-two text'));
+  });
+
   it('stops the microphone and streaming transcriber when the same room session becomes unverified', async () => {
     const { trackStop } = installVoiceRecordingMocks();
     const transcriberStop = vi.fn().mockResolvedValue(undefined);

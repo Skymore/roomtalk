@@ -64,7 +64,7 @@ export async function startStreamingTranscription(
     }
   };
 
-  await new Promise<void>((resolve, reject) => {
+  const opened = new Promise<void>((resolve, reject) => {
     if (ws.readyState === WebSocket.OPEN) {
       resolve();
       return;
@@ -104,47 +104,58 @@ export async function startStreamingTranscription(
     ws.addEventListener('close', handleClose);
   });
 
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const audioContext = new AudioCtx();
-  const source = audioContext.createMediaStreamSource(stream);
-  const processor = audioContext.createScriptProcessor(SCRIPT_PROCESSOR_BUFFER_SIZE, 1, 1);
-  const inputRate = audioContext.sampleRate;
-
-  processor.onaudioprocess = (e) => {
-    if (isStopped || ws.readyState !== WebSocket.OPEN) return;
-    const channelData = e.inputBuffer.getChannelData(0);
-    const downsampled = downsampleBuffer(channelData, inputRate, TARGET_SAMPLE_RATE);
-    const pcm = floatToPCM16(downsampled);
-    if (import.meta.env.DEV && !didSendAudio) {
-      console.info('[VoiceToText] sending microphone audio');
-      didSendAudio = true;
-    }
-    ws.send(pcm.buffer);
-  };
-
-  // The processor only fires while connected to the graph. We never write to the
-  // output buffer, so it emits silence — no echo back through the speakers.
-  source.connect(processor);
-  processor.connect(audioContext.destination);
-  if (audioContext.state === 'suspended') {
-    await audioContext.resume();
-  }
+  let audioContext: AudioContext | undefined;
+  let source: MediaStreamAudioSourceNode | undefined;
+  let processor: ScriptProcessorNode | undefined;
 
   const stop = async () => {
+    if (isStopped) return;
     isStopped = true;
-    try { processor.disconnect(); } catch { /* noop */ }
-    try { source.disconnect(); } catch { /* noop */ }
-    try { processor.onaudioprocess = null; } catch { /* noop */ }
-    try { await audioContext.close(); } catch { /* noop */ }
+    ws.onmessage = null;
+    if (processor) processor.onaudioprocess = null;
+    try { processor?.disconnect(); } catch { /* noop */ }
+    try { source?.disconnect(); } catch { /* noop */ }
     try {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'Terminate' }));
       }
     } catch { /* noop */ }
-    window.setTimeout(() => {
-      try { ws.close(); } catch { /* noop */ }
-    }, 300);
+    try { ws.close(); } catch { /* noop */ }
+    try { await audioContext?.close(); } catch { /* noop */ }
   };
 
-  return { stop, getText: () => fullText };
+  try {
+    await opened;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    audioContext = new AudioCtx();
+    source = audioContext.createMediaStreamSource(stream);
+    processor = audioContext.createScriptProcessor(SCRIPT_PROCESSOR_BUFFER_SIZE, 1, 1);
+    const inputRate = audioContext.sampleRate;
+
+    processor.onaudioprocess = (e) => {
+      if (isStopped || ws.readyState !== WebSocket.OPEN) return;
+      const channelData = e.inputBuffer.getChannelData(0);
+      const downsampled = downsampleBuffer(channelData, inputRate, TARGET_SAMPLE_RATE);
+      const pcm = floatToPCM16(downsampled);
+      if (import.meta.env.DEV && !didSendAudio) {
+        console.info('[VoiceToText] sending microphone audio');
+        didSendAudio = true;
+      }
+      ws.send(pcm.buffer);
+    };
+
+    // The processor only fires while connected to the graph. We never write to the
+    // output buffer, so it emits silence — no echo back through the speakers.
+    source.connect(processor);
+    processor.connect(audioContext.destination);
+    if (audioContext.state === 'suspended') {
+      await audioContext.resume();
+    }
+
+    return { stop, getText: () => fullText };
+  } catch (error) {
+    // No transcriber has been returned yet, so startup owns the partial resources.
+    await stop();
+    throw error;
+  }
 }
