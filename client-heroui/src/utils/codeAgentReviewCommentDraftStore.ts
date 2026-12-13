@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { accountAIStorageKey } from './appPersistence';
 import type { ReviewCommentContext } from './codeAgentReviewComments';
 
 const REVIEW_COMMENT_DRAFT_STORAGE_PREFIX = 'roomtalk.codeAgent.reviewComments.';
@@ -10,14 +11,19 @@ type DraftSnapshot = {
 };
 
 const listeners = new Set<() => void>();
-const snapshotsByRoomId = new Map<string, DraftSnapshot>();
+const snapshotsByKey = new Map<string, DraftSnapshot>();
 
 function normalizeRoomId(roomId: string): string {
   return roomId.trim();
 }
 
 function reviewCommentDraftStorageKey(roomId: string): string {
-  return `${REVIEW_COMMENT_DRAFT_STORAGE_PREFIX}${encodeURIComponent(roomId)}`;
+  const key = `${REVIEW_COMMENT_DRAFT_STORAGE_PREFIX}${encodeURIComponent(roomId)}`;
+  try {
+    return accountAIStorageKey(key);
+  } catch {
+    return key;
+  }
 }
 
 function isStoredReviewComment(value: unknown): value is ReviewCommentContext {
@@ -52,22 +58,21 @@ function parseStoredReviewComments(rawValue: string | null): readonly ReviewComm
   }
 }
 
-function readRawDraft(roomId: string): string | null {
+function readRawDraft(storageKey: string): string | null {
   if (typeof window === 'undefined') {
     return null;
   }
   try {
-    return window.localStorage.getItem(reviewCommentDraftStorageKey(roomId));
+    return window.localStorage.getItem(storageKey);
   } catch {
     return null;
   }
 }
 
-function writeRawDraft(roomId: string, comments: readonly ReviewCommentContext[]): string | null {
+function writeRawDraft(storageKey: string, comments: readonly ReviewCommentContext[]): string | null {
   if (typeof window === 'undefined') {
     return null;
   }
-  const storageKey = reviewCommentDraftStorageKey(roomId);
   try {
     if (comments.length === 0) {
       window.localStorage.removeItem(storageKey);
@@ -77,7 +82,7 @@ function writeRawDraft(roomId: string, comments: readonly ReviewCommentContext[]
   } catch {
     // Persistence is best-effort; the live draft snapshot remains available in memory.
   }
-  return readRawDraft(roomId);
+  return readRawDraft(storageKey);
 }
 
 function emit() {
@@ -97,14 +102,15 @@ export function readCodeAgentReviewCommentDraft(roomId: string): readonly Review
     return EMPTY_REVIEW_COMMENTS;
   }
 
-  const rawValue = readRawDraft(normalizedRoomId);
-  const cached = snapshotsByRoomId.get(normalizedRoomId);
+  const storageKey = reviewCommentDraftStorageKey(normalizedRoomId);
+  const rawValue = readRawDraft(storageKey);
+  const cached = snapshotsByKey.get(storageKey);
   if (cached?.rawValue === rawValue) {
     return cached.comments;
   }
 
   const comments = parseStoredReviewComments(rawValue);
-  snapshotsByRoomId.set(normalizedRoomId, { rawValue, comments });
+  snapshotsByKey.set(storageKey, { rawValue, comments });
   return comments;
 }
 
@@ -120,8 +126,9 @@ export function updateCodeAgentReviewCommentDraft(
   const currentComments = readCodeAgentReviewCommentDraft(normalizedRoomId);
   const nextComments = updater(currentComments);
   const comments = nextComments.length > 0 ? [...nextComments] : EMPTY_REVIEW_COMMENTS;
-  const rawValue = writeRawDraft(normalizedRoomId, comments);
-  snapshotsByRoomId.set(normalizedRoomId, { rawValue, comments });
+  const storageKey = reviewCommentDraftStorageKey(normalizedRoomId);
+  const rawValue = writeRawDraft(storageKey, comments);
+  snapshotsByKey.set(storageKey, { rawValue, comments });
   emit();
   return comments;
 }
@@ -137,8 +144,11 @@ export function removeCodeAgentReviewCommentDraft(roomId: string, commentId: str
   updateCodeAgentReviewCommentDraft(roomId, (current) => current.filter((entry) => entry.id !== commentId));
 }
 
-export function clearCodeAgentReviewCommentDraft(roomId: string) {
-  updateCodeAgentReviewCommentDraft(roomId, () => EMPTY_REVIEW_COMMENTS);
+export function clearCodeAgentReviewCommentDraft(roomId: string, sent: readonly ReviewCommentContext[]) {
+  // Only remove the versions submitted by this editor. Drafts added or
+  // replaced while the send was in flight belong to the next request.
+  const submitted = new Set(sent);
+  updateCodeAgentReviewCommentDraft(roomId, current => current.filter(comment => !submitted.has(comment)));
 }
 
 export function useCodeAgentReviewCommentDraft(roomId: string): readonly ReviewCommentContext[] {
@@ -150,6 +160,6 @@ export function useCodeAgentReviewCommentDraft(roomId: string): readonly ReviewC
 }
 
 export function resetCodeAgentReviewCommentDraftStoreForTests() {
-  snapshotsByRoomId.clear();
+  snapshotsByKey.clear();
   listeners.clear();
 }

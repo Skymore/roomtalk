@@ -1,3 +1,4 @@
+import { accountAIStorageKey } from './appPersistence';
 import {
   DEFAULT_AI_CONTEXT_MESSAGE_LIMIT,
   normalizeAIContextMessageLimit,
@@ -17,7 +18,7 @@ export const defaultRoomAISettings = (defaultModel = ''): RoomAISettings => ({
   maxContextMessages: DEFAULT_AI_CONTEXT_MESSAGE_LIMIT,
 });
 
-const storageKeyForRoom = (roomId: string) => `${ROOM_AI_SETTINGS_PREFIX}${roomId}`;
+const storageKeyForRoom = (roomId: string) => accountAIStorageKey(`${ROOM_AI_SETTINGS_PREFIX}${roomId}`);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)

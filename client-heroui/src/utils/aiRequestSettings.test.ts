@@ -1,11 +1,27 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it } from 'vitest';
+import { defaultAIRoles, getSavedAIRoles, saveAIRoles } from './aiRoles';
+import { updateStoredRoomAISettings } from './aiSettings';
 import { getRoomAIRequestSettings, getRoomAIRequestSettingsForKind, selectRoomAIRequestSettings } from './aiRequestSettings';
 
 describe('AI request settings', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it('does not reuse another account’s custom system prompt when joining the same room', () => {
+    localStorage.setItem('clientId', 'alice');
+    const privateRole = { ...defaultAIRoles[0], id: 'alice-role', systemPrompt: 'Alice instructions' };
+    saveAIRoles([...defaultAIRoles, privateRole]);
+    updateStoredRoomAISettings('shared-room', { selectedRoleId: privateRole.id, selectedModel: 'alice-model' });
+    localStorage.setItem('clientId', 'bob');
+    expect(getRoomAIRequestSettings('shared-room').systemPrompt).toBe(defaultAIRoles[0].systemPrompt);
+    expect(getRoomAIRequestSettings('shared-room').model).toBeUndefined();
+    expect(getSavedAIRoles()).toEqual(defaultAIRoles);
+    updateStoredRoomAISettings('shared-room', { selectedRoleId: 'coder' });
+    localStorage.setItem('clientId', 'alice');
+    expect(getRoomAIRequestSettings('shared-room').systemPrompt).toBe('Alice instructions');
   });
 
   it('resolves current room role, model, and context settings', () => {

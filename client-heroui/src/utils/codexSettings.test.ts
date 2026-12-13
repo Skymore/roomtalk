@@ -22,6 +22,16 @@ describe('room Codex settings', () => {
     });
   });
 
+  it('does not grant a second account the previous account’s workspace approval settings', () => {
+    localStorage.setItem('clientId', 'alice');
+    updateStoredRoomCodexSettings('room-a', { permissionMode: 'fullAccess', serviceTier: 'priority' });
+    localStorage.setItem('clientId', 'bob');
+    expect(getStoredRoomCodexSettings('room-a')).toEqual(defaultCodexRunSettings());
+    updateStoredRoomCodexSettings('room-a', { permissionMode: 'plan' });
+    localStorage.setItem('clientId', 'alice');
+    expect(getStoredRoomCodexSettings('room-a')).toMatchObject({ permissionMode: 'fullAccess', serviceTier: 'priority' });
+  });
+
   it('stores independent settings per room', () => {
     saveRoomCodexSettings('room-a', {
       model: 'gpt-6-luna',

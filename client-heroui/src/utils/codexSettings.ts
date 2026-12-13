@@ -1,3 +1,5 @@
+import { accountAIStorageKey } from './appPersistence';
+
 export type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type CodexPermissionMode = 'plan' | 'edit' | 'approveForMe' | 'fullAccess';
 export type CodexServiceTier = 'default' | 'priority';
@@ -175,7 +177,7 @@ export const normalizeCodexRunSettings = (
   };
 };
 
-const storageKeyForRoom = (roomId: string) => `${ROOM_CODEX_SETTINGS_PREFIX}${roomId}`;
+const storageKeyForRoom = (roomId: string) => accountAIStorageKey(`${ROOM_CODEX_SETTINGS_PREFIX}${roomId}`);
 
 export const getStoredRoomCodexSettings = (
   roomId: string,

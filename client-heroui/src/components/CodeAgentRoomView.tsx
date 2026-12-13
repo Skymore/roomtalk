@@ -228,8 +228,8 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
   }, [currentRoom.id]);
 
   const handleClearReviewComments = React.useCallback(() => {
-    clearCodeAgentReviewCommentDraft(currentRoom.id);
-  }, [currentRoom.id]);
+    clearCodeAgentReviewCommentDraft(currentRoom.id, reviewComments);
+  }, [currentRoom.id, reviewComments]);
 
   React.useEffect(() => {
     fileManagerWidthRef.current = fileManagerWidth;

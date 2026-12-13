@@ -1,3 +1,5 @@
+import { accountAIStorageKey } from "./appPersistence";
+
 export type AIRoleColor = "primary" | "secondary" | "success" | "warning" | "danger";
 
 export interface AIRole {
@@ -102,7 +104,7 @@ export const getAIRoleDisplayPrompt = (role: AIRole, t: (key: string) => string)
 
 export const getSavedAIRoles = (): AIRole[] => {
   try {
-    const saved = localStorage.getItem(AI_ROLES_KEY);
+    const saved = localStorage.getItem(accountAIStorageKey(AI_ROLES_KEY));
     if (!saved) {
       return defaultAIRoles;
     }
@@ -112,7 +114,7 @@ export const getSavedAIRoles = (): AIRole[] => {
       return defaultAIRoles;
     }
 
-    const defaultVersion = localStorage.getItem(AI_ROLES_DEFAULT_VERSION_KEY);
+    const defaultVersion = localStorage.getItem(accountAIStorageKey(AI_ROLES_DEFAULT_VERSION_KEY));
     if (defaultVersion === CURRENT_DEFAULT_ROLE_VERSION) {
       return roles;
     }
@@ -132,8 +134,8 @@ export const getSavedAIRoles = (): AIRole[] => {
       ...migratedExistingRoles,
       ...defaultAIRoles.filter(role => !roleIds.has(role.id)),
     ];
-    localStorage.setItem(AI_ROLES_KEY, JSON.stringify(migratedRoles));
-    localStorage.setItem(AI_ROLES_DEFAULT_VERSION_KEY, CURRENT_DEFAULT_ROLE_VERSION);
+    localStorage.setItem(accountAIStorageKey(AI_ROLES_KEY), JSON.stringify(migratedRoles));
+    localStorage.setItem(accountAIStorageKey(AI_ROLES_DEFAULT_VERSION_KEY), CURRENT_DEFAULT_ROLE_VERSION);
     return migratedRoles;
   } catch (e) {
     console.error("Error loading AI roles:", e);
@@ -143,8 +145,8 @@ export const getSavedAIRoles = (): AIRole[] => {
 
 export const saveAIRoles = (roles: AIRole[]) => {
   try {
-    localStorage.setItem(AI_ROLES_KEY, JSON.stringify(roles));
-    localStorage.setItem(AI_ROLES_DEFAULT_VERSION_KEY, CURRENT_DEFAULT_ROLE_VERSION);
+    localStorage.setItem(accountAIStorageKey(AI_ROLES_KEY), JSON.stringify(roles));
+    localStorage.setItem(accountAIStorageKey(AI_ROLES_DEFAULT_VERSION_KEY), CURRENT_DEFAULT_ROLE_VERSION);
   } catch (e) {
     console.error("Error saving AI roles:", e);
   }

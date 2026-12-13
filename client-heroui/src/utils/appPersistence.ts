@@ -5,6 +5,25 @@ const CURRENT_VIEW_KEY = "roomtalk_current_view";
 const CURRENT_ROOM_KEY = "roomtalk_current_room";
 const CURRENT_ROOM_PERMISSIONS_KEY = "roomtalk_current_room_permissions";
 
+// Existing installations have unscoped AI preferences and review drafts.
+// Keep them in place for the original account, even if it signs out before
+// opening a room. Other accounts always use their own keys.
+const AI_STORAGE_OWNER_KEY = "roomtalk.aiStorageOwner";
+
+export const bindLegacyAIStorage = (clientId: string) => {
+  const owner = localStorage.getItem(AI_STORAGE_OWNER_KEY);
+  if (owner) return owner;
+  localStorage.setItem(AI_STORAGE_OWNER_KEY, clientId);
+  return clientId;
+};
+
+export const accountAIStorageKey = (key: string) => {
+  const clientId = localStorage.getItem("clientId");
+  return !clientId || bindLegacyAIStorage(clientId) === clientId
+    ? key
+    : `roomtalk.client.${encodeURIComponent(clientId)}:${key}`;
+};
+
 const ROOM_PERMISSION_BOOLEAN_FIELDS = [
   "canPost",
   "canEditAnyMessage",

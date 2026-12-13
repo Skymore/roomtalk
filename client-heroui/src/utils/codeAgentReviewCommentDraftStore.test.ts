@@ -41,6 +41,45 @@ describe('codeAgentReviewCommentDraftStore', () => {
     expect(readCodeAgentReviewCommentDraft('room-2')).toEqual([]);
   });
 
+  it('keeps pending review comments private to the composing account across reloads', () => {
+    localStorage.setItem('clientId', 'alice');
+    addCodeAgentReviewCommentDraft('shared-room', reviewComment({ text: 'Alice draft' }));
+    localStorage.setItem('clientId', 'bob');
+    resetCodeAgentReviewCommentDraftStoreForTests();
+    expect(readCodeAgentReviewCommentDraft('shared-room')).toEqual([]);
+    addCodeAgentReviewCommentDraft('shared-room', reviewComment({ text: 'Bob draft' }));
+    localStorage.setItem('clientId', 'alice');
+    expect(readCodeAgentReviewCommentDraft('shared-room')).toEqual([reviewComment({ text: 'Alice draft' })]);
+    clearCodeAgentReviewCommentDraft('shared-room', readCodeAgentReviewCommentDraft('shared-room'));
+    localStorage.setItem('clientId', 'bob');
+    expect(readCodeAgentReviewCommentDraft('shared-room')).toEqual([reviewComment({ text: 'Bob draft' })]);
+  });
+
+  it('keeps later additions and edits when an earlier send completes', () => {
+    addCodeAgentReviewCommentDraft('room-1', reviewComment());
+    addCodeAgentReviewCommentDraft('room-1', reviewComment({ id: 'second' }));
+    const sent = readCodeAgentReviewCommentDraft('room-1');
+
+    addCodeAgentReviewCommentDraft('room-1', reviewComment({ text: 'Edited during send' }));
+    addCodeAgentReviewCommentDraft('room-1', reviewComment({ id: 'third' }));
+    clearCodeAgentReviewCommentDraft('room-1', sent);
+
+    expect(readCodeAgentReviewCommentDraft('room-1')).toEqual([
+      reviewComment({ text: 'Edited during send' }),
+      reviewComment({ id: 'third' }),
+    ]);
+  });
+
+  it('ignores a delayed acknowledgement after switching accounts', () => {
+    localStorage.setItem('clientId', 'alice');
+    addCodeAgentReviewCommentDraft('room-1', reviewComment());
+    const sent = readCodeAgentReviewCommentDraft('room-1');
+    localStorage.setItem('clientId', 'bob');
+    addCodeAgentReviewCommentDraft('room-1', reviewComment({ text: 'Bob draft' }));
+    clearCodeAgentReviewCommentDraft('room-1', sent);
+    expect(readCodeAgentReviewCommentDraft('room-1')).toEqual([reviewComment({ text: 'Bob draft' })]);
+  });
+
   it('replaces comments with the same id like the T3 composer draft store', () => {
     addCodeAgentReviewCommentDraft('room-1', reviewComment({ text: 'First draft.' }));
     addCodeAgentReviewCommentDraft('room-1', reviewComment({ text: 'Updated draft.' }));
@@ -61,7 +100,7 @@ describe('codeAgentReviewCommentDraftStore', () => {
     ]);
     expect(localStorage.getItem('roomtalk.codeAgent.reviewComments.room-1')).toContain('Second comment.');
 
-    clearCodeAgentReviewCommentDraft('room-1');
+    clearCodeAgentReviewCommentDraft('room-1', readCodeAgentReviewCommentDraft('room-1'));
 
     expect(readCodeAgentReviewCommentDraft('room-1')).toEqual([]);
     expect(localStorage.getItem('roomtalk.codeAgent.reviewComments.room-1')).toBeNull();

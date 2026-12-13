@@ -1,7 +1,7 @@
 import { default as io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
 import { v4 as uuidv4 } from 'uuid';
-import { clearStoredUsername, saveCurrentRoom, saveUsername } from './appPersistence';
+import { bindLegacyAIStorage, clearStoredUsername, saveCurrentRoom, saveUsername } from './appPersistence';
 import { apiPath } from './apiBase';
 import {
   A2UIActionEvent,
@@ -1030,17 +1030,29 @@ const disconnectAccount = () => {
   roomMemberCounts.clear();
 };
 
-const clearAccountSession = async (previousClientId: string) => {
-  await clearPersistentCachesForClient(previousClientId);
+// The browser may have switched accounts in another tab before a response
+// or local cache cleanup finishes. Only mutate the session that started it.
+const assertCurrentAccount = (expectedToken?: string | null) => {
+  const token = getClientAuthToken();
+  if (localStorage.getItem('clientId') !== clientId || (expectedToken !== undefined && token !== expectedToken)) {
+    throw new Error('Account changed');
+  }
+  return token;
+};
+
+const clearAccountSession = () => {
   disconnectAccount();
   saveCurrentRoom(null);
   localStorage.removeItem('roomtalk.personalAgent.activeChat');
 };
 
-const adoptAuthenticatedClient = async (response: ClientAuthResponse) => {
-  const previousClientId = getClientId();
-  if (previousClientId !== response.clientId) {
-    await clearAccountSession(previousClientId);
+const adoptAuthenticatedClient = async (response: ClientAuthResponse, token: string | null) => {
+  assertCurrentAccount(token);
+  if (clientId !== response.clientId) {
+    await clearPersistentCachesForClient(clientId);
+    assertCurrentAccount(token);
+    bindLegacyAIStorage(clientId);
+    clearAccountSession();
   }
   const nickname = typeof response.nickname === 'string' ? response.nickname.trim() : '';
   if (nickname) {
@@ -1054,49 +1066,54 @@ const adoptAuthenticatedClient = async (response: ClientAuthResponse) => {
   setClientAuthToken(response.clientAuthToken);
   // Changing clientId tells other tabs to reload with the new credentials.
   localStorage.setItem('clientId', response.clientId);
-  if (previousClientId === response.clientId) roomSessionController.refreshRegistration();
+  if (clientId === response.clientId) roomSessionController.refreshRegistration();
 };
 
 export const setClientPassword = async (password: string, currentPassword?: string): Promise<ClientAuthStatus> => {
+  const token = assertCurrentAccount();
   const response = await postJson<ClientAuthResponse>('/api/client-auth/password', withClientAuthBody({
-    clientId: getClientId(),
+    clientId,
     password,
     currentPassword: currentPassword || undefined,
   }));
+  assertCurrentAccount(token);
   setClientAuthToken(response.clientAuthToken);
   return { clientId: response.clientId, hasPassword: response.hasPassword };
 };
 
 export const loginWithClientPassword = async (targetClientId: string, password: string): Promise<ClientAuthStatus> => {
+  const token = assertCurrentAccount();
   const response = await postJson<ClientAuthResponse>('/api/client-auth/login', {
     clientId: targetClientId,
     password,
   });
-  await adoptAuthenticatedClient(response);
+  await adoptAuthenticatedClient(response, token);
   return { clientId: response.clientId, hasPassword: response.hasPassword };
 };
 
 export const loginWithGoogleCredential = async (credential: string): Promise<GoogleAuthResponse> => {
+  const token = assertCurrentAccount();
   const response = await postJson<GoogleAuthResponse>('/api/auth/google', withClientAuthBody({
-    clientId: getClientId(),
+    clientId,
     credential,
     intent: 'sign_in',
   }));
-  await adoptAuthenticatedClient(response);
+  await adoptAuthenticatedClient(response, token);
   return response;
 };
 
 export const logoutClientPasswordSession = async (): Promise<void> => {
-  const currentClientId = getClientId();
-  const token = getClientAuthToken();
+  const token = assertCurrentAccount();
   if (token) {
     await postJson('/api/client-auth/logout', {
-      clientId: getClientId(),
+      clientId,
       clientAuthToken: token,
     }).catch(() => undefined);
   }
+  assertCurrentAccount(token);
   clearClientAuthToken();
-  await clearAccountSession(currentClientId);
+  clearAccountSession();
+  await clearPersistentCachesForClient(clientId);
 };
 
 const putMediaObject = async (

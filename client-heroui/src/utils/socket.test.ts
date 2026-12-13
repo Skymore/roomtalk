@@ -2,6 +2,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message, Room } from './types';
+import { getStoredRoomAISettings } from './aiSettings';
+import * as cacheLifecycle from './persistentCacheLifecycle';
 
 type AckResponse = Record<string, unknown>;
 
@@ -205,6 +207,75 @@ describe('socket message acknowledgement helpers', () => {
     expect(socketMock.connected).toBe(false);
     expect(localStorage.getItem('roomtalk_current_room')).toBeNull();
     expect(localStorage.getItem('roomtalk.personalAgent.activeChat')).toBeNull();
+  });
+
+  it.each(['password', 'google', 'change password', 'logout'])('ignores a stale %s response after another tab switched accounts', async mode => {
+    setClientAuthToken('first-token');
+    let respond!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { respond = resolve; }));
+    const pending = mode === 'google' ? loginWithGoogleCredential('credential')
+      : mode === 'password' ? loginWithClientPassword('login-target', 'password')
+        : mode === 'logout' ? logoutClientPasswordSession()
+          : setClientPassword('new-password');
+
+    localStorage.setItem('clientId', 'other-account');
+    setClientAuthToken('other-token');
+    localStorage.setItem('roomtalk_username', 'Other');
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room({ id: 'other-room' })));
+    respond(Response.json({
+      clientId: mode === 'change password' ? 'client-uuid' : 'login-target',
+      nickname: 'Old user', clientAuthToken: 'stale-token', hasPassword: true,
+    }));
+
+    const result = await pending.catch(error => error);
+    expect(localStorage.getItem('clientAuthToken')).toBe('other-token');
+    expect(localStorage.getItem('clientId')).toBe('other-account');
+    expect(localStorage.getItem('roomtalk_username')).toBe('Other');
+    expect(localStorage.getItem('roomtalk_current_room')).toBe(JSON.stringify(room({ id: 'other-room' })));
+    expect(socketMock.disconnect).not.toHaveBeenCalled();
+    expect(result).toEqual(new Error('Account changed'));
+    localStorage.removeItem('roomtalk_current_room');
+  });
+
+  it('does not replace a newer token for the same client with a delayed password change', async () => {
+    setClientAuthToken('old-token');
+    fetchMock.mockResolvedValueOnce(Response.json({ clientId: 'client-uuid', clientAuthToken: 'stale-token' }));
+    const pending = setClientPassword('new-password');
+    setClientAuthToken('newer-token');
+    const result = await pending.catch(error => error);
+    expect(localStorage.getItem('clientAuthToken')).toBe('newer-token');
+    expect(result).toEqual(new Error('Account changed'));
+  });
+
+  it('keeps unread legacy AI settings with the previous account on first switch', async () => {
+    localStorage.clear();
+    localStorage.setItem('clientId', 'client-uuid');
+    localStorage.setItem('roomtalk:ai-settings:shared-room', JSON.stringify({ selectedModel: 'mine' }));
+    fetchMock.mockResolvedValueOnce(Response.json({ clientId: 'client-2', clientAuthToken: 'token-2' }));
+    await loginWithClientPassword('client-2', 'password');
+    expect(getStoredRoomAISettings('shared-room').selectedModel).toBe('');
+    localStorage.setItem('clientId', 'client-uuid');
+    expect(getStoredRoomAISettings('shared-room').selectedModel).toBe('mine');
+    localStorage.removeItem('roomtalk:ai-settings:shared-room');
+  });
+
+  it('rechecks the account after asynchronous cache cleanup before applying a login', async () => {
+    const cleanup = vi.spyOn(cacheLifecycle, 'clearPersistentCachesForClient').mockImplementationOnce(async () => {
+      localStorage.setItem('clientId', 'other-account');
+      setClientAuthToken('other-token');
+      localStorage.setItem('roomtalk_current_room', 'other-room');
+    });
+    try {
+      fetchMock.mockResolvedValueOnce(Response.json({ clientId: 'client-2', clientAuthToken: 'token-2' }));
+      const result = await loginWithClientPassword('client-2', 'password').catch(error => error);
+      expect(localStorage.getItem('clientId')).toBe('other-account');
+      expect(localStorage.getItem('clientAuthToken')).toBe('other-token');
+      expect(localStorage.getItem('roomtalk_current_room')).toBe('other-room');
+      expect(result).toEqual(new Error('Account changed'));
+    } finally {
+      cleanup.mockRestore();
+      localStorage.removeItem('roomtalk_current_room');
+    }
   });
 
   it('preserves a protected room on sign-in to the same account', async () => {
