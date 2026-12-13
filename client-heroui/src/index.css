@@ -178,15 +178,9 @@ body {
   outline-color: var(--roomtalk-sender-outline-dark, rgba(77, 76, 72, 0.8));
 }
 
-/* Keep a sender's consecutive notes close without merging their actions. */
-.roomtalk-timeline > [data-continuation] {
-  margin-block-start: 0;
-}
-.roomtalk-timeline > [data-speaker]:has(+ [data-continuation]) {
-  margin-block-end: 0.25rem;
-}
-.roomtalk-timeline > [data-speaker]:not([data-continuation], :first-child) {
-  padding-block-start: 0.35rem;
+/* Override the timeline's space-y-2 only between consecutive messages. */
+.roomtalk-timeline > [data-speaker][data-continuation] {
+  margin-block-start: 0.25rem;
 }
 .roomtalk-bubble.roomtalk-sender-outline:not(.roomtalk-answer) {
   outline-color: color-mix(in srgb, var(--roomtalk-sender-outline-light) 25%, transparent);
@@ -196,11 +190,10 @@ body {
 }
 .roomtalk-bubble .message-markdown {
   font-size: 0.965rem;
-  line-height: 1.55;
+  line-height: 1.5rem;
 }
 .roomtalk-answer .message-markdown {
   font-size: 1rem;
-  line-height: 1.75;
 }
 .roomtalk-answer .message-markdown :where(p, ul, ol, table) {
   margin-block: 0.625em;

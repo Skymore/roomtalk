@@ -40,6 +40,13 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   const rows = page.getByTestId('message-item');
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(1)).toHaveAttribute('data-continuation', 'true');
+  const spacing = await rows.evaluateAll(([first, second]) => {
+    const a = first.getBoundingClientRect();
+    const b = second.getBoundingClientRect();
+    return { gap: b.top - a.bottom, height: b.height };
+  });
+  expect(spacing.gap).toBeCloseTo(4);
+  expect(spacing.height).toBeLessThanOrEqual(76);
   for (const action of ['Copy', 'Reply', 'More']) {
     await expect(rows.first().getByRole('button', { name: action, exact: true })).toBeVisible();
     await expect(rows.last().getByRole('button', { name: action, exact: true })).toBeVisible();

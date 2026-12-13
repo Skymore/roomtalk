@@ -1297,7 +1297,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
         ? 'w-full max-w-[52rem]'
         : 'max-w-[82%] sm:max-w-[72%]'} ${isMine ? 'items-end' : 'items-start'}`}>
         {!turnGrouped && !isMine && !continuesSender && (
-          <div className="mb-1 flex max-w-full items-baseline gap-2 pr-1">
+          <div className="mb-1 flex max-w-full items-baseline gap-2 pr-1 leading-4">
             <span
               className={`truncate text-[13px] font-semibold ${isAI
                 ? 'text-[#91422c] dark:text-[#ffb49c]'
@@ -1306,7 +1306,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
             >
               {displayName}
             </span>
-            {namedAssistant && <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>}
+            {namedAssistant && <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold leading-3 tracking-wide text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>}
             {isAI && <time className="shrink-0 text-[11px] text-[#6b6963] dark:text-[#b0aea5]">{formatTime(message.timestamp, i18n.language)}</time>}
           </div>
         )}
@@ -1366,7 +1366,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   ${isFailed ? "ring-1 ring-danger-500/75" : ""}
                 `}
               >
-                <div className="min-w-0 max-w-full px-3 py-2.5">
+                <div className="min-w-0 max-w-full px-3 py-1.5">
                   {replyReference}
                   <div className="max-w-full overflow-hidden whitespace-pre-wrap break-words text-sm leading-6">
                     <div className="max-w-full overflow-x-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>
