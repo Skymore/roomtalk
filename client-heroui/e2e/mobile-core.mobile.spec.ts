@@ -40,8 +40,11 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   const rows = page.getByTestId('message-item');
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(1)).toHaveAttribute('data-continuation', 'true');
-  await rows.first().getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  for (const action of ['Copy', 'Reply', 'More']) {
+    await expect(rows.first().getByRole('button', { name: action, exact: true })).toBeVisible();
+    await expect(rows.last().getByRole('button', { name: action, exact: true })).toBeVisible();
+  }
+  await rows.first().getByRole('button', { name: 'Reply', exact: true }).click();
   await expect(page.getByLabel('Cancel reply')).toBeVisible();
   await expect(page.getByRole('menu', { includeHidden: true })).toHaveCount(0);
   await sendTextMessage(page, 'Make that seven thirty.');
