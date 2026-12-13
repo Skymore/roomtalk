@@ -360,12 +360,14 @@ export interface MediaHistoryPageCursor {
 export interface MediaHistoryPageOptions {
   limit?: number;
   before?: MediaHistoryPageCursor | null;
+  after?: MediaHistoryPageCursor | null;
   since?: string;
   kinds?: Array<MediaAsset['kind']>;
 }
 
 export interface MediaHistoryPage {
   assets: MediaAsset[];
+  /** More results in the requested direction. Assets are always newest first. */
   hasMore: boolean;
 }
 

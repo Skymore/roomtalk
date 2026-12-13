@@ -251,7 +251,7 @@ const decodeMediaHistoryCursor = (cursor: unknown): MediaHistoryPageCursor | nul
 
   try {
     const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    if (typeof parsed?.createdAt === 'string' && typeof parsed?.assetId === 'string') {
+    if (typeof parsed?.createdAt === 'string' && Number.isFinite(Date.parse(parsed.createdAt)) && typeof parsed?.assetId === 'string') {
       return parsed;
     }
   } catch {
@@ -272,7 +272,7 @@ const parseMediaHistoryLimit = (value: unknown) => {
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return MEDIA_HISTORY_DEFAULT_LIMIT;
   }
-  return Math.min(Math.floor(parsed), MEDIA_HISTORY_MAX_LIMIT);
+  return Math.max(1, Math.min(Math.floor(parsed), MEDIA_HISTORY_MAX_LIMIT));
 };
 
 const parseMediaHistoryKinds = (value: unknown): MediaKind[] => {
@@ -280,6 +280,43 @@ const parseMediaHistoryKinds = (value: unknown): MediaKind[] => {
     return [value];
   }
   return MEDIA_HISTORY_KINDS;
+};
+
+const readMediaHistoryWindow = async (store: RoomStore, roomId: string, query: Request['query']) => {
+  const limit = parseMediaHistoryLimit(query.limit);
+  const options = { limit, since: resolveMediaHistoryCutoff(), kinds: parseMediaHistoryKinds(query.kind) };
+  if (typeof query.around === 'string' && query.around) {
+    const target = await store.getMediaAsset(query.around);
+    if (target && target.roomId === roomId && options.kinds.includes(target.kind)
+      && Date.parse(target.createdAt) >= Date.parse(options.since)) {
+      const cursor = { createdAt: target.createdAt, assetId: target.id };
+      // Read at most one page on each side, filling from the opposite side near an edge.
+      const [newer, older] = await Promise.all([
+        store.readMediaHistoryPageByRoom(roomId, { ...options, after: cursor }),
+        store.readMediaHistoryPageByRoom(roomId, { ...options, before: cursor }),
+      ]);
+      const newerCount = Math.min(newer.assets.length, Math.max(Math.floor(limit / 2), limit - 1 - older.assets.length));
+      const olderCount = limit - 1 - newerCount;
+      return {
+        assets: [...newer.assets.slice(newer.assets.length - newerCount), target, ...older.assets.slice(0, olderCount)],
+        hasMore: older.assets.length > olderCount,
+        hasNewer: newer.assets.length > newerCount,
+      };
+    }
+  }
+
+  const after = decodeMediaHistoryCursor(query.after);
+  if (after) {
+    const page = await store.readMediaHistoryPageByRoom(roomId, { ...options, after });
+    const last = page.assets.at(-1);
+    // The previous cursor's asset may have expired or been deleted.
+    const older = last && await store.readMediaHistoryPageByRoom(roomId, {
+      ...options, before: { createdAt: last.createdAt, assetId: last.id }, limit: 1,
+    });
+    return { assets: page.assets, hasMore: Boolean(older?.assets.length), hasNewer: page.hasMore };
+  }
+  const page = await store.readMediaHistoryPageByRoom(roomId, { ...options, before: decodeMediaHistoryCursor(query.before) });
+  return { ...page, hasNewer: false };
 };
 
 const serializeAudioTranscription = (record: AudioTranscriptionRecord) => ({
@@ -1294,13 +1331,11 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
         return res.status(403).json({ error: 'Not authorized to access this room' });
       }
 
-      const limit = parseMediaHistoryLimit(req.query.limit);
-      const page = await store.readMediaHistoryPageByRoom(roomId, {
-        limit,
-        before: decodeMediaHistoryCursor(req.query.before),
-        since: resolveMediaHistoryCutoff(),
-        kinds: parseMediaHistoryKinds(req.query.kind),
-      });
+      const { around, before, after } = req.query;
+      if ([around, before, after].filter(value => value !== undefined).length > 1) {
+        return res.status(400).json({ error: 'Use only one of around, before or after' });
+      }
+      const page = await readMediaHistoryWindow(store, roomId, req.query);
       const items = await Promise.all(page.assets.map(async (asset) => {
         const signedDownload = await mediaObjectStorage.createReadUrl({
           objectKey: asset.objectKey,
@@ -1321,13 +1356,16 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
           expiresAt: signedDownload.expiresAt,
         };
       }));
-      const lastAsset = page.assets[page.assets.length - 1];
+      const firstAsset = page.assets[0];
+      const lastAsset = page.assets.at(-1);
+      const newerCursor = page.hasNewer && firstAsset ? encodeMediaHistoryCursor(firstAsset.createdAt, firstAsset.id) : null;
 
       return res.json({
         roomId,
         items,
         hasMore: page.hasMore,
         nextCursor: page.hasMore && lastAsset ? encodeMediaHistoryCursor(lastAsset.createdAt, lastAsset.id) : null,
+        ...((around !== undefined || after !== undefined) && { newerCursor }),
         windowMonths: MEDIA_HISTORY_MONTH_WINDOW,
       });
     } catch (error) {

@@ -26,6 +26,7 @@ type EmittedEvent = {
 type TestMediaHistoryOptions = {
   limit?: number;
   before?: { createdAt: string; assetId: string } | null;
+  after?: { createdAt: string; assetId: string } | null;
   since?: string;
   kinds?: Array<MediaAsset['kind']>;
 };
@@ -651,7 +652,8 @@ async function createTestServer(overrides: {
       const limit = Math.min(200, Math.max(1, Math.floor(options.limit || 40)));
       const kinds = new Set(options.kinds?.length ? options.kinds : ['image', 'video', 'audio']);
       const sinceTime = Date.parse(options.since || '');
-      const cursorTime = Date.parse(options.before?.createdAt || '');
+      const cursor = options.after ?? options.before;
+      const cursorTime = Date.parse(cursor?.createdAt || '');
       const assets = [...this.mediaAssets.values()]
         .filter(asset => asset.roomId === roomId)
         .filter(asset => kinds.has(asset.kind))
@@ -660,15 +662,17 @@ async function createTestServer(overrides: {
           return Number.isFinite(createdAt) && (!Number.isFinite(sinceTime) || createdAt >= sinceTime);
         })
         .filter(asset => {
-          if (!options.before || !Number.isFinite(cursorTime)) {
+          if (!cursor || !Number.isFinite(cursorTime)) {
             return true;
           }
           const createdAt = Date.parse(asset.createdAt);
-          return createdAt < cursorTime || (createdAt === cursorTime && asset.id < options.before.assetId);
+          return options.after
+            ? createdAt > cursorTime || (createdAt === cursorTime && asset.id > cursor.assetId)
+            : createdAt < cursorTime || (createdAt === cursorTime && asset.id < cursor.assetId);
         })
         .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt) || second.id.localeCompare(first.id));
       return {
-        assets: assets.slice(0, limit),
+        assets: options.after ? assets.slice(-limit) : assets.slice(0, limit),
         hasMore: assets.length > limit,
       };
     },
@@ -2882,6 +2886,71 @@ describe('API routes', () => {
     assert.equal(videoOnlyPage.hasMore, false);
     assert.deepEqual(videoOnlyPage.items.map(item => item.assetId), ['video-new']);
     assert.deepEqual(videoOnlyPage.items.map(item => item.kind), ['video']);
+  });
+
+  it('centers media history and pages both ways without skipping or repeating same-time assets', async () => {
+    server.store.members.add('room-1:client-2');
+    const createdAt = new Date().toISOString();
+    for (const id of 'abcdefghi') {
+      server.store.mediaAssets.set(id, {
+        id, roomId: 'room-1', objectKey: 'rooms/room-1/' + id, createdAt, kind: 'image', mimeType: 'image/png', byteSize: 1,
+      });
+    }
+    const url = server.baseUrl + '/api/rooms/room-1/media-history?clientId=client-2&kind=image&';
+    const read = async (query: string, ids: string) => {
+      const response = await fetch(url + query);
+      assert.equal(response.status, 200);
+      const page = await response.json();
+      assert.deepEqual(page.items.map((item: { assetId: string }) => item.assetId), [...ids]);
+      assert.equal(page.hasMore, Boolean(page.nextCursor));
+      return page;
+    };
+    const middle = await read('around=e&limit=3', 'fed');
+    assert.ok(middle.newerCursor && middle.nextCursor);
+    const older = await read('before=' + middle.nextCursor + '&limit=3', 'cba');
+    assert.equal(older.hasMore, false);
+    assert.equal(older.newerCursor, undefined);
+    const newer = await read('after=' + middle.newerCursor + '&limit=2', 'hg');
+    assert.ok(newer.newerCursor && newer.nextCursor);
+    await read('before=' + newer.nextCursor + '&limit=3', 'fed');
+    const newest = await read('after=' + newer.newerCursor + '&limit=2', 'i');
+    assert.equal(newest.newerCursor, null);
+    const single = await read('around=e&limit=1', 'e');
+    await read('after=' + single.newerCursor + '&limit=1', 'f');
+    await read('before=' + single.nextCursor + '&limit=1', 'd');
+    assert.equal((await read('around=a&limit=3', 'cba')).hasMore, false);
+    assert.equal((await read('around=i&limit=3', 'ihg')).newerCursor, null);
+    await read('around=e&limit=4', 'gfed');
+    await read('around=b&limit=4', 'dcba');
+    const oldest = await read('around=a&limit=1', 'a');
+    server.store.mediaAssets.delete('a');
+    const afterDeletion = await read('after=' + oldest.newerCursor + '&limit=2', 'cb');
+    assert.equal(afterDeletion.hasMore, false);
+    assert.ok(afterDeletion.newerCursor);
+    for (const query of ['around=e&before=x', 'after=x&around=e', 'before=x&after=y']) {
+      assert.equal((await fetch(url + query)).status, 400);
+    }
+  });
+
+  it('falls back to the latest allowed media history for unavailable targets', async () => {
+    server.store.members.add('room-1:client-2');
+    const image: MediaAsset = {
+      id: 'latest', roomId: 'room-1', objectKey: 'latest', createdAt: new Date().toISOString(),
+      kind: 'image', mimeType: 'image/png', byteSize: 1,
+    };
+    server.store.mediaAssets.set(image.id, image);
+    server.store.mediaAssets.set('foreign', { ...image, id: 'foreign', roomId: 'room-2', objectKey: 'secret' });
+    server.store.mediaAssets.set('expired', { ...image, id: 'expired', createdAt: '2001-01-01T00:00:00.000Z' });
+    server.store.mediaAssets.set('video', { ...image, id: 'video', kind: 'video', mimeType: 'video/mp4' });
+    const url = server.baseUrl + '/api/rooms/room-1/media-history?clientId=client-2&kind=image&around=';
+    for (const id of ['missing', 'foreign', 'expired', 'video']) {
+      const response = await fetch(url + id);
+      assert.equal(response.status, 200);
+      const page = await response.json();
+      assert.deepEqual(page.items.map((item: { assetId: string }) => item.assetId), ['latest']);
+      assert.equal(page.items[0].url, 'https://download.example/latest');
+      assert.equal(page.hasMore, false);
+    }
   });
 
   it('rejects media history requests without room access', async () => {

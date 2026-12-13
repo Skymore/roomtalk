@@ -350,14 +350,15 @@ const getMediaAssetTimelineScore = (asset: MediaAsset): number => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const isBeforeMediaHistoryCursor = (asset: MediaAsset, cursor: MediaHistoryPageCursor): boolean => {
+const isBeyondMediaHistoryCursor = (asset: MediaAsset, cursor: MediaHistoryPageCursor, newer: boolean): boolean => {
   const assetTime = Date.parse(asset.createdAt);
   const cursorTime = Date.parse(cursor.createdAt);
   if (!Number.isFinite(assetTime) || !Number.isFinite(cursorTime)) {
     return false;
   }
 
-  return assetTime < cursorTime || (assetTime === cursorTime && asset.id < cursor.assetId);
+  if (assetTime === cursorTime) return newer ? asset.id > cursor.assetId : asset.id < cursor.assetId;
+  return newer ? assetTime > cursorTime : assetTime < cursorTime;
 };
 
 const toMessageMediaAsset = (asset: MediaAsset): MessageMediaAsset => {
@@ -2447,9 +2448,12 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
     const limit = normalizeMediaHistoryPageLimit(options.limit);
     const kinds = new Set(options.kinds?.length ? options.kinds : ['image', 'video', 'audio']);
     const sinceTime = Date.parse(options.since || '');
-    const cursorTime = Date.parse(options.before?.createdAt || '');
+    const cursor = options.after ?? options.before;
+    const cursorTime = Date.parse(cursor?.createdAt || '');
+    const newer = Boolean(options.after && Number.isFinite(cursorTime));
     const minScore = Number.isFinite(sinceTime) ? sinceTime : '-inf';
-    const maxScore = Number.isFinite(cursorTime) ? cursorTime : '+inf';
+    const cursorScore = Number.isFinite(cursorTime) ? cursorTime : '+inf';
+    const startScore = newer && Number.isFinite(sinceTime) ? Math.max(sinceTime, cursorTime) : cursorScore;
     const batchSize = Math.max(limit + 1, 40);
     const pageAssets: MediaAsset[] = [];
     let offset = 0;
@@ -2461,11 +2465,11 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
       while (pageAssets.length <= limit) {
         const assetIds = await (this.redisClient as any).zRange(
           getRoomMediaAssetsTimelineKey(roomId),
-          maxScore,
-          minScore,
+          startScore,
+          newer ? '+inf' : minScore,
           {
             BY: 'SCORE',
-            REV: true,
+            REV: !newer,
             LIMIT: { offset, count: batchSize },
           }
         ) as Array<string | Buffer>;
@@ -2484,7 +2488,7 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
             continue;
           }
 
-          if (options.before && Number.isFinite(cursorTime) && !isBeforeMediaHistoryCursor(asset, options.before)) {
+          if (cursor && Number.isFinite(cursorTime) && !isBeyondMediaHistoryCursor(asset, cursor, newer)) {
             continue;
           }
 
@@ -2500,10 +2504,8 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
         }
       }
 
-      return {
-        assets: pageAssets.slice(0, limit),
-        hasMore,
-      };
+      const assets = pageAssets.slice(0, limit);
+      return { assets: newer ? assets.reverse() : assets, hasMore };
     } catch (error) {
       this.logger.error('Error reading Redis media history page by room', { error, roomId, options });
       return { assets: [], hasMore: false };

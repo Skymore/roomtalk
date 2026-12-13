@@ -574,6 +574,24 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     assert.deepEqual(await store.readMediaAssetsByRoom(roomId), []);
   });
 
+  it('reads the nearest newer media history page in descending order with timestamp ties', async () => {
+    const roomId = 'media-history-page';
+    assert.ok(await store.saveRoom(room(roomId)));
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      assert.ok(await store.appendMediaMessageWithAsset(message(roomId, id), mediaAsset(roomId, id)));
+    }
+    const page = await store.readMediaHistoryPageByRoom(roomId, {
+      after: { createdAt, assetId: 'asset-b' }, kinds: ['image'], since: createdAt, limit: 2,
+    });
+    assert.deepEqual(page.assets.map(asset => asset.id), ['asset-d', 'asset-c']);
+    assert.equal(page.hasMore, true);
+    const last = await store.readMediaHistoryPageByRoom(roomId, {
+      after: { createdAt, assetId: 'asset-d' }, kinds: ['image'], limit: 2,
+    });
+    assert.deepEqual(last.assets.map(asset => asset.id), ['asset-e']);
+    assert.equal(last.hasMore, false);
+  });
+
   it('loads only requested room messages with media resolved by message or asset ID', async () => {
     const roomId = 'media-subset-room';
     assert.ok(await store.saveRoom(room(roomId)));

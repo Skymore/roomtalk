@@ -1374,6 +1374,17 @@ describe('RedisStore', () => {
     assert.equal(secondPage.hasMore, false);
   });
 
+  it('reads the nearest newer media history page in descending order with timestamp ties', async () => {
+    const { store } = createStore();
+    const createdAt = '2026-06-03T00:00:00.000Z';
+    for (const id of ['a', 'b', 'c', 'd', 'e']) await store.saveMediaAsset(mediaAsset({ id, createdAt }));
+    const page = await store.readMediaHistoryPageByRoom('room-1', {
+      after: { createdAt, assetId: 'b' }, kinds: ['image'], since: createdAt, limit: 2,
+    });
+    assert.deepEqual(page.assets.map(asset => asset.id), ['d', 'c']);
+    assert.equal(page.hasMore, true);
+  });
+
   it('backfills missing Redis media timeline entries from legacy room asset sets', async () => {
     const { redis, store } = createStore();
     const legacyAsset = mediaAsset({ id: 'legacy-image', createdAt: '2026-06-03T00:00:00.000Z' });

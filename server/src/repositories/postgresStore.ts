@@ -4577,18 +4577,21 @@ export class PostgresStore implements DurableRoomStore {
     const params: unknown[] = [roomId, kinds];
     const conditions = ['room_id = $1', 'kind = ANY($2::text[])'];
     const sinceTime = Date.parse(options.since || '');
-    const beforeTime = Date.parse(options.before?.createdAt || '');
+    const cursor = options.after ?? options.before;
+    const newer = Boolean(options.after);
+    const order = newer ? 'ASC' : 'DESC';
 
     if (Number.isFinite(sinceTime)) {
       params.push(options.since);
       conditions.push(`created_at >= $${params.length}`);
     }
 
-    if (options.before && Number.isFinite(beforeTime)) {
-      params.push(options.before.createdAt, options.before.assetId);
+    if (cursor && Number.isFinite(Date.parse(cursor.createdAt))) {
+      params.push(cursor.createdAt, cursor.assetId);
+      const comparison = newer ? '>' : '<';
       const createdAtParam = params.length - 1;
       const assetIdParam = params.length;
-      conditions.push(`(created_at < $${createdAtParam} OR (created_at = $${createdAtParam} AND id < $${assetIdParam}))`);
+      conditions.push(`(created_at ${comparison} $${createdAtParam} OR (created_at = $${createdAtParam} AND id ${comparison} $${assetIdParam}))`);
     }
 
     params.push(limit + 1);
@@ -4598,12 +4601,13 @@ export class PostgresStore implements DurableRoomStore {
         `SELECT ${MEDIA_ASSET_COLUMNS}
         FROM media_assets
         WHERE ${conditions.join(' AND ')}
-        ORDER BY created_at DESC, id DESC
+        ORDER BY created_at ${order}, id ${order}
         LIMIT $${params.length}`,
         params
       );
+      const assets = result.rows.slice(0, limit).map(mapMediaAsset);
       return {
-        assets: result.rows.slice(0, limit).map(mapMediaAsset),
+        assets: newer ? assets.reverse() : assets,
         hasMore: result.rows.length > limit,
       };
     } catch (error) {
