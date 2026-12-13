@@ -73,6 +73,9 @@ describe('AgentTurnItem', () => {
 
     expect(screen.getAllByTestId('turn-avatar')).toHaveLength(1);
     expect(screen.getByTestId('turn-avatar').getAttribute('data-agent-brand')).toBe('coco');
+    expect(screen.getByText('Coco')).toBeTruthy();
+    expect(screen.getByText('aiBadge')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'agentExpandWork' })).toBeNull();
     expect(screen.getAllByText(/agentPhaseRunning/)).toHaveLength(1);
     expect(screen.getByText('first update')).toBeTruthy();
     expect(screen.getByText('Reading file')).toBeTruthy();

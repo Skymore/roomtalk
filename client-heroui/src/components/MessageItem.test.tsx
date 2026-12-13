@@ -182,12 +182,13 @@ describe('MessageItem replies', () => {
     expect(onReply).toHaveBeenCalledExactlyOnceWith(message);
   });
 
-  it('keeps AI in the sender column and omits even a stored question reference', () => {
+  it.each([false, true])('keeps AI in the sender column without repeating the question (grouped=%s)', turnGrouped => {
     render(<MessageItem
+      turnGrouped={turnGrouped}
       message={{ ...message, clientId: 'ai_assistant', messageType: 'ai', username: 'Codex' }}
       roomPermissions={null} onStartEdit={vi.fn()} onDeleteMessage={vi.fn()} onReply={vi.fn()}
     />);
-    expect(screen.getByText('aiBadge')).toBeTruthy();
+    expect(screen.queryAllByText('aiBadge')).toHaveLength(turnGrouped ? 0 : 1);
     expect(screen.getByText('follow up').closest('.roomtalk-bubble.roomtalk-answer')).toBeTruthy();
     expect(screen.queryByTitle('jumpToOriginal')).toBeNull();
   });

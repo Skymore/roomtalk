@@ -1360,16 +1360,14 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   min-w-0 max-w-full overflow-hidden shadow-none
                   ${senderOutlineClassName}
                   ${isPending ? "opacity-70" : ""}
-                  ${isAI && turnGrouped
-                    ? "roomtalk-answer w-full rounded-none bg-transparent text-[#262520] dark:text-[#f2f0e9]"
-                    : isMine
-                      ? "roomtalk-bubble w-fit rounded-2xl rounded-br-md bg-[#ede5d9] text-[#29241e] dark:bg-[#39332d] dark:text-[#fff2eb]"
-                      : `roomtalk-bubble rounded-2xl rounded-tl-md bg-[#fffefa] text-[#24231f] dark:bg-[#2b2b28] dark:text-[#faf9f5] ${isAI ? 'roomtalk-answer w-full roomtalk-sender-outline' : 'w-fit'}`
+                  ${isMine
+                    ? "roomtalk-bubble w-fit rounded-2xl rounded-br-md bg-[#ede5d9] text-[#29241e] dark:bg-[#39332d] dark:text-[#fff2eb]"
+                    : `roomtalk-bubble rounded-2xl rounded-tl-md bg-[#fffefa] text-[#24231f] dark:bg-[#2b2b28] dark:text-[#faf9f5] ${isAI ? 'roomtalk-answer w-full roomtalk-sender-outline' : 'w-fit'}`
                   }
                   ${isFailed ? "ring-1 ring-danger-500/75" : ""}
                 `}
               >
-                <div className={isAI && turnGrouped ? "min-w-0 max-w-full" : "max-w-full px-3 py-2.5"}>
+                <div className="min-w-0 max-w-full px-3 py-2.5">
                   {replyReference}
                   <div className="max-w-full overflow-hidden whitespace-pre-wrap break-words text-sm leading-6">
                     <div className="max-w-full overflow-x-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>

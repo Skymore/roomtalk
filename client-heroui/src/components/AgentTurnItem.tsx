@@ -119,6 +119,13 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
     if (targetBoundary) void restoreCheckpoint(targetBoundary);
   };
 
+  const headerClass = '-my-2 flex min-h-11 w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-left text-[11px] text-[#6b6963] dark:text-[#b0aea5]';
+  const identity = (
+    <>
+      <span className="max-w-full truncate text-[13px] font-semibold text-[#302c28] dark:text-[#faf9f5]">{turn.assistantName}</span>
+      <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>
+    </>
+  );
   const NoticeIcon = restoreNotice?.tone === 'error' ? CircleAlert : CircleCheck;
   const renderOwnMessage = (message: Message) => (
     <div key={message.id} className="ml-10 min-w-0 max-w-full">
@@ -130,70 +137,68 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
     <div data-testid="agent-turn" data-turn-id={turn.id} data-turn-status={turn.status} className="relative w-full">
       <AgentBackendAvatar backend={turn.backend} label={turn.assistantName} />
 
-      {turn.status === 'running' ? (
-        <div className="ml-10 min-h-8 min-w-0">
-          <div className="mb-1 border-b border-[#dedbd0] px-1 pb-1.5 text-xs text-[#5e5d59] dark:border-[#30302e] dark:text-[#b0aea5]">
-            {activePhaseLabel} · {totalDuration}
+      <div className="ml-10 flex min-w-0 flex-col">
+        {turn.status === 'running' ? (
+          <div className={headerClass}>
+            {identity}
+            <span>{activePhaseLabel} · {totalDuration}</span>
           </div>
-        </div>
-      ) : (
-        <div className="ml-10 min-h-8 min-w-0">
+        ) : (
           <button
             type="button"
             aria-expanded={expanded}
             aria-describedby={durationId}
             aria-label={expanded ? t('agentCollapseWork') : t('agentExpandWork')}
             onClick={() => setExpanded(value => !value)}
-            className="-my-1 flex min-h-11 w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg text-left text-xs text-[#5e5d59] transition-colors hover:text-[#141413] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] motion-reduce:transition-none dark:text-[#b0aea5] dark:hover:text-[#faf9f5]"
+            className={`${headerClass} cursor-pointer rounded-lg transition-colors hover:text-[#141413] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] motion-reduce:transition-none dark:hover:text-[#faf9f5]`}
           >
-            <span className="max-w-full truncate text-sm font-semibold text-[#302c28] dark:text-[#faf9f5]">{turn.assistantName}</span>
-            <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>
+            {identity}
             <span id={durationId} className="inline-flex items-center gap-1">
               {t('agentWorkedFor', { duration: totalDuration })}
               <ChevronRight aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} />
             </span>
           </button>
-          {canRestore && (expanded || restoringBoundary) && (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              {(['before', 'after'] as const).map(targetBoundary => (
-                <button
-                  key={targetBoundary}
-                  type="button"
-                  disabled={Boolean(restoringBoundary)}
-                  aria-haspopup="dialog"
-                  onClick={() => openRestoreDialog(targetBoundary)}
-                  className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#9f4d34] transition-colors duration-200 hover:bg-[#eadfd8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f4ed] disabled:cursor-wait disabled:opacity-60 motion-reduce:transition-none dark:text-[#e18a6d] dark:hover:bg-[#2a201c] dark:focus-visible:ring-[#d97757] dark:focus-visible:ring-offset-[#141413]"
-                >
-                  {restoringBoundary === targetBoundary ? <LoaderCircle className="size-3.5 animate-spin" />
-                    : targetBoundary === 'before' ? <RotateCcw size={14} /> : <RotateCw size={14} />}
-                  {restoringBoundary === targetBoundary
-                    ? t('agentCheckpointRestoring')
-                    : t(targetBoundary === 'before' ? 'agentCheckpointRestore' : 'agentCheckpointRestoreAfter')}
-                </button>
-              ))}
-              {restorableFileCount > 0 && (
-                <span className="text-xs text-[#5e5d59] dark:text-[#b0aea5]">
-                  {t('agentCheckpointFiles', { count: restorableFileCount })}
-                </span>
-              )}
-            </div>
-          )}
-          {restoreNotice && (
-            <div
-              role={restoreNotice.tone === 'error' ? 'alert' : 'status'}
-              className={`mt-1 flex items-start gap-1.5 px-1 text-xs ${restoreNotice.tone === 'error'
-                ? 'text-danger-600 dark:text-danger-400'
-                : 'text-success-700 dark:text-success-400'}`}
-            >
-              <NoticeIcon
-                className="mt-px h-3.5 w-3.5 flex-none"
-                aria-hidden="true"
-              />
-              <span>{restoreNotice.message}</span>
-            </div>
-          )}
-        </div>
-      )}
+        )}
+        {canRestore && (expanded || restoringBoundary) && (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            {(['before', 'after'] as const).map(targetBoundary => (
+              <button
+                key={targetBoundary}
+                type="button"
+                disabled={Boolean(restoringBoundary)}
+                aria-haspopup="dialog"
+                onClick={() => openRestoreDialog(targetBoundary)}
+                className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#9f4d34] transition-colors duration-200 hover:bg-[#eadfd8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96442] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f4ed] disabled:cursor-wait disabled:opacity-60 motion-reduce:transition-none dark:text-[#e18a6d] dark:hover:bg-[#2a201c] dark:focus-visible:ring-[#d97757] dark:focus-visible:ring-offset-[#141413]"
+              >
+                {restoringBoundary === targetBoundary ? <LoaderCircle className="size-3.5 animate-spin" />
+                  : targetBoundary === 'before' ? <RotateCcw size={14} /> : <RotateCw size={14} />}
+                {restoringBoundary === targetBoundary
+                  ? t('agentCheckpointRestoring')
+                  : t(targetBoundary === 'before' ? 'agentCheckpointRestore' : 'agentCheckpointRestoreAfter')}
+              </button>
+            ))}
+            {restorableFileCount > 0 && (
+              <span className="text-xs text-[#5e5d59] dark:text-[#b0aea5]">
+                {t('agentCheckpointFiles', { count: restorableFileCount })}
+              </span>
+            )}
+          </div>
+        )}
+        {restoreNotice && (
+          <div
+            role={restoreNotice.tone === 'error' ? 'alert' : 'status'}
+            className={`mt-1 flex items-start gap-1.5 px-1 text-xs ${restoreNotice.tone === 'error'
+              ? 'text-danger-600 dark:text-danger-400'
+              : 'text-success-700 dark:text-success-400'}`}
+          >
+            <NoticeIcon
+              className="mt-px h-3.5 w-3.5 flex-none"
+              aria-hidden="true"
+            />
+            <span>{restoreNotice.message}</span>
+          </div>
+        )}
+      </div>
 
       <div className="mt-1 flex flex-col space-y-2">
         {orderedMessages.map(message => {
