@@ -377,6 +377,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const speech = useMessageSpeech(message.id, message.content);
   const isPending = message.deliveryStatus === 'pending';
   const isFailed = message.deliveryStatus === 'failed';
+  // A temporary message ID cannot be resolved by the server as a quote.
+  const canReply = !isInteractionDisabled && !isStreaming && !isPending && !isFailed;
   const queuedInput = message.codeAgentQueuedInput;
   const isQueuedInput = Boolean(queuedInput && queuedInput.state !== 'started');
   const canControlQueuedInput = isMine && queuedInput?.state === 'queued';
@@ -1264,7 +1266,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       data-speaker={isAI ? 'assistant' : isMine ? 'self' : 'member'}
       onTouchStart={event => {
         const point = event.touches[0];
-        const canSwipe = event.touches.length === 1 && !isInteractionDisabled && !isStreaming && !isPending && !isFailed
+        const canSwipe = event.touches.length === 1 && canReply
           && (isText || isAI) && point.clientX > 24
           && !(event.target as Element).closest('button, a, input, textarea, pre, table, [role="button"]');
         replyGesture.current = canSwipe ? { x: point.clientX, y: point.clientY } : null;
@@ -1273,7 +1275,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       onTouchEnd={event => {
         const start = replyGesture.current;
         replyGesture.current = null;
-        if (!start || isInteractionDisabled || event.touches.length > 0) return;
+        if (!start || !canReply || event.touches.length > 0) return;
         const point = event.changedTouches[0];
         if (point.clientX - start.x >= 55 && Math.abs(point.clientY - start.y) < 25 && !window.getSelection()?.toString()) {
           onReply(message);
@@ -1560,7 +1562,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   aria-label={t('replyToMessage')}
                   className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
                   onPress={() => onReply(message)}
-                  isDisabled={isStreaming || isInteractionDisabled}
+                  isDisabled={!canReply}
                 >
                   <Reply className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </Button>

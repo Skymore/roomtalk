@@ -803,6 +803,100 @@ describe('MessageInput optimistic send flow', () => {
     expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
   });
 
+  it.each(['send-message', 'ask-ai'])('keeps a changed reply for review during %s recovery', async action => {
+    let recover!: () => void;
+    const rendered = renderMessageInput({
+      replyToMessage: message({ id: 'old' }),
+      isRoomSessionReady: false,
+      canUseRetainedRoomAccess: true,
+      ensureRoomSessionReady: () => new Promise<void>(resolve => { recover = resolve; }),
+    });
+    setEditorText(rendered.editor, 'Check this one');
+    fireEvent.click(screen.getByText(action));
+    rendered.rerender(<MessageInput {...rendered.props} replyToMessage={message({ id: 'new' })} />);
+    await act(async () => recover());
+
+    expect(socketMocks.sendMessage).not.toHaveBeenCalled();
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
+    expect(rendered.props.onCancelReply).not.toHaveBeenCalled();
+    expect(rendered.editor.textContent).toBe('Check this one');
+  });
+
+  it('does not submit a removed file review while recovering the room', async () => {
+    let recover!: () => void;
+    const rendered = renderMessageInput({
+      isCodeAgentRoom: true, isRoomSessionReady: false, canUseRetainedRoomAccess: true,
+      ensureRoomSessionReady: () => new Promise<void>(resolve => { recover = resolve; }),
+      reviewComments: [{
+        id: 'c', sectionId: 'file:a.ts', sectionTitle: 'Review', filePath: 'a.ts',
+        startIndex: 1, endIndex: 1, rangeLabel: 'L2', text: 'private note', diff: 'const value = 1;',
+        fenceLanguage: 'ts',
+      }],
+    });
+    setEditorText(rendered.editor, 'Keep this text');
+    fireEvent.click(screen.getByText('ask-ai'));
+    rendered.rerender(<MessageInput {...rendered.props} reviewComments={[]} />);
+    await act(async () => recover());
+
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
+    expect(rendered.editor.textContent).toBe('Keep this text');
+  });
+
+  it.each(['ask-ai', 'queue', 'picker-sticker'])('keeps the next reply selected after a late %s acknowledgement', async action => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const send = action === 'picker-sticker' ? socketMocks.sendSticker
+      : action === 'queue' ? socketMocks.queueCodeAgentInput : socketMocks.sendMessageAndAskAI;
+    send.mockImplementationOnce(async () => {
+      await pending;
+      return action === 'ask-ai' ? { userMessage: message() } : message();
+    });
+    const rendered = renderMessageInput({
+      replyToMessage: message({ id: 'first' }), isCodeAgentRoom: action === 'queue', isRoomAIProcessing: action === 'queue',
+    });
+    setEditorText(rendered.editor, 'ask');
+    fireEvent.click(screen.getByText(action === 'queue' ? 'ask-ai' : action));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    rendered.rerender(<MessageInput {...rendered.props} replyToMessage={message({ id: 'second' })} />);
+    await act(async () => finish());
+
+    expect(rendered.props.onOptimisticMessageSaved).toHaveBeenCalledTimes(1);
+    expect(rendered.props.onCancelReply).not.toHaveBeenCalled();
+  });
+
+  it('quotes only the prompt when asking about a staged image', async () => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: () => 'blob:replied-image' });
+    const onOptimisticMessage = vi.fn<(message: Message) => void>();
+    const { editor, props } = renderMessageInput({ replyToMessage: message({ id: 'source' }), onOptimisticMessage });
+    setEditorText(editor, 'Review this photo');
+    const file = new File(['photo'], 'photo.png', { type: 'image/png' });
+    fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [file] } });
+    fireEvent.click(screen.getByText('ask-ai'));
+    await waitFor(() => expect(socketMocks.sendMessageAndAskAI).toHaveBeenCalledTimes(1));
+    expect(socketMocks.sendMessageAndAskAI.mock.calls[0][0].replyToMessageId).toBe('source');
+    expect(socketMocks.completeMediaUpload.mock.calls[0][0].replyToMessageId).toBeUndefined();
+    expect(onOptimisticMessage.mock.calls.filter(([row]) => row.replyTo)).toHaveLength(1);
+    expect(props.onCancelReply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('keeps the entire prompt when AI cannot use a file (mixed=%s)', async mixed => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: () => 'blob:mixed' });
+    const { editor } = renderMessageInput();
+    setEditorText(editor, 'Read the attached notes');
+    const file = new File(['content'], 'notes.md', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('file-upload-input'), { target: { files: [file] } });
+    if (mixed) {
+      const picture = new File(['photo'], 'photo.png', { type: 'image/png' });
+      fireEvent.change(screen.getByTestId('image-upload-input'), { target: { files: [picture] } });
+    }
+    await act(async () => { fireEvent.click(screen.getByText('ask-ai')); });
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
+    expect(socketMocks.prepareMediaUpload).not.toHaveBeenCalled();
+    expect(screen.getByText('aiImageAttachmentsOnly')).toBeTruthy();
+    expect(screen.getAllByTestId('attachment-draft')).toHaveLength(mixed ? 2 : 1);
+    expect(editor.textContent).toBe('Read the attached notes');
+  });
+
   it('keeps the draft editable and waits for recovery before sending with retained access', async () => {
     let resolveRecovery!: () => void;
     const ensureRoomSessionReady = vi.fn(() => new Promise<void>(resolve => {

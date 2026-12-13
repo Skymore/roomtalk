@@ -129,6 +129,7 @@ const getErrorMessage = (error: unknown, fallback: string) => (
   error instanceof Error ? error.message : fallback
 );
 
+const EMPTY_REVIEW_COMMENTS: readonly ReviewCommentContext[] = [];
 const MAX_FILE_UPLOAD_BYTES = 50 * 1024 * 1024;
 const VIDEO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   m4v: 'video/x-m4v',
@@ -190,7 +191,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   codeAgentAvailableModes = ['plan'],
   canSwitchCodeAgentMode = codeAgentAvailableModes.length > 1,
   onCodeAgentModeChange,
-  reviewComments = [],
+  reviewComments = EMPTY_REVIEW_COMMENTS,
   onRemoveReviewComment,
   onClearReviewComments,
 }) => {
@@ -214,6 +215,19 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   const attachmentRoomIdRef = useRef(roomId);
   const attachmentRoomGenerationRef = useRef(0);
   const roomAccessSnapshotRef = useRef({ roomId, isBlocked: !canUseRetainedRoomAccess });
+  const replyId = replyToMessage?.id;
+  const latestReplyId = useRef(replyId);
+  const latestReviewComments = useRef(reviewComments);
+  React.useLayoutEffect(() => {
+    latestReplyId.current = replyId;
+    latestReviewComments.current = reviewComments;
+  }, [replyId, reviewComments]);
+
+  const clearSubmittedReply = useCallback(() => {
+    // A delayed acknowledgement may arrive after another reply was selected.
+    if (replyId && latestReplyId.current === replyId) onCancelReply();
+  }, [onCancelReply, replyId]);
+
   const roomSessionRecoveryPromiseRef = useRef<Promise<void> | null>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
@@ -343,6 +357,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     try {
       await recovery;
       return componentMountedRef.current
+        && latestReplyId.current === replyId
         && attachmentRoomIdRef.current === requestRoomId
         && attachmentRoomGenerationRef.current === requestRoomGeneration;
     } catch (error) {
@@ -366,7 +381,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         }
       }
     }
-  }, [canUseRetainedRoomAccess, ensureRoomSessionReady, isRoomSessionReady, roomId, showPersistentError, t]);
+  }, [canUseRetainedRoomAccess, ensureRoomSessionReady, isRoomSessionReady, replyId, roomId, showPersistentError, t]);
 
   // Picker, paste and send can run before the next render. Keep one synchronous snapshot.
   const updateAttachments = useCallback((next: AttachmentDraft[]) => {
@@ -757,12 +772,12 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       const saved = await sendSticker(stickerId, requestRoomId, username, avatar, replyToMessage?.id, clientMessageId);
       if (!isRequestRoomCurrent()) return;
       onOptimisticMessageSaved?.(clientMessageId, saved);
-      onCancelReply();
+      clearSubmittedReply();
     } catch (error) {
       if (!isRequestRoomCurrent()) return;
       onOptimisticMessageFailed?.(clientMessageId, getErrorMessage(error, t('failedToSendSticker')));
     }
-  }, [avatarColor, avatarText, buildOptimisticStickerMessage, canPost, canUseRetainedRoomAccess, ensureRoomOperationReady, isAIInputLocked, isSending, onCancelReply, onOptimisticMessage, onOptimisticMessageFailed, onOptimisticMessageSaved, postingClosedMessage, pushRecent, replyToMessage, roomId, showTransientError, t, username]);
+  }, [avatarColor, avatarText, buildOptimisticStickerMessage, canPost, canUseRetainedRoomAccess, ensureRoomOperationReady, isAIInputLocked, isSending, clearSubmittedReply, onOptimisticMessage, onOptimisticMessageFailed, onOptimisticMessageSaved, postingClosedMessage, pushRecent, replyToMessage, roomId, showTransientError, t, username]);
 
   const clearEditorImmediately = useCallback((options: { blur?: boolean } = {}) => {
     if (editorRef.current) {
@@ -851,9 +866,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     // If the draft changed while offline, leave it for the next explicit send.
     if (!isRoomSessionReady && agentAction !== 'stop' && (
       drafts !== attachmentDraftsRef.current || prompt !== buildAIPrompt(parseEditorContent())
+      || (isCodeAgentRoom && reviewComments !== latestReviewComments.current)
     )) return;
-    if (agentAction !== 'stop' && drafts.length && !hasMessageContent(latestContentItems)
-      && !drafts.some(draft => draft.kind === 'image') && !reviewComments.length) {
+    if (agentAction !== 'stop' && drafts.some(draft => draft.kind !== 'image')) {
       showTransientError(t('aiImageAttachmentsOnly'));
       return;
     }
@@ -901,13 +916,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             codexServiceTier: codexRunSettings.serviceTier,
           }
         : {};
-      const images = drafts.filter(draft => draft.kind === 'image');
+      const images = drafts;
       if (!isCodeAgentRoom && images.length && aiModels.find(model => model.id === aiRequestSettings.model)?.supportsImages === false) {
         showTransientError(t('aiChooseImageModel'));
         return;
       }
+      // The accompanying prompt carries the manual quote, just like a caption.
       const imageMessageIds = images.length
-        ? (await startMediaUploadBatch(images, avatar, replyToMessage)).map(message => message.id)
+        ? (await startMediaUploadBatch(images, avatar, null)).map(message => message.id)
         : [];
       // Navigation or revoked access during upload invalidates this composer.
       if (!isRequestRoomCurrent()) return;
@@ -948,7 +964,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         if (reviewComments.length > 0) {
           onClearReviewComments?.();
         }
-        onCancelReply();
+        clearSubmittedReply();
         return;
       }
 
@@ -990,7 +1006,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       if (aiError) {
         showPersistentError(aiError);
       }
-      onCancelReply();
+      clearSubmittedReply();
 
     } catch (error) {
       if (!isRequestRoomCurrent()) return;
@@ -1061,7 +1077,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       onOptimisticMessage?.(optimisticMessage);
       const completeDraftSend = beginDraftSend(clientMessageId);
       clearEditorImmediately();
-      onCancelReply();
+      clearSubmittedReply();
 
       sendMessage(singleTextItem.content, textSendRoomId, 'text', username, avatar, replyToMessage?.id, clientMessageId)
         .then((savedMessage) => {
@@ -1135,7 +1151,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       }
 
       clearEditorImmediately();
-      onCancelReply();
+      clearSubmittedReply();
       void mediaPromise.catch(error => {
         console.error('Error sending media batch:', error);
         if (isSubmitRoomCurrent()) {
@@ -1466,7 +1482,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       resetVoiceDraft();
       setVoiceWorkflow('choice');
       setVoiceModeRoomId(null);
-      onCancelReply();
+      clearSubmittedReply();
       restoreEditorSnapshot();
     } catch {
       if (!isRequestRoomCurrent() || controller.signal.aborted) return;
@@ -1479,7 +1495,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         setIsSending(false);
       }
     }
-  }, [avatarColor, avatarText, canPost, canUseRetainedRoomAccess, ensureRoomOperationReady, isSending, onCancelReply, postingClosedMessage, recordedVoiceBlob, recordedVoiceDuration, replyToMessage?.id, resetVoiceDraft, restoreEditorSnapshot, roomId, showPersistentError, showTransientError, t, username]);
+  }, [avatarColor, avatarText, canPost, canUseRetainedRoomAccess, ensureRoomOperationReady, isSending, clearSubmittedReply, postingClosedMessage, recordedVoiceBlob, recordedVoiceDuration, replyToMessage?.id, resetVoiceDraft, restoreEditorSnapshot, roomId, showPersistentError, showTransientError, t, username]);
 
   // Release the mic stream / transcription session if unmounted mid-recording.
   useEffect(() => {

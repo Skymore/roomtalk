@@ -174,6 +174,19 @@ describe('MessageItem replies', () => {
     expect(screen.queryByRole('menuitem', { name: /replyToMessage|copy/ })).toBeNull();
   });
 
+  it.each(['pending', 'failed'] as const)('keeps Reply visible but unavailable for a %s local message until saved', state => {
+    const onReply = vi.fn();
+    const props = { roomPermissions: null, onStartEdit: vi.fn(), onDeleteMessage: vi.fn(), onReply };
+    const { rerender } = render(<MessageItem {...props} message={{ ...message, id: 'temp-local', deliveryStatus: state }} />);
+    const reply = screen.getByRole('button', { name: 'replyToMessage' }) as HTMLButtonElement;
+    expect(reply.disabled).toBe(true);
+    fireEvent.click(reply);
+    expect(onReply).not.toHaveBeenCalled();
+    rerender(<MessageItem {...props} message={message} />);
+    fireEvent.click(screen.getByRole('button', { name: 'replyToMessage' }));
+    expect(onReply).toHaveBeenCalledWith(message);
+  });
+
   it('shows the quoted text as a link without a redundant sender line', () => {
     const onReply = vi.fn();
     const onJumpToMessage = vi.fn();
