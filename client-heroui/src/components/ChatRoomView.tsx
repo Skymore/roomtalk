@@ -113,6 +113,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     <div className="flex h-full min-h-0 w-full flex-1 flex-col bg-[#f5f4ed] dark:bg-[#141413]">
       <ChatHeader
         roomTools={<div ref={setRoomTools} className="flex items-center" />}
+        onHistoryReply={setReplyToMessage}
         currentRoom={currentRoom}
         memberCount={memberCount}
         isRestoringRoom={isRestoringRoom}

@@ -2134,6 +2134,20 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
     }
   }
 
+  async readMessageDates(roomId: string, timeZone: string) {
+    const format = new Intl.DateTimeFormat('sv-SE', { timeZone });
+    const messages = await this.readMessagesByRoom(roomId);
+    return [...new Set(messages.map(message => format.format(new Date(message.timestamp))))].sort();
+  }
+
+  async readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
+    const format = new Intl.DateTimeFormat('sv-SE', { timeZone });
+    const messages = await this.readMessagesByRoom(roomId);
+    return messages.map((message, index) => ({ ...message, position: message.position ?? index }))
+      .filter(message => message.position > after && format.format(new Date(message.timestamp)) === date)
+      .slice(0, limit);
+  }
+
   async readMessagePageByRoom(roomId: string, options: RoomMessagePageOptions = {}) {
     const limit = normalizeMessagePageLimit(options.limit);
 

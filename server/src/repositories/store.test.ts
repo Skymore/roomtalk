@@ -263,6 +263,8 @@ const audioTranscription = (overrides: Partial<AudioTranscriptionRecord> = {}): 
 });
 
 const durableMediaAssetStubs = () => ({
+  async readMessageDates() { return []; },
+  async readMessagesOnDate() { return []; },
   async appendMediaMessageWithAsset(newMessage: Message, asset: MediaAsset) {
     return {
       room: room(),
@@ -383,6 +385,8 @@ describe('CompositeRoomStore', () => {
       async saveMessageHistory(_roomId: string, _messages: Message[]) { calls.push('durable.saveMessageHistory'); return room(); },
       async clearRoomMessages(_roomId: string) { calls.push('durable.clearRoomMessages'); return 1; },
       async readMessagesByRoom(_roomId: string) { calls.push('durable.readMessagesByRoom'); return [message()]; },
+      async readMessageDates() { calls.push('durable.readMessageDates'); return ['2026-05-03']; },
+      async readMessagesOnDate() { calls.push('durable.readMessagesOnDate'); return [message()]; },
       async readMessagePageByRoom(_roomId: string) { calls.push('durable.readMessagePageByRoom'); return { roomId: 'room-1', messages: [message()], hasMore: false }; },
       async saveMediaAsset(asset: MediaAsset) { calls.push('durable.saveMediaAsset'); return asset; },
       async replaceMessageMediaAsset(roomId: string, messageId: string, asset: MediaAsset) {
@@ -554,6 +558,8 @@ describe('CompositeRoomStore', () => {
     assert.deepEqual(await store.saveMessageHistory('room-1', [message()]), room());
     assert.equal(await store.clearRoomMessages('room-1'), 1);
     assert.deepEqual(await store.readMessagesByRoom('room-1'), [message()]);
+    assert.deepEqual(await store.readMessageDates('room-1', 'UTC'), ['2026-05-03']);
+    assert.deepEqual(await store.readMessagesOnDate('room-1', 'UTC', '2026-05-03', -1, 81), [message()]);
     assert.deepEqual(await store.readMessagePageByRoom('room-1'), { roomId: 'room-1', messages: [message()], hasMore: false });
     assert.deepEqual(await store.saveMediaAsset(mediaAsset()), mediaAsset());
     assert.deepEqual(await store.replaceMessageMediaAsset('room-1', 'message-1', mediaAsset()), {
@@ -743,6 +749,8 @@ describe('CompositeRoomStore', () => {
       'durable.saveMessageHistory',
       'durable.clearRoomMessages',
       'durable.readMessagesByRoom',
+      'durable.readMessageDates',
+      'durable.readMessagesOnDate',
       'durable.readMessagePageByRoom',
       'durable.saveMediaAsset',
       'durable.replaceMessageMediaAsset',

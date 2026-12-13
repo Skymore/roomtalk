@@ -1963,6 +1963,17 @@ export const getMediaThumbnailUrl = async (params: {
   };
 };
 
+export const getRoomCalendar = async (roomId: string, signal: AbortSignal, date?: string, after?: number) => {
+  const query = new URLSearchParams({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  if (date) query.set('date', date);
+  if (after !== undefined) query.set('after', String(after));
+  const response = await fetch(apiPath(`/api/rooms/${encodeURIComponent(roomId)}/message-calendar?${query}`), {
+    headers: clientAuthHeaders(), cache: 'no-store', signal,
+  });
+  if (!response.ok) throw new Error(await parseApiError(response, 'Failed to load room history'));
+  return response.json() as Promise<{ dates: string[] } | { messages: Message[]; next: number | null }>;
+};
+
 export const getRoomMessagesForExport = async (roomId: string): Promise<Message[]> => {
   const response = await fetch(apiPath(`/api/rooms/${encodeURIComponent(roomId)}/messages`), {
     cache: 'no-store',

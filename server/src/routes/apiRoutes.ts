@@ -1365,6 +1365,47 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
     }
   });
 
+  app.get('/api/rooms/:roomId/message-calendar', async (req: Request, res: Response) => {
+    const { roomId } = req.params;
+    const clientId = getQueryClientId(req);
+    if (!clientId) return res.status(403).json({ error: 'Not authorized to access this room' });
+    try {
+      if (!(await authorizeClientRequest(req, res, clientId, 'GET /api/rooms/:roomId/message-calendar'))) return;
+      if (!(await hasRoomAccess(store, roomId, clientId))) {
+        return res.status(403).json({ error: 'Not authorized to access this room' });
+      }
+
+      const { timeZone, date, after } = req.query;
+      if (typeof timeZone !== 'string' || !timeZone || /^[+-]/.test(timeZone)) {
+        return res.status(400).json({ error: 'Invalid time zone' });
+      }
+      let zone: string;
+      try {
+        zone = new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
+      } catch {
+        return res.status(400).json({ error: 'Invalid time zone' });
+      }
+
+      res.set('Cache-Control', 'private, no-store');
+      if (date === undefined) {
+        return res.json({ dates: await store.readMessageDates(roomId, zone) });
+      }
+      if (typeof date !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)
+        || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+        return res.status(400).json({ error: 'Invalid date' });
+      }
+      if (after !== undefined && (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)))) {
+        return res.status(400).json({ error: 'Invalid position' });
+      }
+      const limit = 80;
+      const messages = await store.readMessagesOnDate(roomId, zone, date, Number(after ?? -1), limit + 1);
+      return res.json({ messages: messages.slice(0, limit), next: messages.length > limit ? messages[limit - 1].position : null });
+    } catch (error) {
+      routeLogger.error('Failed to read room message calendar', { error, roomId });
+      return res.status(500).json({ error: 'Failed to load room history' });
+    }
+  });
+
   app.get('/api/rooms/:roomId/messages', async (req: Request, res: Response) => {
     const { roomId } = req.params;
     if (!roomId) {

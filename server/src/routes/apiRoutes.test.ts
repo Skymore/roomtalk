@@ -250,6 +250,17 @@ async function createTestServer(overrides: {
     clientAuthTokens: new Map<string, ClientAuthTokenRecord>(),
     accountRoles: new Map<string, Set<'admin'>>(),
     nicknames: new Map<string, string>(),
+    async readMessageDates(roomId: string, timeZone: string) {
+      assert.equal(roomId, 'room-1');
+      assert.equal(timeZone, 'America/Los_Angeles');
+      return ['2026-05-02'];
+    },
+    async readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
+      assert.equal(roomId, 'room-1');
+      assert.equal(timeZone, 'America/Los_Angeles');
+      assert.equal(date, '2026-05-02');
+      return this.messages.filter(message => message.position! > after).slice(0, limit);
+    },
     async readMessagesByRoom(roomId: string, messageIds?: string[]) {
       return this.messages.filter(message => message.roomId === roomId && (!messageIds || messageIds.includes(message.id)));
     },
@@ -2808,6 +2819,26 @@ describe('API routes', () => {
 
     const getResponse = await fetch(`${server.baseUrl}/api/media/local-objects/${encodedObjectKey}`);
     assert.equal(getResponse.status, 404);
+  });
+
+  it('protects the message calendar, validates dates and pages through one day', async () => {
+    const path = server.baseUrl + '/api/rooms/room-1/message-calendar?clientId=client-2&timeZone=';
+    const url = path + 'America%2FLos_Angeles';
+    assert.equal((await fetch(url)).status, 403);
+    assert.equal((await fetch(url + '&date=2026-05-02')).status, 403);
+    server.store.members.add('room-1:client-2');
+    assert.equal((await fetch(path + 'invalid')).status, 400);
+    assert.equal((await fetch(url + '&date=2026-02-30')).status, 400);
+    assert.equal((await fetch(url + '&date=2026-05-02&after=-4')).status, 400);
+    const index = await fetch(url);
+    assert.equal(index.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await index.json(), { dates: ['2026-05-02'] });
+    server.store.messages = Array.from({ length: 81 }, (_, position) => sampleMessage({ position, id: String(position) }));
+    const first = await (await fetch(url + '&date=2026-05-02')).json();
+    assert.equal(first.messages.length, 80);
+    assert.equal(first.next, 79);
+    const second = await (await fetch(url + '&date=2026-05-02&after=' + first.next)).json();
+    assert.deepEqual(second, { messages: [server.store.messages[80]], next: null });
   });
 
   it('returns paginated image and video history beyond six months for a room', async () => {

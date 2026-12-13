@@ -882,6 +882,8 @@ export interface DurableRoomStore {
   clearRoomMessages(roomId: string): Promise<number>;
   readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string): Promise<Message | null>;
   readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]>;
+  readMessageDates(roomId: string, timeZone: string): Promise<string[]>;
+  readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number): Promise<Message[]>;
   readMessagePageByRoom(roomId: string, options?: RoomMessagePageOptions): Promise<RoomMessagePage>;
   readRoomSnapshot?(roomId: string, options?: RoomMessagePageOptions): Promise<RoomSnapshot>;
   readRoomEvents?(roomId: string, options: RoomEventPageOptions): Promise<RoomEventPage>;
@@ -1479,6 +1481,14 @@ export class CompositeRoomStore implements RoomStore {
       });
     }
     return messages;
+  }
+
+  readMessageDates(roomId: string, timeZone: string) {
+    return this.durableStore.readMessageDates(roomId, timeZone);
+  }
+
+  readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
+    return this.durableStore.readMessagesOnDate(roomId, timeZone, date, after, limit);
   }
 
   readMessagePageByRoom(roomId: string, options?: RoomMessagePageOptions) {

@@ -250,6 +250,27 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     assert.deepEqual(await store.readSavedRoomsByUser('reader'), []);
   });
 
+  it('reads local chat days across the repeated daylight-saving hour without mixing rooms', async () => {
+    const id = 'calendar';
+    const zone = 'America/Los_Angeles';
+    assert.ok(await store.saveRoom(room(id)));
+    assert.ok(await store.saveRoom(room('another')));
+    assert.ok(await store.appendMessage(message('another', 'unrelated')));
+    for (const [key, timestamp] of [
+      ['before', '2026-11-01T06:59:59.000Z'],
+      ['first', '2026-11-01T08:30:00.000Z'],
+      ['second', '2026-11-01T09:30:00.000Z'],
+      ['late', '2026-11-02T07:59:59.000Z'],
+      ['after', '2026-11-02T08:00:00.000Z'],
+    ]) assert.ok(await store.appendMessage(message(id, key, { timestamp })));
+    assert.deepEqual(await store.readMessageDates(id, zone), ['2026-10-31', '2026-11-01', '2026-11-02']);
+    const page = await store.readMessagesOnDate(id, zone, '2026-11-01', -1, 2);
+    assert.deepEqual(page.map(m => m.id), ['first', 'second']);
+    const rest = await store.readMessagesOnDate(id, zone, '2026-11-01', page[1].position!, 2);
+    assert.deepEqual(rest.map(m => m.id), ['late']);
+    assert.deepEqual(await store.readMessagesOnDate(id, zone, '2026-10-30', -1, 2), []);
+  });
+
   it('builds one repeatable snapshot boundary and drops the retired version columns', async () => {
     const roomId = 'event-snapshot-room';
     assert.ok(await store.saveRoom(room(roomId)));

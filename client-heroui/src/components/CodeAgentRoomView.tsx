@@ -501,6 +501,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
     </header>
   ) : (
     <ChatHeader
+      onHistoryReply={setReplyToMessage}
       currentRoom={currentRoom}
       memberCount={memberCount}
       isRestoringRoom={isRestoringRoom}

@@ -42,8 +42,8 @@ interface MessageItemProps {
   senderRole?: RoomMemberRole | null;
   senderDisplayId?: string;
   aiRequestRoomKind?: AIRequestRoomKind;
-  onStartEdit: (messageId: string) => void;
-  onDeleteMessage: (messageId: string) => void;
+  onStartEdit?: (messageId: string) => void;
+  onDeleteMessage?: (messageId: string) => void;
   onSetReaction?: (messageId: string, reaction: MessageReactionType | null) => void;
   onEditQueuedMessage?: (messageId: string) => void;
   onSteerQueuedMessage?: (messageId: string) => void;
@@ -392,8 +392,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const canBeEdited = isText || (message.messageType === 'ai' && message.status !== 'streaming');
   const sentAt = Date.parse(message.timestamp);
   const isWithinMutationWindow = Number.isFinite(sentAt) && Date.now() - sentAt <= 24 * 60 * 60 * 1000;
-  const canEditMessage = !isInteractionDisabled && !isQueuedInput && canBeEdited && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canEditAnyMessage));
-  const canDeleteMessage = !isInteractionDisabled && !isQueuedInput && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canDeleteAnyMessage));
+  const canEditMessage = onStartEdit && !isInteractionDisabled && !isQueuedInput && canBeEdited && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canEditAnyMessage));
+  const canDeleteMessage = onDeleteMessage && !isInteractionDisabled && !isQueuedInput && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canDeleteAnyMessage));
   const { t, i18n } = useTranslation();
   const assistantName = isAI ? getCodeAgentAssistantDisplayName(message.username) : undefined;
   const namedAssistant = assistantName && assistantName !== 'AI Assistant' && assistantName !== t('aiAssistantName');
@@ -1582,7 +1582,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   </Button>
                 </Tooltip>
               )}
-              <Dropdown placement="top-end" shouldCloseOnScroll={false}>
+              {(onStartEdit || onDeleteMessage || onSetReaction || onRefreshAI) && <Dropdown placement="top-end" shouldCloseOnScroll={false}>
                 <DropdownTrigger>
                   <Button
                     isIconOnly
@@ -1609,7 +1609,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                     <DropdownItem
                       key="edit"
                       startContent={<Icon icon="lucide:pencil" />}
-                      onPress={() => onStartEdit(message.id)}
+                      onPress={() => onStartEdit?.(message.id)}
                     >
                       {t('editMessage')}
                     </DropdownItem>
@@ -1647,13 +1647,13 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                       color="danger"
                       className="text-danger"
                       startContent={<Icon icon="lucide:trash-2" />}
-                      onPress={() => onDeleteMessage(message.id)}
+                      onPress={() => onDeleteMessage?.(message.id)}
                     >
                       {t('deleteMessage')}
                     </DropdownItem>
                   ) : null}
                 </DropdownMenu>
-              </Dropdown>
+              </Dropdown>}
               {speech.error && <span role="alert" className="text-xs text-danger">{t(`readAloudError_${speech.error}`)}</span>}
             </div>
         </div>

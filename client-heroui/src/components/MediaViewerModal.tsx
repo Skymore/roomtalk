@@ -2119,6 +2119,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
     <div
       ref={dialogRef}
       role="dialog"
+      data-react-aria-top-layer="true"
       aria-modal="true"
       aria-label={title}
       tabIndex={-1}

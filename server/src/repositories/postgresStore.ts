@@ -3146,6 +3146,25 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
+  async readMessageDates(roomId: string, timeZone: string) {
+    const result = await this.pool.query<{ day: string }>(
+      `SELECT DISTINCT to_char(timestamp AT TIME ZONE $2, 'YYYY-MM-DD') AS day
+       FROM room_messages WHERE room_id = $1 ORDER BY day`,
+      [roomId, timeZone]
+    );
+    return result.rows.map(row => row.day);
+  }
+
+  async readMessagesOnDate(roomId: string, timeZone: string, date: string, after: number, limit: number) {
+    const result = await this.pool.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} FROM room_messages
+       WHERE room_id = $1 AND position > $4 AND (timestamp AT TIME ZONE $2)::date = $3::date
+       ORDER BY position LIMIT $5`,
+      [roomId, timeZone, date, after, limit]
+    );
+    return this.attachMediaAssetsWithQueryable(this.pool, roomId, result.rows.map(mapMessage));
+  }
+
   async readMessagePageByRoom(roomId: string, options: RoomMessagePageOptions = {}) {
     try {
       return await this.readMessagePageWithQueryable(this.pool, roomId, options);
