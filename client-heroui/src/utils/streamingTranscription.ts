@@ -23,8 +23,11 @@ export interface StreamingTranscriber {
 export async function startStreamingTranscription(
   stream: MediaStream,
   onTranscript: (text: string) => void,
+  signal?: AbortSignal,
 ): Promise<StreamingTranscriber> {
   const { token } = await createTranscriptionToken();
+  // The user may have cancelled or switched rooms while waiting for a token.
+  signal?.throwIfAborted();
 
   const params = new URLSearchParams({
     sample_rate: String(TARGET_SAMPLE_RATE),
@@ -73,6 +76,7 @@ export async function startStreamingTranscription(
     let settled = false;
     const cleanup = () => {
       window.clearTimeout(timeout);
+      signal?.removeEventListener('abort', handleAbort);
       ws.removeEventListener('open', handleOpen);
       ws.removeEventListener('error', handleError);
       ws.removeEventListener('close', handleClose);
@@ -83,6 +87,7 @@ export async function startStreamingTranscription(
       cleanup();
       fn();
     };
+    const handleAbort = () => settle(() => reject(signal?.reason));
     const handleOpen = () => {
       if (import.meta.env.DEV) {
         console.info('[VoiceToText] AssemblyAI websocket opened');
@@ -99,6 +104,7 @@ export async function startStreamingTranscription(
       settle(() => reject(new Error('Timed out connecting to voice transcription')));
     }, TRANSCRIPTION_WS_OPEN_TIMEOUT_MS);
 
+    signal?.addEventListener('abort', handleAbort);
     ws.addEventListener('open', handleOpen);
     ws.addEventListener('error', handleError);
     ws.addEventListener('close', handleClose);
@@ -126,6 +132,8 @@ export async function startStreamingTranscription(
 
   try {
     await opened;
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', stop);
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     audioContext = new AudioCtx();
     source = audioContext.createMediaStreamSource(stream);
@@ -150,6 +158,7 @@ export async function startStreamingTranscription(
     processor.connect(audioContext.destination);
     if (audioContext.state === 'suspended') {
       await audioContext.resume();
+      signal?.throwIfAborted();
     }
 
     return { stop, getText: () => fullText };
@@ -157,5 +166,7 @@ export async function startStreamingTranscription(
     // No transcriber has been returned yet, so startup owns the partial resources.
     await stop();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', stop);
   }
 }

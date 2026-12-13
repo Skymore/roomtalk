@@ -1018,6 +1018,21 @@ describe('socket message acknowledgement helpers', () => {
     await expect(getClientAccountStatus()).rejects.toThrow('Authentication service temporarily unavailable');
   });
 
+  it('passes a voice draft ID to the completion request after the audio PUT', async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ assetId: 'clip-id', uploadUrl: '/api/media/local-objects/clip', objectKey: 'audio/clip' }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json(message({ clientMessageId: 'voice-id', messageType: 'media' })));
+    await uploadMediaMessage({
+      file: new Blob(['audio'], { type: 'audio/mp4' }),
+      roomId: 'room-1', kind: 'audio', clientMessageId: 'voice-id', durationMs: 3500,
+    });
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/media/uploads/clip-id/complete');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({
+      clientMessageId: 'voice-id', roomId: 'room-1', kind: 'audio', durationMs: 3500,
+    });
+  });
+
   it('uploads media objects through relative local media URLs', async () => {
     const onUploadAllocated = vi.fn();
     const savedMessage = message({

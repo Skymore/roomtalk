@@ -210,6 +210,7 @@ const installVoiceRecordingMocks = () => {
     getTracks: () => [{ stop: trackStop }],
   };
 
+  const recorders: FakeMediaRecorder[] = [];
   class FakeMediaRecorder {
     static isTypeSupported = vi.fn(() => true);
 
@@ -220,6 +221,7 @@ const installVoiceRecordingMocks = () => {
 
     constructor(_stream: unknown, options?: { mimeType?: string }) {
       this.mimeType = options?.mimeType || 'audio/webm';
+      recorders.push(this);
     }
 
     start() {
@@ -250,7 +252,7 @@ const installVoiceRecordingMocks = () => {
     value: vi.fn(),
   });
 
-  return { trackStop };
+  return { trackStop, recorders };
 };
 
 describe('MessageInput optimistic send flow', () => {
@@ -1340,6 +1342,116 @@ describe('MessageInput optimistic send flow', () => {
       replyToMessageId: undefined,
     });
     expect(socketMocks.uploadMediaMessage.mock.calls[0][0].file).toBeInstanceOf(Blob);
+  });
+
+  it('returns directly to the keyboard and restores the draft when switching during recording', async () => {
+    const { trackStop, recorders } = installVoiceRecordingMocks();
+    const rendered = renderMessageInput();
+    setEditorText(rendered.editor, 'keep this draft');
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    fireEvent.click(screen.getByText('recordVoice'));
+    await waitFor(() => expect(recorders[0]?.state).toBe('recording'));
+    fireEvent.click(screen.getByLabelText('keyboardInput'));
+    expect(trackStop).toHaveBeenCalled();
+    const editor = screen.getByTestId('message-editor');
+    await waitFor(() => expect(editor.textContent).toBe('keep this draft'));
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('aborts a pending voice-to-text connection when changing rooms', async () => {
+    installVoiceRecordingMocks();
+    const start = streamingTranscriptionMocks.startStreamingTranscription;
+    start.mockReturnValueOnce(new Promise(() => {}));
+    const rendered = renderMessageInput();
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    fireEvent.click(screen.getByText('voiceToText'));
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    const signal = start.mock.calls[0][2] as AbortSignal;
+    rendered.rerender(<MessageInput {...rendered.props} roomId="room-2" />);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('keeps the pending audio preview when Stop is tapped twice before the recorder flushes', async () => {
+    const { recorders } = installVoiceRecordingMocks();
+    renderMessageInput();
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    fireEvent.click(screen.getByText('recordVoice'));
+    await waitFor(() => expect(recorders[0]?.state).toBe('recording'));
+    const recorder = recorders[0];
+    const flush = recorder.stop.bind(recorder);
+    recorder.stop = () => { recorder.state = 'inactive'; };
+    fireEvent.click(screen.getByText('stopRecording'));
+    fireEvent.click(screen.getByText('stopRecording'));
+    act(flush);
+    expect(screen.getByText('doNotSend')).toBeTruthy();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a preview when the browser stops the microphone before the time limit', async () => {
+    vi.useFakeTimers();
+    const { recorders } = installVoiceRecordingMocks();
+    renderMessageInput();
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    await act(async () => { fireEvent.click(screen.getByText('recordVoice')); });
+    act(() => recorders[0].stop());
+    expect(screen.getByText('doNotSend')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(screen.getByText('doNotSend')).toBeTruthy();
+  });
+
+  it('does not upload a discarded preview after room recovery completes', async () => {
+    installVoiceRecordingMocks();
+    let resume!: () => void;
+    const ensureRoomSessionReady = vi.fn(() => new Promise<void>(resolve => { resume = resolve; }));
+    renderMessageInput({ isRoomSessionReady: false, canUseRetainedRoomAccess: true, ensureRoomSessionReady });
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    fireEvent.click(screen.getByText('recordVoice'));
+    await waitFor(() => expect(screen.getByText('stopRecording')).toBeTruthy());
+    fireEvent.click(screen.getByText('stopRecording'));
+    fireEvent.click(await screen.findByText('send'));
+    expect(ensureRoomSessionReady).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText('doNotSend'));
+    expect(screen.getByTestId('message-editor')).toBeTruthy();
+    await act(async () => resume());
+    expect(socketMocks.uploadMediaMessage).not.toHaveBeenCalled();
+  });
+
+  it('reuses the recording message ID across an uncertain upload and assigns a new one on the next clip', async () => {
+    installVoiceRecordingMocks();
+    socketMocks.uploadMediaMessage.mockRejectedValueOnce(new Error('response lost'));
+    renderMessageInput();
+    const record = async () => {
+      fireEvent.click(screen.getByLabelText('voiceInput'));
+      fireEvent.click(screen.getByText('recordVoice'));
+      await waitFor(() => expect(screen.getByText('stopRecording')).toBeTruthy());
+      fireEvent.click(screen.getByText('stopRecording'));
+      fireEvent.click(await screen.findByText('send'));
+    };
+    await record();
+    await screen.findByText('errorSendingMessage');
+    fireEvent.click(screen.getByText('send'));
+    await screen.findByTestId('message-editor');
+    await record();
+    await screen.findByTestId('message-editor');
+    const ids = socketMocks.uploadMediaMessage.mock.calls.map(([options]) => options.clientMessageId);
+    expect(ids).toEqual([expect.any(String), expect.any(String), expect.any(String)]);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[1]);
+  });
+
+  it('removes the failed voice send alert when the same recording succeeds on retry', async () => {
+    installVoiceRecordingMocks();
+    socketMocks.uploadMediaMessage.mockRejectedValueOnce(new Error('offline'));
+    renderMessageInput();
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    fireEvent.click(screen.getByText('recordVoice'));
+    await waitFor(() => expect(screen.getByText('stopRecording')).toBeTruthy());
+    fireEvent.click(screen.getByText('stopRecording'));
+    fireEvent.click(await screen.findByText('send'));
+    await screen.findByText('errorSendingMessage');
+    fireEvent.click(screen.getByText('send'));
+    await screen.findByTestId('message-editor');
+    expect(screen.queryByText('errorSendingMessage')).toBeNull();
   });
 
   it('restores the destination draft when switching rooms from voice mode', async () => {

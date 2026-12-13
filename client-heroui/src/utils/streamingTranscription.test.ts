@@ -5,7 +5,7 @@ import { startStreamingTranscription } from './streamingTranscription';
 
 vi.mock('./socket', () => ({ createTranscriptionToken: async () => ({ token: 'test' }) }));
 
-const setup = async () => {
+const setup = async (controller?: AbortController, cancelDuringToken = false) => {
   vi.useFakeTimers();
   const onTranscript = vi.fn();
   const source = { connect: vi.fn(), disconnect: vi.fn() };
@@ -42,7 +42,8 @@ const setup = async () => {
     close = closeContext;
     resume = resume;
   });
-  const pending = startStreamingTranscription({} as MediaStream, onTranscript);
+  const pending = startStreamingTranscription({} as MediaStream, onTranscript, controller?.signal);
+  if (cancelDuringToken) controller?.abort();
   await Promise.resolve();
   return { socket, onTranscript, pending, processor, source, closeContext, resume };
 };
@@ -51,6 +52,21 @@ describe('streaming transcription lifecycle', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('does not open a socket when cancelled while the token is pending', async () => {
+    const { socket, pending } = await setup(new AbortController(), true);
+    expect(socket).toBeUndefined();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('closes the connecting socket when cancelled before the open event', async () => {
+    const controller = new AbortController();
+    const { socket, pending } = await setup(controller);
+    controller.abort();
+    await Promise.resolve();
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('closes a connection that times out before opening', async () => {

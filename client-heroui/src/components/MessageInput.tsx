@@ -165,7 +165,6 @@ const getTranscriptionErrorKey = (error: unknown) => {
 
 type VoiceWorkflow = 'choice' | 'recording-voice' | 'recording-transcript' | 'voice-preview';
 type VoiceRecordingIntent = 'voice' | 'transcript';
-type VoiceStopAction = 'preview' | 'insert' | 'cancel';
 export const MessageInput: React.FC<MessageInputProps> = ({
   settingsCostRef,
   roomId,
@@ -265,13 +264,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordingSecondsRef = useRef(0);
   const recordingSessionRef = useRef(0);
-  const recordingIntentRef = useRef<VoiceRecordingIntent>('voice');
-  const recordingStopActionRef = useRef<VoiceStopAction>('cancel');
+  const voiceDraftIdRef = useRef<string | null>(null);
   const recordingMimeTypeRef = useRef('audio/webm');
   const voiceEditorSnapshotRef = useRef('');
   const recordedVoiceUrlRef = useRef<string | null>(null);
   const voiceUploadAbortControllerRef = useRef<AbortController | null>(null);
   const transcriberRef = useRef<StreamingTranscriber | null>(null);
+  const transcriptionStartupRef = useRef<AbortController | null>(null);
   const recognizedTextRef = useRef('');
   const MAX_RECORDING_SECONDS = 60;
 
@@ -389,6 +388,37 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     setAttachmentDrafts(next);
   }, []);
 
+  const clearRecordingTimer = useCallback(() => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+  }, []);
+
+  // Cancellation must detach the final data and stop events before stopping
+  // the recorder. They can arrive after the user starts a different recording.
+  const releaseVoiceRecorder = useCallback(() => {
+    recordingSessionRef.current += 1;
+    clearRecordingTimer();
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      if (recorder.state !== 'inactive') {
+        try { recorder.stop(); } catch { /* recorder may already be stopping */ }
+      }
+    }
+    transcriptionStartupRef.current?.abort();
+    transcriptionStartupRef.current = null;
+    transcriberRef.current?.stop().catch(() => { /* ignore */ });
+    transcriberRef.current = null;
+    audioStreamRef.current?.getTracks().forEach(track => track.stop());
+    audioStreamRef.current = null;
+    audioChunksRef.current = [];
+    recognizedTextRef.current = '';
+  }, [clearRecordingTimer]);
+
   React.useLayoutEffect(() => {
     if (attachmentRoomIdRef.current === roomId) return;
     attachmentRoomGenerationRef.current += 1;
@@ -400,30 +430,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     });
     updateAttachments([]);
 
-    // Voice state belongs to the room where recording/upload started. Detach
-    // recorder callbacks before stopping so an old async `onstop` cannot
-    // overwrite the next room's composer state.
-    recordingSessionRef.current += 1;
-    recordingStopActionRef.current = 'cancel';
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = null;
-    }
-    const recorder = mediaRecorderRef.current;
-    mediaRecorderRef.current = null;
-    if (recorder) {
-      recorder.ondataavailable = null;
-      recorder.onstop = null;
-      if (recorder.state !== 'inactive') {
-        try { recorder.stop(); } catch { /* recorder may already be stopping */ }
-      }
-    }
-    transcriberRef.current?.stop().catch(() => { /* ignore */ });
-    transcriberRef.current = null;
-    audioStreamRef.current?.getTracks().forEach(track => track.stop());
-    audioStreamRef.current = null;
-    audioChunksRef.current = [];
-    recognizedTextRef.current = '';
+    releaseVoiceRecorder();
+    voiceDraftIdRef.current = null;
     voiceUploadAbortControllerRef.current?.abort();
     voiceUploadAbortControllerRef.current = null;
     if (recordedVoiceUrlRef.current) {
@@ -455,7 +463,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       editorFocusFrameRef.current = null;
     }
     dismissError();
-  }, [dismissError, roomId, updateAttachments]);
+  }, [dismissError, releaseVoiceRecorder, roomId, updateAttachments]);
 
   const { saveDraft, beginDraftSend } = useRoomTextDraft(clientId, roomId, editorRef, setCurrentInputText);
 
@@ -472,27 +480,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     }
 
     attachmentRoomGenerationRef.current += 1;
-    recordingSessionRef.current += 1;
-    recordingStopActionRef.current = 'cancel';
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = null;
-    }
-    const recorder = mediaRecorderRef.current;
-    mediaRecorderRef.current = null;
-    if (recorder) {
-      recorder.ondataavailable = null;
-      recorder.onstop = null;
-      if (recorder.state !== 'inactive') {
-        try { recorder.stop(); } catch { /* recorder may already be stopping */ }
-      }
-    }
-    transcriberRef.current?.stop().catch(() => { /* ignore */ });
-    transcriberRef.current = null;
-    audioStreamRef.current?.getTracks().forEach(track => track.stop());
-    audioStreamRef.current = null;
-    audioChunksRef.current = [];
-    recognizedTextRef.current = '';
+    releaseVoiceRecorder();
     voiceUploadAbortControllerRef.current?.abort();
     voiceUploadAbortControllerRef.current = null;
     setIsRecording(false);
@@ -516,7 +504,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       window.cancelAnimationFrame(editorFocusFrameRef.current);
       editorFocusFrameRef.current = null;
     }
-  }, [canUseRetainedRoomAccess, roomId]);
+  }, [canUseRetainedRoomAccess, releaseVoiceRecorder, roomId]);
 
   const removeAttachmentDraft = useCallback((id: string) => {
     const drafts = attachmentDraftsRef.current;
@@ -1193,6 +1181,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   };
 
   const resetVoiceDraft = useCallback(() => {
+    voiceDraftIdRef.current = null;
     if (recordedVoiceUrlRef.current) {
       URL.revokeObjectURL(recordedVoiceUrlRef.current);
       recordedVoiceUrlRef.current = null;
@@ -1246,34 +1235,28 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     focusEditorAtEnd(nextText);
   }, [focusEditorAtEnd]);
 
-  const stopVoiceRecording = useCallback((action: VoiceStopAction) => {
-    recordingStopActionRef.current = action;
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = null;
-    }
-
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-      return;
-    }
-
-    recordingSessionRef.current += 1;
-    audioStreamRef.current?.getTracks().forEach(track => track.stop());
-    audioStreamRef.current = null;
-    transcriberRef.current?.stop().catch(() => { /* ignore */ });
-    transcriberRef.current = null;
+  const handleCancelVoiceRecording = useCallback(() => {
+    releaseVoiceRecorder();
     setIsRecording(false);
     setRecordingSeconds(0);
     recordingSecondsRef.current = 0;
     setLiveTranscript('');
     setVoiceWorkflow('choice');
+  }, [releaseVoiceRecorder]);
 
-    if (action === 'insert') {
-      setVoiceModeRoomId(null);
-      insertTranscriptIntoEditor(recognizedTextRef.current.trim());
+  const handleStopVoiceRecording = useCallback(() => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) {
+      // Microphone permission may still be pending.
+      handleCancelVoiceRecording();
+      return;
     }
-  }, [insertTranscriptIntoEditor]);
+    // The recorder becomes inactive before its final data and stop events.
+    // A second Stop must not invalidate the pending preview.
+    if (recorder.state === 'inactive') return;
+    clearRecordingTimer();
+    recorder.stop();
+  }, [clearRecordingTimer, handleCancelVoiceRecording]);
 
   const startVoiceRecording = useCallback(async (intent: VoiceRecordingIntent) => {
     if (!canUseRetainedRoomAccess) return;
@@ -1289,8 +1272,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     resetVoiceDraft();
     recognizedTextRef.current = '';
     audioChunksRef.current = [];
-    recordingIntentRef.current = intent;
-    recordingStopActionRef.current = intent === 'voice' ? 'preview' : 'insert';
     recordingSecondsRef.current = 0;
     setRecordingSeconds(0);
     setLiveTranscript('');
@@ -1322,14 +1303,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
       recorder.onstop = async () => {
-        const action = recordingStopActionRef.current;
-        const stoppedIntent = recordingIntentRef.current;
+        if (recordingSessionRef.current !== sessionId) return;
+        clearRecordingTimer();
+        transcriptionStartupRef.current?.abort();
+        transcriptionStartupRef.current = null;
         const stoppedDuration = Math.max(1, recordingSecondsRef.current);
 
-        const transcriber = recordingSessionRef.current === sessionId ? transcriberRef.current : null;
-        if (transcriberRef.current === transcriber) {
-          transcriberRef.current = null;
-        }
+        const transcriber = transcriberRef.current;
+        transcriberRef.current = null;
         stream.getTracks().forEach(track => track.stop());
         if (audioStreamRef.current === stream) {
           audioStreamRef.current = null;
@@ -1347,13 +1328,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         setRecordingSeconds(0);
         recordingSecondsRef.current = 0;
 
-        if (action === 'cancel') {
-          setLiveTranscript('');
-          setVoiceWorkflow('choice');
-          return;
-        }
-
-        if (stoppedIntent === 'transcript') {
+        if (intent === 'transcript') {
           const text = transcriber?.getText().trim() || recognizedTextRef.current.trim();
           setLiveTranscript('');
           setVoiceWorkflow('choice');
@@ -1370,6 +1345,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         }
 
         const previewUrl = URL.createObjectURL(blob);
+        voiceDraftIdRef.current = createClientMessageId();
         recordedVoiceUrlRef.current = previewUrl;
         setRecordedVoiceBlob(blob);
         setRecordedVoiceUrl(previewUrl);
@@ -1380,17 +1356,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       recorder.start();
       setIsRecording(true);
       recordingTimerRef.current = setInterval(() => {
-        setRecordingSeconds(prev => {
-          const next = prev + 1;
-          recordingSecondsRef.current = next;
-          if (next >= MAX_RECORDING_SECONDS) {
-            stopVoiceRecording(intent === 'voice' ? 'preview' : 'insert');
-          }
-          return next;
-        });
+        const seconds = ++recordingSecondsRef.current;
+        setRecordingSeconds(seconds);
+        if (seconds >= MAX_RECORDING_SECONDS) handleStopVoiceRecording();
       }, 1000);
 
       if (intent === 'transcript') {
+        const startup = new AbortController();
+        transcriptionStartupRef.current = startup;
         const isCurrentTranscription = () => (
           recordingSessionRef.current === sessionId && audioStreamRef.current === stream
         );
@@ -1398,19 +1371,21 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           if (!isCurrentTranscription()) return;
           recognizedTextRef.current = text;
           setLiveTranscript(text);
-        }).then((transcriber) => {
+        }, startup.signal).then((transcriber) => {
           if (isCurrentTranscription()) {
             transcriberRef.current = transcriber;
           } else {
             transcriber.stop().catch(() => { /* ignore */ });
           }
         }).catch((error) => {
-          if (!isCurrentTranscription() || recordingStopActionRef.current === 'cancel') {
+          if (!isCurrentTranscription()) {
             return;
           }
           console.warn('Voice transcription unavailable', error);
           showPersistentError(t(getTranscriptionErrorKey(error)));
-          stopVoiceRecording('cancel');
+          handleCancelVoiceRecording();
+        }).finally(() => {
+          if (transcriptionStartupRef.current === startup) transcriptionStartupRef.current = null;
         });
       }
     } catch {
@@ -1425,22 +1400,15 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       setVoiceWorkflow('choice');
       showTransientError(t('errorMicPermission'));
     }
-  }, [canPost, canUseRetainedRoomAccess, dismissError, insertTranscriptIntoEditor, isRecording, isSending, postingClosedMessage, resetVoiceDraft, showPersistentError, showTransientError, stopVoiceRecording, t]);
-
-  const handleStopVoiceRecording = useCallback(() => {
-    stopVoiceRecording(recordingIntentRef.current === 'voice' ? 'preview' : 'insert');
-  }, [stopVoiceRecording]);
-
-  const handleCancelVoiceRecording = useCallback(() => {
-    stopVoiceRecording('cancel');
-  }, [stopVoiceRecording]);
+  }, [canPost, canUseRetainedRoomAccess, dismissError, insertTranscriptIntoEditor, isRecording, isSending, postingClosedMessage, resetVoiceDraft, showPersistentError, showTransientError, clearRecordingTimer, handleCancelVoiceRecording, handleStopVoiceRecording, t]);
 
   const handleDiscardVoiceDraft = useCallback(() => {
+    dismissError();
     resetVoiceDraft();
     setVoiceWorkflow('choice');
     setVoiceModeRoomId(null);
     restoreEditorSnapshot();
-  }, [resetVoiceDraft, restoreEditorSnapshot]);
+  }, [dismissError, resetVoiceDraft, restoreEditorSnapshot]);
 
   const handleSendVoiceDraft = useCallback(async () => {
     if (!canUseRetainedRoomAccess) return;
@@ -1449,7 +1417,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       return;
     }
 
-    if (!recordedVoiceBlob || isSending) return;
+    const clientMessageId = voiceDraftIdRef.current;
+    if (!recordedVoiceBlob || !clientMessageId || isSending) return;
 
     const requestRoomId = roomId;
     const requestRoomGeneration = attachmentRoomGenerationRef.current;
@@ -1461,14 +1430,17 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     if (!isRequestRoomCurrent()) return;
     if (!(await ensureRoomOperationReady()) || !isRequestRoomCurrent()) return;
 
+    // The user can discard the preview while the room is reconnecting.
+    if (voiceDraftIdRef.current !== clientMessageId || voiceUploadAbortControllerRef.current) return;
+    dismissError();
     const controller = new AbortController();
-    voiceUploadAbortControllerRef.current?.abort();
     voiceUploadAbortControllerRef.current = controller;
     setIsSending(true);
     try {
       const avatar = { text: avatarText, color: avatarColor };
       await uploadMediaMessage({
         file: recordedVoiceBlob,
+        clientMessageId,
         roomId: requestRoomId,
         kind: 'audio',
         mimeType: recordedVoiceBlob.type || recordingMimeTypeRef.current || 'audio/webm',
@@ -1495,26 +1467,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         setIsSending(false);
       }
     }
-  }, [avatarColor, avatarText, canPost, canUseRetainedRoomAccess, ensureRoomOperationReady, isSending, clearSubmittedReply, postingClosedMessage, recordedVoiceBlob, recordedVoiceDuration, replyToMessage?.id, resetVoiceDraft, restoreEditorSnapshot, roomId, showPersistentError, showTransientError, t, username]);
+  }, [avatarColor, avatarText, canPost, canUseRetainedRoomAccess, dismissError, ensureRoomOperationReady, isSending, clearSubmittedReply, postingClosedMessage, recordedVoiceBlob, recordedVoiceDuration, replyToMessage?.id, resetVoiceDraft, restoreEditorSnapshot, roomId, showPersistentError, showTransientError, t, username]);
 
   // Release the mic stream / transcription session if unmounted mid-recording.
   useEffect(() => {
     componentMountedRef.current = true;
     return () => {
       componentMountedRef.current = false;
-      recordingSessionRef.current += 1;
-      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
-      const recorder = mediaRecorderRef.current;
-      mediaRecorderRef.current = null;
-      if (recorder) {
-        recorder.ondataavailable = null;
-        recorder.onstop = null;
-        if (recorder.state !== 'inactive') {
-          try { recorder.stop(); } catch { /* recorder may already be stopping */ }
-        }
-      }
-      transcriberRef.current?.stop().catch(() => { /* ignore */ });
-      audioStreamRef.current?.getTracks().forEach(track => track.stop());
+      releaseVoiceRecorder();
       if (recordedVoiceUrlRef.current) {
         URL.revokeObjectURL(recordedVoiceUrlRef.current);
       }
@@ -1527,24 +1487,18 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
       });
     };
-  }, []);
+  }, [releaseVoiceRecorder]);
 
   const handleToggleVoiceMode = useCallback(() => {
-    if (isRecording) {
-      stopVoiceRecording('cancel');
+    if (isVoiceMode) {
+      handleCancelVoiceRecording();
+      handleDiscardVoiceDraft();
       return;
     }
-
-    if (isVoiceMode) {
-      recordingSessionRef.current += 1;
-      resetVoiceDraft();
-      restoreEditorSnapshot();
-    } else {
-      voiceEditorSnapshotRef.current = currentInputText;
-    }
+    voiceEditorSnapshotRef.current = currentInputText;
     setVoiceWorkflow('choice');
-    setVoiceModeRoomId(isVoiceMode ? null : roomId);
-  }, [currentInputText, isRecording, isVoiceMode, resetVoiceDraft, restoreEditorSnapshot, roomId, stopVoiceRecording]);
+    setVoiceModeRoomId(roomId);
+  }, [currentInputText, handleCancelVoiceRecording, handleDiscardVoiceDraft, isVoiceMode, roomId]);
 
   const stageAttachments = (files: File[], source: 'media' | 'file') => {
     if (!canUseRetainedRoomAccess || !canPost) {
