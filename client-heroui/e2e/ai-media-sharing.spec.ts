@@ -108,6 +108,7 @@ test('edits a user message and asks AI against the updated text', async ({ page,
 
   await expectMessage(page, originalText).toHaveCount(0);
   await expectMessage(page, fakeAIResponseText(updatedText)).toBeVisible();
+  await expectMessage(page, fakeAIResponseText(updatedText)).toHaveAttribute('aria-busy', 'false');
 });
 
 test('keeps the photo and question while switching to a vision model', async ({ page, context, request }) => {

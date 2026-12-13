@@ -75,6 +75,7 @@ test('syncs room operations between two active clients without refresh', async (
     await askAI(page, prompt);
     await expectMessage(peerPage, prompt).toBeVisible();
     await expectMessage(peerPage, fakeAIResponseText(prompt)).toBeVisible();
+    await expectMessage(peerPage, fakeAIResponseText(prompt)).toHaveAttribute('aria-busy', 'false');
   } finally {
     await peerContext.close();
   }
@@ -105,6 +106,7 @@ test('shows an in-flight AI response to a client that joins after streaming star
     await expectMessage(peerPage, prompt).toBeVisible();
     await expect(peerPage.getByText('Typing...').first()).toBeVisible();
     await expectMessage(peerPage, fakeAIResponseText(prompt)).toBeVisible();
+    await expectMessage(peerPage, fakeAIResponseText(prompt)).toHaveAttribute('aria-busy', 'false');
   } finally {
     await peerContext.close();
   }

@@ -1924,17 +1924,17 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     );
   });
 
-  it('recovers streaming placeholders only after their owner lease expires', async () => {
+  it('preserves the running server lease across test resets and recovers streams only after expiry', async () => {
     const roomId = 'leased-ai-stream-room';
     const ownerId = 'stream-owner-a';
+    await store.heartbeatAIStreamOwner(ownerId, 'instance-a', '2026-07-21T00:00:00.000Z', 30_000);
+    await store.resetAllDataForTests();
     assert.ok(await store.saveRoom(room(roomId)));
     assert.ok(await store.upsertMessage(withAIStreamRecoveryMetadata(message(roomId, 'streaming-message', {
       messageType: 'ai',
       content: '',
       status: 'streaming',
     }), ownerId)));
-    await store.heartbeatAIStreamOwner(ownerId, 'instance-a', '2026-07-21T00:00:00.000Z', 30_000);
-
     assert.equal(await store.failOrphanedStreamingMessages('Response interrupted.', '2026-07-21T00:00:10.000Z'), 0);
     assert.equal((await store.readMessagesByRoom(roomId))[0]?.status, 'streaming');
 

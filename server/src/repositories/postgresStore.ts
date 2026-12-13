@@ -8067,8 +8067,9 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async resetAllDataForTests(): Promise<void> {
+    // Keep the live server's stream lease. The reconciler can run before its next heartbeat.
     // Lock source tables before the event tables that their write triggers update.
-    await this.pool.query('TRUNCATE ai_stream_owner_leases, github_connections, codex_connections, outbox_events, client_presence_events, guest_ai_usage_events, guest_credit_balances, account_ai_usage_events, assistant_runs, room_ai_cost_totals, audio_transcriptions, pending_media_uploads, media_assets, room_messages, room_saves, room_members, rooms, client_auth_tokens, client_passwords, account_identity_events, account_role_events, account_roles, account_membership_events, account_credit_ledger, account_credit_balances, account_memberships, client_account_links, account_identities, accounts, client_profiles, room_event_pending_changes, room_events, room_event_streams RESTART IDENTITY CASCADE');
+    await this.pool.query('TRUNCATE github_connections, codex_connections, outbox_events, client_presence_events, guest_ai_usage_events, guest_credit_balances, account_ai_usage_events, assistant_runs, room_ai_cost_totals, audio_transcriptions, pending_media_uploads, media_assets, room_messages, room_saves, room_members, rooms, client_auth_tokens, client_passwords, account_identity_events, account_role_events, account_roles, account_membership_events, account_credit_ledger, account_credit_balances, account_memberships, client_account_links, account_identities, accounts, client_profiles, room_event_pending_changes, room_events, room_event_streams RESTART IDENTITY CASCADE');
   }
 
   async failInterruptedStreamingMessages(content: string, options: InterruptedStreamingMessageRecoveryOptions = {}): Promise<number> {
