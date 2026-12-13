@@ -3651,6 +3651,35 @@ describe('CodeAgentSessionService', () => {
     assert.equal(diagnostics.includes('Codex sign-in expired'), false);
   });
 
+  it('reports memory exhaustion only when the sandbox confirms a recent Codex kill', async () => {
+    for (const killed of [true, false]) {
+      const observability = createMemoryObservability();
+      const runner = new FakeCodeAgentRunnerClient([
+        { schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION, type: 'error', code: 'runner_exit', message: 'private detail', retryable: false },
+      ]);
+      const { service, store, sandboxService } = createService({
+        store: new MemoryCodeAgentStore(room({ codeAgentBackend: 'codex-app-server' }), [userMessage()]),
+        runner,
+        backend: 'codex-app-server',
+        codexBackendEnabled: true,
+        codexConnectionService: {
+          async withCodexAuth(_clientId: string, _runId: string, work: (auth: string, snapshot: { authVersion: number }) => Promise<any>) {
+            return (await work('{}', { authVersion: 1 })).result;
+          },
+        } as any,
+        observability: observability.recorder,
+      });
+      Object.assign(sandboxService, { wasCodexOomKilled: async () => killed });
+      const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+      assert.equal(result.success, false);
+      const event = observability.events.find(e => e.event === 'code_agent.turn.failed');
+      assert.equal(event?.errorCode, killed ? 'codex_out_of_memory' : 'turn_failed');
+      const content = store.messages.get('room-1')![1].content;
+      assert.equal(content.includes('ran out of memory'), killed);
+      assert.doesNotMatch(content, /private detail/);
+    }
+  });
+
   it('marks expired Codex auth from thread browsing without exposing provider details', async () => {
     const rawError = 'Your access token could not be refreshed because your refresh token was already used.';
     let reauthRequired = false;

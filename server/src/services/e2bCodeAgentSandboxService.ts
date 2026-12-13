@@ -131,6 +131,18 @@ export interface E2BCodeAgentSandboxServiceOptions {
   };
 }
 
+// A single Git process can diff thousands of new files. Keep intent-to-add
+// entries and the empty blob outside the user's index and object database.
+const untrackedDiff = (flags: string) => `(
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  git ls-files --others --exclude-standard -z > "$tmp/paths" || exit 1
+  test -s "$tmp/paths" || exit 0
+  export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp"
+  git --literal-pathspecs add --intent-to-add --force --pathspec-from-file="$tmp/paths" --pathspec-file-nul || exit 1
+  git diff --no-ext-diff --diff-filter=A ${flags} --
+)`;
+
 export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
   constructor(
     private readonly driver: E2BSandboxDriver,
@@ -303,6 +315,25 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     };
   }
 
+  async wasCodexOomKilled(handle: CodeAgentSandboxHandle, elapsedMs: number): Promise<boolean> {
+    const connected = await this.driver.connect(handle.id, { requestTimeoutMs: 2000 });
+    if (!connected.commands?.run) return false;
+    // Kernel timestamps and uptime share a clock even after sandbox suspension.
+    // Only return a marker, never the kernel log or unrelated process details.
+    const seconds = Math.min(20, Math.max(0, elapsedMs / 1000));
+    const result = await connected.commands.run([
+      'read -r uptime rest < /proc/uptime',
+      `dmesg 2>/dev/null | awk -v now="$uptime" -v age=${seconds} '`,
+      '  /Out of memory: Killed process [0-9]+ [(]codex[)] / {',
+      '    sub(/^\\[ */, ""); delta = now - ($1 + 0)',
+      '    if (delta >= 0 && delta <= age) found = 1',
+      '  }',
+      '  END { if (found) print "codex_oom" }\'',
+    ].join('\n'), { timeoutMs: 2000 });
+    const output = await collectReadableText(result.stdout, 32);
+    return (await result.completed)?.exitCode === 0 && output.trim() === 'codex_oom';
+  }
+
   async getWorkspaceChanges(handle: CodeAgentSandboxHandle): Promise<CodeAgentWorkspaceChanges> {
     const connected = await this.driver.connect(handle.id);
     if (!connected.commands?.run) {
@@ -328,10 +359,10 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       'if git rev-parse --verify HEAD >/dev/null 2>&1; then',
       '  git diff --numstat HEAD -- || true',
       'fi',
-      'git ls-files --others --exclude-standard -z | xargs -0 -r -I{} sh -c \'git diff --no-index --numstat -- /dev/null "$1" || true\' sh {}',
+      untrackedDiff('--numstat'),
     ].join('\n');
     const result = await connected.commands.run(command, { timeoutMs: 10_000 });
-    const stdout = await collectReadableText(result.stdout);
+    const stdout = await collectReadableText(result.stdout, 2 * 1024 * 1024);
     const completed = await result.completed;
     if (completed && completed.exitCode !== 0) {
       throw new Error(`E2B workspace changes query failed with exit code ${completed.exitCode}`);
@@ -357,7 +388,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     const isExplicitBranchRange = isBranchScope && Boolean(trimmedBaseRef);
     const diffTarget = options.scope === 'unstaged' ? '--' : 'HEAD --';
     const fallbackDiffCommand = `git diff --no-ext-diff --patch --minimal${whitespaceFlag} --src-prefix=a/ --dst-prefix=b/ ${diffTarget} || true`;
-    const untrackedDiffCommand = `git ls-files --others --exclude-standard -z | xargs -0 -r -I{} sh -c 'git diff --no-index --patch --minimal${whitespaceFlag} --src-prefix=a/ --dst-prefix=b/ -- /dev/null "$1" || true' sh {}`;
+    const untrackedDiffCommand = untrackedDiff(`--patch --minimal${whitespaceFlag} --src-prefix=a/ --dst-prefix=b/`);
     const printDiffMetadataLines = [
       'printf "__ROOMTALK_HEAD_REF__\\n%s\\n" "$head_ref"',
       'printf "__ROOMTALK_BASE_REF__\\n%s\\n" "$base_ref"',

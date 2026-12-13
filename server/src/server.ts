@@ -612,6 +612,9 @@ const codeAgentRunnerClient = codeAgentRuntimeConfig.runnerClient === 'daemon'
 });
 const codeAgentRunner = createCodeAgentRunner(codeAgentRuntimeConfig.backend, codeAgentRunnerClient);
 const codexRunnerEnv = {
+  // The pinned Codex binary uses prefixed jemalloc. Release pages after decoding
+  // large thread histories instead of retaining them through the next tool call.
+  _RJEM_MALLOC_CONF: 'narenas:2,dirty_decay_ms:0,muzzy_decay_ms:0',
   PYTHONPATH: codeAgentRuntimeConfig.runnerEnv.PYTHONPATH || DEFAULT_CODE_AGENT_RUNNER_PYTHONPATH,
   CODE_AGENT_WORKSPACE_ROOT: codeAgentRuntimeConfig.runnerEnv.CODE_AGENT_WORKSPACE_ROOT || codeAgentRuntimeConfig.e2bWorkspace || DEFAULT_CODE_AGENT_WORKSPACE_ROOT,
   CODEX_CLI_BIN: codexCliRunnerConfig.cliBin,

@@ -1357,6 +1357,13 @@ export class CodeAgentSessionService {
       if (userInterrupted) {
         publicFailureMessage = 'Agent task was interrupted by the user. Start a new task to continue.';
       }
+      const codexOom = !userInterrupted && !terminationReason && !leaseLost && !turnTimedOut
+        && isCodexBackend(turnBackend) && turnSandbox && lastRunnerErrorSummary?.code === 'runner_process_failure'
+        && await this.sandboxService.wasCodexOomKilled?.(turnSandbox, this.now().getTime() - turnStartedAtMs)
+          .catch(() => false);
+      if (codexOom) {
+        publicFailureMessage = 'The workspace ran out of memory and stopped Codex. Check any partial changes before retrying.';
+      }
       const visibleFailureMessage = publicFailureMessage
         || `${this.displayBackendName(turnBackend)} task failed. Retry, or switch engines if the problem continues.`;
       const reportedError = new Error(visibleFailureMessage);
@@ -1367,7 +1374,7 @@ export class CodeAgentSessionService {
           ? 'room_lease_lost'
           : terminationReason === 'timeout' || (!terminationReason && turnTimedOut)
             ? 'turn_timeout'
-            : openCodeInvalidToolLoop?.code || 'turn_failed';
+            : codexOom ? 'codex_out_of_memory' : openCodeInvalidToolLoop?.code || 'turn_failed';
       const failureDetailLength = openCodeInvalidToolLoop
         ? openCodeInvalidToolLoop.message.length
         : lastRunnerErrorSummary?.detailLength ?? (error instanceof Error
@@ -1388,7 +1395,7 @@ export class CodeAgentSessionService {
       });
       await this.recordTurnEvent('error', 'code_agent.turn.failed', input, turnId, turnStartedAtMs, {
         errorCode,
-        errorMessage: openCodeInvalidToolLoop
+        errorMessage: openCodeInvalidToolLoop || codexOom
           ? visibleFailureMessage
           : (lastRunnerErrorSummary?.message || visibleFailureMessage),
         payload: {

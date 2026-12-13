@@ -265,6 +265,7 @@ export interface CodeAgentSandboxService {
   startRunner(input: StartCodeAgentRunnerInput): Promise<CodeAgentRunnerProcess>;
   startWorkspaceCommand?(input: StartCodeAgentWorkspaceCommandInput): Promise<CodeAgentRunnerProcess>;
   startWorkspaceTerminal?(input: StartCodeAgentWorkspaceTerminalInput): Promise<CodeAgentWorkspaceTerminal>;
+  wasCodexOomKilled?(handle: CodeAgentSandboxHandle, elapsedMs: number): Promise<boolean>;
   getWorkspaceChanges?(handle: CodeAgentSandboxHandle): Promise<CodeAgentWorkspaceChanges>;
   getWorkspaceDiff?(handle: CodeAgentSandboxHandle, options?: ReadCodeAgentWorkspaceDiffOptions): Promise<CodeAgentWorkspaceDiff>;
   listWorkspaceRefs?(handle: CodeAgentSandboxHandle, options?: ListCodeAgentWorkspaceRefsOptions): Promise<CodeAgentWorkspaceRefs>;

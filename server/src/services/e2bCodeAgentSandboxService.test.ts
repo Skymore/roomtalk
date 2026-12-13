@@ -818,9 +818,57 @@ describe('E2BCodeAgentSandboxService', () => {
     });
     assert.match(driver.commands[0], /git status --porcelain=v1 -z/);
     assert.match(driver.commands[0], /git diff --numstat HEAD --/);
-    assert.match(driver.commands[0], /git ls-files --others --exclude-standard -z \| xargs -0 -r -I\{\} sh -c 'git diff --no-index --numstat -- \/dev\/null "\$1" \|\| true' sh \{\}/);
+    assert.match(driver.commands[0], /git diff --no-ext-diff --diff-filter=A --numstat/);
     assert.doesNotMatch(driver.commands[0], /git add -N -- \./);
     assert.deepEqual(driver.commandOptions, [{ timeoutMs: 10_000 }]);
+  });
+
+  it('batches untracked diffs without staging files or changing the real index', async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), 'roomtalk-diff-'));
+    try {
+      runGit(workspace, ['init', '-b', 'main']);
+      writeFileSync(path.join(workspace, 'staged'), 'before\n');
+      runGit(workspace, ['add', 'staged']);
+      runGit(workspace, ['commit', '-m', 'initial']);
+      writeFileSync(path.join(workspace, 'staged'), 'after\n');
+      runGit(workspace, ['add', 'staged']);
+      writeFileSync(path.join(workspace, 'note [1].txt'), 'one\ntwo\n');
+      writeFileSync(path.join(workspace, '-binary'), Buffer.from([0, 1, 2]));
+      const before = runGit(workspace, ['ls-files', '--stage']).stdout;
+      const driver = new FakeE2BDriver();
+      const service = new E2BCodeAgentSandboxService(driver, { templateId: 'roomtalk-code-agent' });
+      const handle = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+      await service.getWorkspaceChanges({ ...handle, workspace });
+      await service.getWorkspaceDiff({ ...handle, workspace }, { scope: 'unstaged' });
+      const execute = (cmd: string) => {
+        const result = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', env: { ...process.env, HOME: workspace + '/.git' } });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout;
+      };
+      assert.match(execute(driver.commands[0]), /2\t0\tnote \[1\].txt/);
+      const patch = execute(driver.commands[1]);
+      assert.match(patch, /\+one\n\+two/);
+      assert.match(patch, /Binary files/);
+      assert.doesNotMatch(patch, /\+after/);
+      assert.equal(runGit(workspace, ['ls-files', '--stage']).stdout, before);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('checks only recent Codex OOM kills and emits no kernel details', async () => {
+    const driver = new FakeE2BDriver();
+    const service = new E2BCodeAgentSandboxService(driver, { templateId: 'roomtalk-code-agent' });
+    const handle = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+    await service.wasCodexOomKilled(handle, 116000);
+    const query = driver.commands[0].replace('read -r uptime rest < /proc/uptime', 'uptime=5000');
+    const probe = (time: number, processName: string) => {
+      const record = '[' + time + '.000] Out of memory: Killed process 321 (' + processName + ') total-vm:1234kB';
+      return spawnSync('bash', ['-c', query.replace('dmesg 2>', 'echo "$1" 2>'), 'test', record], { encoding: 'utf8' }).stdout;
+    };
+    assert.equal(probe(4992, 'codex'), 'codex_oom\n');
+    assert.equal(probe(4900, 'codex'), '');
+    assert.equal(probe(4999, 'python'), '');
   });
 
   it('reads workspace diffs from git patch output', async () => {
@@ -854,7 +902,7 @@ describe('E2BCodeAgentSandboxService', () => {
     assert.match(driver.commands[0], /printf "__ROOMTALK_BASE_REF__\\n%s\\n" "\$base_ref"/);
     assert.match(driver.commands[0], /git diff --no-ext-diff --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ "\$\{base_ref\}\.\.\.HEAD"/);
     assert.match(driver.commands[0], /git diff --no-ext-diff --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ HEAD --/);
-    assert.match(driver.commands[0], /git ls-files --others --exclude-standard -z \| xargs -0 -r -I\{\} sh -c 'git diff --no-index --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ -- \/dev\/null "\$1" \|\| true' sh \{\}/);
+    assert.match(driver.commands[0], /git diff --no-ext-diff --diff-filter=A --patch --minimal/);
     assert.doesNotMatch(driver.commands[0], /git add -N -- \./);
     assert.deepEqual(driver.commandOptions, [{ timeoutMs: 10_000 }]);
   });
@@ -868,7 +916,7 @@ describe('E2BCodeAgentSandboxService', () => {
 
     assert.match(driver.commands[0], /git diff --no-ext-diff --patch --minimal --ignore-all-space --src-prefix=a\/ --dst-prefix=b\/ "\$\{base_ref\}\.\.\.HEAD"/);
     assert.match(driver.commands[0], /git diff --no-ext-diff --patch --minimal --ignore-all-space --src-prefix=a\/ --dst-prefix=b\/ HEAD --/);
-    assert.match(driver.commands[0], /git diff --no-index --patch --minimal --ignore-all-space --src-prefix=a\/ --dst-prefix=b\/ -- \/dev\/null "\$1"/);
+    assert.match(driver.commands[0], /git diff --no-ext-diff --diff-filter=A --patch --minimal --ignore-all-space --src-prefix=a\/ --dst-prefix=b\/ --/);
     assert.doesNotMatch(driver.commands[0], / -w /);
   });
 
@@ -880,7 +928,7 @@ describe('E2BCodeAgentSandboxService', () => {
     await service.getWorkspaceDiff(handle, { scope: 'unstaged' });
 
     assert.match(driver.commands[0], /git diff --no-ext-diff --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ --/);
-    assert.match(driver.commands[0], /git diff --no-index --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ -- \/dev\/null "\$1"/);
+    assert.match(driver.commands[0], /git diff --no-ext-diff --diff-filter=A --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ --/);
     assert.doesNotMatch(driver.commands[0], /git diff --no-ext-diff --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ HEAD --/);
     assert.doesNotMatch(driver.commands[0], /git add -N -- \./);
   });
@@ -894,7 +942,7 @@ describe('E2BCodeAgentSandboxService', () => {
 
     assert.match(driver.commands[0], /git diff --no-ext-diff --patch --minimal --src-prefix=a\/ --dst-prefix=b\/ 'origin\/main'\.\.\.HEAD/);
     assert.doesNotMatch(driver.commands[0], /git add -N -- \./);
-    assert.doesNotMatch(driver.commands[0], /git diff --no-index --patch --minimal/);
+    assert.doesNotMatch(driver.commands[0], /git diff --no-ext-diff --diff-filter=A --patch --minimal/);
     assert.doesNotMatch(driver.commands[0], /'origin\/main' --/);
   });
 
