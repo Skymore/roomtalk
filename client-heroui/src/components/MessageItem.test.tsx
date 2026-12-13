@@ -142,7 +142,7 @@ describe('MessageItem replies', () => {
     document.getElementById('root')?.remove();
   });
 
-  it('links a manual reply to its source without repeating the name or original text', () => {
+  it('shows the quoted text as a link without a redundant sender line', () => {
     const onReply = vi.fn();
     const onJumpToMessage = vi.fn();
     render(
@@ -157,8 +157,8 @@ describe('MessageItem replies', () => {
     );
 
     expect(screen.queryByText('replyingTo:Ada')).toBeNull();
-    expect(screen.queryByText('original question')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'jumpToOriginal · Ada' }));
+    expect(screen.getByRole('button', { name: /jumpToOriginal · Ada.*original question/ })).toBeTruthy();
+    fireEvent.click(screen.getByText('original question'));
     expect(onJumpToMessage).toHaveBeenCalledWith('quoted');
     expect(onReply).not.toHaveBeenCalled();
 

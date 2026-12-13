@@ -293,7 +293,9 @@ describe('MessageInputAIControls', () => {
     const send = screen.getByRole('button', { name: 'send' }) as HTMLButtonElement;
     const ask = screen.getByRole('button', { name: askLabel });
     expect(ask.textContent).toContain(mention);
-    expect(send.getAttribute('aria-describedby')).toBe(screen.getByText('roomSendOnly').id);
+    const destination = screen.getByText('roomSendOnly');
+    expect(send.getAttribute('aria-describedby')).toBe(destination.id);
+    expect(destination.classList.contains('sr-only')).toBe(true);
     expect(send.disabled).toBe(true);
     fireEvent.click(ask);
     expect(props.onAskAI).toHaveBeenCalledWith('run');

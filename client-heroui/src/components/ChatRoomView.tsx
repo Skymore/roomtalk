@@ -77,6 +77,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const [replyToMessage, setReplyToMessage] = React.useState<Message | null>(null);
   const composerRef = React.useRef<HTMLDivElement>(null);
   const [roomTools, setRoomTools] = React.useState<HTMLDivElement | null>(null);
+  const [settingsCost, setSettingsCost] = React.useState<HTMLDivElement | null>(null);
   const messageListRef = React.useRef<MessageListHandle>(null);
   const [composerHeight, setComposerHeight] = React.useState(96);
   const [showScrollButton, setShowScrollButton] = React.useState(false);
@@ -147,6 +148,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             key={currentRoom.id}
             ref={messageListRef}
             headerActionsContainer={roomTools}
+            settingsCostContainer={settingsCost}
             roomId={currentRoom.id}
             room={currentRoom}
             onReply={setReplyToMessage}
@@ -186,6 +188,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           className="absolute inset-x-0 bottom-0 z-30 flex min-h-11 items-center border-t border-[#dedbd0] bg-[#faf9f5]/92 px-1 py-1 backdrop-blur-md dark:border-[#30302e] dark:bg-[#1d1d1b]/92 md:block md:min-h-0 md:p-3"
         >
           <MessageInput
+            settingsCostRef={setSettingsCost}
             roomId={currentRoom.id}
             clientId={clientId}
             username={username}

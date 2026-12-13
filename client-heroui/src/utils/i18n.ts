@@ -1375,8 +1375,8 @@ const resources: Record<string, { translation: Record<string, string> }> = {
       
       // 图片消息
       "uploadImage": "Upload Image",
-      "uploadMedia": "Upload Media",
-      "attachFile": "Attach file",
+      "uploadMedia": "Photos & videos",
+      "attachFile": "Files",
       "onlyImagesAllowed": "Only image files are allowed",
       "livePhotoBadge": "LIVE",
       "playLivePhoto": "Tap to play with sound",
@@ -2927,8 +2927,8 @@ const resources: Record<string, { translation: Record<string, string> }> = {
       
       // 图片消息
       "uploadImage": "上传图片",
-      "uploadMedia": "上传媒体",
-      "attachFile": "附加文件",
+      "uploadMedia": "照片和视频",
+      "attachFile": "文件",
       "onlyImagesAllowed": "只允许上传图片文件",
       "livePhotoBadge": "实况",
       "playLivePhoto": "轻点有声播放",
@@ -4478,8 +4478,8 @@ const resources: Record<string, { translation: Record<string, string> }> = {
       
       // 图片消息
       "uploadImage": "छवि अपलोड करें",
-      "uploadMedia": "मीडिया अपलोड करें",
-      "attachFile": "फ़ाइल संलग्न करें",
+      "uploadMedia": "फ़ोटो और वीडियो",
+      "attachFile": "फ़ाइलें",
       "onlyImagesAllowed": "केवल छवि फाइलों की अनुमति है",
       "livePhotoBadge": "LIVE",
       "playLivePhoto": "आवाज़ के साथ चलाने के लिए टैप करें",
@@ -6012,8 +6012,8 @@ resources.ja = {
     "clickToCopyRoomId": "クリックしてルームIDをコピー",
     "copySuccess": "クリップボードにコピーしました!",
     "uploadImage": "画像をアップロード",
-    "uploadMedia": "メディアをアップロード",
-    "attachFile": "ファイルを添付",
+    "uploadMedia": "写真とビデオ",
+    "attachFile": "ファイル",
     "onlyImagesAllowed": "画像ファイルのみアップロードできます",
     "livePhotoBadge": "ライブ",
     "playLivePhoto": "タップして音声付きで再生",
@@ -7533,8 +7533,8 @@ resources.ko = {
     "clickToCopyRoomId": "클릭하여 방 ID 복사",
     "copySuccess": "클립보드에 복사되었습니다!",
     "uploadImage": "이미지 업로드",
-    "uploadMedia": "미디어 업로드",
-    "attachFile": "파일 첨부",
+    "uploadMedia": "사진 및 동영상",
+    "attachFile": "파일",
     "onlyImagesAllowed": "이미지 파일만 허용됩니다",
     "livePhotoBadge": "라이브",
     "playLivePhoto": "탭하여 소리와 함께 재생",

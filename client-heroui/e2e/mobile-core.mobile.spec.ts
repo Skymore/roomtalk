@@ -46,7 +46,7 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   await expect(page.getByRole('menu', { includeHidden: true })).toHaveCount(0);
   await sendTextMessage(page, 'Make that seven thirty.');
   await expect(rows).toHaveCount(3);
-  await expect(rows.last()).not.toContainText('Can we meet at seven?');
+  await expect(rows.last().getByTitle('Show original message')).toContainText('Can we meet at seven?');
   await rows.last().getByTitle('Show original message').click();
   await expect(rows.first()).toBeFocused();
   await expect(rows.first()).toBeInViewport();
@@ -54,7 +54,10 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   const header = page.locator('header').filter({ has: page.getByTestId('chat-room-title') });
   await header.getByRole('button', { name: 'Export', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: 'Export HTML' })).toBeVisible();
-  await expect(page.getByText(/Cost:/).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/Cost:/).filter({ visible: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'AI Settings' }).click();
+  await expect(page.getByRole('dialog', { name: 'AI Settings' }).getByText(/Cost:/)).toBeVisible();
 });
 
 test('keeps room notification preferences across a mobile reload', async ({ page, context, request }) => {
@@ -122,6 +125,43 @@ test('keeps the chat scroller expanded behind the mobile input overlay', async (
   expect(layout.messageList.height).toBeGreaterThan(layout.viewportHeight * 0.2);
   expect(layout.inputPanel.top).toBeCloseTo(layout.messageList.bottom, 1);
   expect(layout.bottomNav.top - layout.inputPanel.bottom).toBeLessThanOrEqual(4);
+});
+
+test('keeps all composer actions on one row with a single attachment picker', async ({ page, context, request }) => {
+  const clientId = await seedClient(context);
+  const room = await createRoomViaApi(request, clientId, shortName('one-row'));
+  await openRoomsPage(page);
+  await openRoomFromCard(page, room);
+
+  const panel = page.getByTestId('message-input-panel');
+  const attach = panel.getByRole('button', { name: 'Attachment', exact: true });
+  await expect(attach).toBeEnabled();
+  await expect(page.getByTestId('message-editor')).not.toHaveAttribute('data-placeholder', /.+/);
+  await expect(panel.getByText('Room only', { exact: true })).toHaveClass(/sr-only/);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 760 });
+    const controls = panel.getByRole('button');
+    await expect(controls).toHaveCount(6);
+    const bounds = await controls.evaluateAll(buttons => buttons.map(button => {
+      const { left, right, top, height } = button.getBoundingClientRect();
+      return { left, right, center: top + height / 2 };
+    }).sort((a, b) => a.left - b.left));
+    for (const [index, button] of bounds.entries()) {
+      expect(Math.abs(button.center - bounds[0].center)).toBeLessThan(1);
+      expect(button.right - button.left).toBeGreaterThanOrEqual(40);
+      expect(button.left).toBeGreaterThanOrEqual(bounds[index - 1]?.right ?? 0);
+      expect(button.right).toBeLessThanOrEqual(width);
+    }
+  }
+
+  for (const [label, input] of [['Photos & videos', 'image-upload-input'], ['Files', 'file-upload-input']]) {
+    await attach.click();
+    const choice = page.getByRole('button', { name: label, exact: true });
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), choice.click()]);
+    expect(await picker.element().getAttribute('data-testid')).toBe(input);
+    await picker.setFiles([]);
+    await expect(choice).not.toBeVisible();
+  }
 });
 
 test('keeps a multiline editor usable at 320px without squeezing it beside the toolbar', async ({ page, context, request }) => {

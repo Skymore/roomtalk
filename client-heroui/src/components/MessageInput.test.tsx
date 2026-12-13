@@ -1139,7 +1139,7 @@ describe('MessageInput optimistic send flow', () => {
 
   it('identifies the default room destination and sends a typed mention as plain text on Enter', async () => {
     const { editor } = renderMessageInput({ isCodeAgentRoom: true, codeAgentBackend: 'codex-app-server' });
-    expect(editor.getAttribute('data-placeholder')).toBe('roomMessagePlaceholder');
+    expect(editor.hasAttribute('data-placeholder')).toBe(false);
     expect(editor.getAttribute('aria-placeholder')).toBe('roomMessagePlaceholder');
     expect(editor.getAttribute('enterkeyhint')).toBe('send');
     setEditorText(editor, '@Codex please review');
@@ -1431,7 +1431,12 @@ describe('MessageInput optimistic send flow', () => {
       filename: 'IMG_0135.mov',
     });
     const reopen = vi.spyOn(screen.getByTestId('image-upload-input'), 'click');
+    const pickFile = vi.spyOn(screen.getByTestId('file-upload-input'), 'click');
     fireEvent.click(screen.getByRole('button', { name: 'uploadMedia' }));
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(pickFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'attachFile' }));
+    expect(pickFile).toHaveBeenCalledTimes(1);
     expect(reopen).toHaveBeenCalledTimes(1);
   });
 

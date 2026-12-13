@@ -114,6 +114,7 @@ export const MessageInputAISettingsButton: React.FC<MessageInputAISettingsButton
 };
 
 interface MessageInputAIControlsProps {
+  settingsCostRef?: React.Ref<HTMLDivElement>;
   roles: AIRole[];
   selectedRoleId: string;
   selectedRole: AIRole;
@@ -153,6 +154,7 @@ interface MessageInputAIControlsProps {
 export type MessageInputAIAction = 'run' | 'stop' | 'queue';
 
 export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
+  settingsCostRef,
   roles,
   selectedRoleId,
   selectedRole,
@@ -466,12 +468,7 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
           )}
         </Button>
       </HoverTooltip>
-      <span
-        id={roomSendHintId}
-        className="[grid-area:hint] self-center pr-1 text-right text-xs leading-4 text-[#5e5d59] dark:text-[#b0aea5] md:sr-only"
-      >
-        {t('roomSendOnly')}
-      </span>
+      <span id={roomSendHintId} className="sr-only">{t('roomSendOnly')}</span>
 
       <Modal
         isOpen={isSettingsOpen}
@@ -491,6 +488,7 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
         <ModalContent>
           <ModalHeader>{t('aiSettings')}</ModalHeader>
           <ModalBody>
+            {settingsCostRef && <div ref={settingsCostRef} />}
             {isCodexCodeAgent ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Select

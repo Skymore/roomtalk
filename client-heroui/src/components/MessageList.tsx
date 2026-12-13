@@ -140,6 +140,7 @@ const buildAccessibleMessageSummary = (content: string) => {
 
 interface MessageListProps {
   headerActionsContainer?: HTMLElement | null;
+  settingsCostContainer?: HTMLElement | null;
   roomId: string;
   room?: Room;
   onReply?: (message: Message) => void;
@@ -188,6 +189,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   room,
   onReply = ignoreReply,
   headerActionsContainer,
+  settingsCostContainer,
   roomPermissions = null,
   bottomInsetPx = 16,
   onScrollButtonVisibilityChange,
@@ -1298,10 +1300,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
             <span className="hidden lg:inline">{t('exportChat')}</span>
           </Button>
         </DropdownTrigger>
-        <DropdownMenu
-          aria-label={t('exportChat')}
-          topContent={<div className="border-b border-divider px-2 py-2 xl:hidden">{cost}</div>}
-        >
+        <DropdownMenu aria-label={t('exportChat')}>
           <DropdownItem key="html" startContent={<Icon icon="lucide:file-code-2" />} onPress={handleExportHtml}>
             {t('exportHtml')}
           </DropdownItem>
@@ -1316,6 +1315,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   return (
     <>
       {headerActionsContainer ? createPortal(roomTools, headerActionsContainer) : roomTools}
+      {settingsCostContainer && createPortal(cost, settingsCostContainer)}
       {timelineNotice && (
         <div className="absolute right-3 top-3 z-20 max-w-[calc(100%-1.5rem)]">
           <div

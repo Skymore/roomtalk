@@ -128,7 +128,7 @@ const getReplyMediaLabel = (replyTo: ReplyReferenceValue, t: Translate) => {
   const mediaKind = replyTo.mediaAsset?.kind || replyTo.mediaKind;
   if (mediaKind === "audio") return t("voiceMessage");
   if (mediaKind === "video") return t("videoMessage");
-  if (mediaKind === "file") return t("fileAttachment");
+  if (mediaKind === "file") return replyTo.mediaAsset?.filename || t("fileAttachment");
   return t("sharedImage");
 };
 
@@ -286,21 +286,26 @@ const ReplyReference: React.FC<{
     }
   }
 
+  const textQuote = replyTo.messageType === 'text' || replyTo.messageType === 'ai';
   const jump = (
     <button
       type="button"
-      className="flex size-8 shrink-0 items-center justify-center rounded-full text-[#86523e] enabled:cursor-pointer enabled:hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#b55335] dark:text-[#f2bfa8]"
+      className={`enabled:cursor-pointer enabled:hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#b55335] ${textQuote
+        ? 'mb-1.5 block w-full min-w-0 border-l-2 border-[#c96442] py-1 pl-2 text-left text-[13px] leading-5 text-[#605850] dark:text-[#cdc4b9]'
+        : 'flex size-8 shrink-0 items-center justify-center rounded-full text-[#86523e] dark:text-[#f2bfa8]'}`}
       onClick={() => onJumpToMessage?.(replyTo.messageId)}
       disabled={!onJumpToMessage}
       title={t('jumpToOriginal')}
-      aria-label={`${t('jumpToOriginal')} · ${replySenderName}`}
     >
-      <Icon icon="lucide:corner-left-up" className="size-4" />
+      <span className="sr-only">{t('jumpToOriginal')} · {replySenderName}</span>
+      {textQuote ? (
+        <span className="line-clamp-2 [overflow-wrap:anywhere]">{fallbackPreview}</span>
+      ) : (
+        <Icon icon="lucide:corner-left-up" className="size-4" />
+      )}
     </button>
   );
-  if (replyTo.messageType === 'text' || replyTo.messageType === 'ai') {
-    return jump;
-  }
+  if (textQuote) return jump;
   return (
     <div className="mb-2 flex max-w-full items-start overflow-hidden text-xs text-[#5e5d59] dark:text-[#b0aea5]">
       {jump}
@@ -452,7 +457,6 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     isFailed && (message.deliveryError || t('messageFailedToSend')),
     aiMetadataParts.join(' · '),
   ].filter(Boolean).join(' • ');
-  const inlineReply = !isAI && (message.replyTo?.messageType === 'text' || message.replyTo?.messageType === 'ai');
   const replyReference = !isAI && message.replyTo ? (
     <ReplyReference replyTo={message.replyTo} roomId={message.roomId} onJumpToMessage={onJumpToMessage} isInteractionDisabled={isInteractionDisabled} />
   ) : null;
@@ -1365,7 +1369,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                 `}
               >
                 <div className={isAI && turnGrouped ? "min-w-0 max-w-full" : "max-w-full px-3 py-2.5"}>
-                  {inlineReply ? <div className="float-left -my-1 -ml-2">{replyReference}</div> : replyReference}
+                  {replyReference}
                   <div className="max-w-full overflow-hidden whitespace-pre-wrap break-words text-sm leading-6">
                     <div className="max-w-full overflow-x-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>
                       <React.Suspense fallback={

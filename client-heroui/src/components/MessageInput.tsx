@@ -80,6 +80,7 @@ import {
 import type { EnsureRoomSessionReady } from '../utils/roomSessionController';
 
 interface MessageInputProps {
+  settingsCostRef?: React.Ref<HTMLDivElement>;
   roomId: string;
   clientId: string;
   username: string;
@@ -165,6 +166,7 @@ type VoiceWorkflow = 'choice' | 'recording-voice' | 'recording-transcript' | 'vo
 type VoiceRecordingIntent = 'voice' | 'transcript';
 type VoiceStopAction = 'preview' | 'insert' | 'cancel';
 export const MessageInput: React.FC<MessageInputProps> = ({
+  settingsCostRef,
   roomId,
   clientId,
   username,
@@ -584,6 +586,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     deliveryAction,
   }), [buildReplyReference, clientId, roomId, username]);
 
+  const [isAttachmentPickerOpen, setIsAttachmentPickerOpen] = useState(false);
   const [isStickerPickerOpen, setIsStickerPickerOpen] = useState(false);
   const { pushRecent } = useRecentStickers();
 
@@ -1903,17 +1906,65 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               onCompositionStart={handleCompositionStart}
               onCompositionEnd={handleCompositionEnd}
               ref={editorRef}
-              data-placeholder={isAIInputLocked ? t('aiProcessing') : t('roomMessagePlaceholder')}
+              data-placeholder={isAIInputLocked ? t('aiProcessing') : undefined}
               style={{ lineHeight: '1.35', whiteSpace: 'pre-wrap' }}
               role="textbox"
               data-testid="message-editor"
               aria-label={t('messageInput')}
-              aria-placeholder={t('roomMessagePlaceholder')}
+              aria-placeholder={isAIInputLocked ? t('aiProcessing') : t('roomMessagePlaceholder')}
               aria-disabled={!canUseRetainedRoomAccess || isSending || isAIInputLocked || !canPost}
               enterKeyHint="send"
               aria-multiline="true"
               title={`${t('messageInput')} (Enter: ${t('send')}, Shift+Enter: ${t('newLine')}, ${isMacOS ? 'Command+Enter' : 'Ctrl+Enter'}: ${t('askAI')})`}
             ></div>
+          )}
+
+          {!isVoiceMode && (
+            <Popover
+              isOpen={isAttachmentPickerOpen}
+              onOpenChange={setIsAttachmentPickerOpen}
+              placement="top-start"
+              offset={8}
+            >
+              <PopoverTrigger>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="light"
+                  aria-label={t('attachment')}
+                  className="[grid-area:file] h-11 w-full min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9"
+                  isDisabled={isNonTextInputDisabled}
+                >
+                  <CirclePlus size={24} strokeWidth={1.75} />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="min-w-44 items-stretch p-1">
+                <Button
+                  variant="light"
+                  className="h-11 justify-start gap-3 px-3"
+                  isDisabled={isNonTextInputDisabled}
+                  onPress={() => {
+                    fileInputRef.current?.click();
+                    setIsAttachmentPickerOpen(false);
+                  }}
+                >
+                  <ImageIcon size={19} />
+                  {t('uploadMedia')}
+                </Button>
+                <Button
+                  variant="light"
+                  className="h-11 justify-start gap-3 px-3"
+                  isDisabled={isNonTextInputDisabled}
+                  onPress={() => {
+                    arbitraryFileInputRef.current?.click();
+                    setIsAttachmentPickerOpen(false);
+                  }}
+                >
+                  <Paperclip size={19} />
+                  {t('attachFile')}
+                </Button>
+              </PopoverContent>
+            </Popover>
           )}
 
           {/* 语音/键盘切换按钮 */}
@@ -1930,38 +1981,10 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           </Button>
 
           {!isVoiceMode && (
-            <Button
-              isIconOnly
-              size="sm"
-              variant="light"
-              aria-label={t('attachFile')}
-              className="[grid-area:file] h-11 w-full min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9"
-              onPress={() => arbitraryFileInputRef.current?.click()}
-              isDisabled={isNonTextInputDisabled}
-            >
-              <CirclePlus size={28} strokeWidth={1.5} className="md:hidden" />
-              <Paperclip size={20} className="hidden md:block" />
-            </Button>
-          )}
-
-          {!isVoiceMode && (
             <div
               data-testid="message-input-toolbar"
               className="[grid-area:tools] flex min-w-0 items-center md:gap-2"
             >
-              {/* 媒体上传按钮 */}
-              <Button
-                isIconOnly
-                size="sm"
-                variant="light"
-                aria-label={t('uploadMedia')}
-                className="h-11 min-w-0 max-w-11 flex-1 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9 md:max-w-9"
-                onPress={() => fileInputRef.current?.click()}
-                isDisabled={isNonTextInputDisabled}
-              >
-                <ImageIcon size={20} />
-              </Button>
-
               {/* 表情包按钮 */}
               <Popover
                 isOpen={isStickerPickerOpen}
@@ -2020,6 +2043,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           {/* AI角色选择和发送按钮区 (text mode only) */}
           {!isVoiceMode && (
             <MessageInputAIControls
+              settingsCostRef={settingsCostRef}
               roles={aiRoles}
               selectedRoleId={selectedRoleId}
               selectedRole={selectedRole}
