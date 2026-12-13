@@ -73,7 +73,6 @@ export interface RoomMediaHistoryPage {
   hasMore: boolean;
   nextCursor?: string | null;
   newerCursor?: string | null;
-  windowMonths: number;
 }
 
 export type RoomMediaHistoryKindFilter = 'image' | 'video';

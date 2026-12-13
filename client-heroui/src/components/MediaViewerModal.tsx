@@ -2145,10 +2145,7 @@ const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
                   ) : (
                     <ViewerButton label={t("closeMediaHistory")} icon="lucide:chevron-left" onPress={() => setIsHistoryOpen(false)} />
                   )}
-                  <div className="min-w-0">
-                    <h2 className="truncate text-base font-semibold">{t("mediaHistory")}</h2>
-                    <p className="truncate text-xs text-white/65">{t("mediaHistoryRecentMonths")}</p>
-                  </div>
+                  <h2 className="min-w-0 truncate text-base font-semibold">{t("mediaHistory")}</h2>
                 </div>
                 <div role="group" aria-label={t("mediaHistory")} className="grid grid-cols-3 rounded-xl bg-white/[0.07] p-1 sm:w-80">
                   {MEDIA_HISTORY_FILTERS.map(filter => (

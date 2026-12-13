@@ -132,7 +132,6 @@ const mediaUploadLimit = (kind: MediaKind, mimeType: string) =>
 
 const MEDIA_HISTORY_DEFAULT_LIMIT = 40;
 const MEDIA_HISTORY_MAX_LIMIT = 80;
-const MEDIA_HISTORY_MONTH_WINDOW = 6;
 const MEDIA_HISTORY_KINDS: MediaKind[] = ['image', 'video'];
 const AI_ROLE_DRAFT_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const AI_ROLE_DRAFT_RATE_LIMIT_MAX_REQUESTS = 5;
@@ -261,12 +260,6 @@ const decodeMediaHistoryCursor = (cursor: unknown): MediaHistoryPageCursor | nul
   return null;
 };
 
-const resolveMediaHistoryCutoff = () => {
-  const cutoff = new Date();
-  cutoff.setMonth(cutoff.getMonth() - MEDIA_HISTORY_MONTH_WINDOW);
-  return cutoff.toISOString();
-};
-
 const parseMediaHistoryLimit = (value: unknown) => {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -284,11 +277,10 @@ const parseMediaHistoryKinds = (value: unknown): MediaKind[] => {
 
 const readMediaHistoryWindow = async (store: RoomStore, roomId: string, query: Request['query']) => {
   const limit = parseMediaHistoryLimit(query.limit);
-  const options = { limit, since: resolveMediaHistoryCutoff(), kinds: parseMediaHistoryKinds(query.kind) };
+  const options = { limit, kinds: parseMediaHistoryKinds(query.kind) };
   if (typeof query.around === 'string' && query.around) {
     const target = await store.getMediaAsset(query.around);
-    if (target && target.roomId === roomId && options.kinds.includes(target.kind)
-      && Date.parse(target.createdAt) >= Date.parse(options.since)) {
+    if (target && target.roomId === roomId && options.kinds.includes(target.kind)) {
       const cursor = { createdAt: target.createdAt, assetId: target.id };
       // Read at most one page on each side, filling from the opposite side near an edge.
       const [newer, older] = await Promise.all([
@@ -309,7 +301,7 @@ const readMediaHistoryWindow = async (store: RoomStore, roomId: string, query: R
   if (after) {
     const page = await store.readMediaHistoryPageByRoom(roomId, { ...options, after });
     const last = page.assets.at(-1);
-    // The previous cursor's asset may have expired or been deleted.
+    // The previous cursor's asset may have been deleted.
     const older = last && await store.readMediaHistoryPageByRoom(roomId, {
       ...options, before: { createdAt: last.createdAt, assetId: last.id }, limit: 1,
     });
@@ -1366,7 +1358,6 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
         hasMore: page.hasMore,
         nextCursor: page.hasMore && lastAsset ? encodeMediaHistoryCursor(lastAsset.createdAt, lastAsset.id) : null,
         ...((around !== undefined || after !== undefined) && { newerCursor }),
-        windowMonths: MEDIA_HISTORY_MONTH_WINDOW,
       });
     } catch (error) {
       routeLogger.error('Failed to read media history', { error, endpoint: 'GET /api/rooms/:roomId/media-history', roomId: req.params.roomId, ip: req.ip });

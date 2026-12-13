@@ -110,7 +110,6 @@ describe('MessageItem replies', () => {
       items: [],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
     getMediaThumbnailUrlMock.mockImplementation(({ assetId }: { assetId: string }) => Promise.resolve({
       url: `https://thumbnail.example/${assetId}.webp`,
@@ -1795,7 +1794,6 @@ describe('MessageItem replies', () => {
       }],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(
@@ -1829,7 +1827,7 @@ describe('MessageItem replies', () => {
     await waitFor(() => {
       expect(getRoomMediaHistoryMock).toHaveBeenCalledWith({ roomId: 'room-1', around: 'asset-1', limit: 36 });
     });
-    expect(screen.getByText(/mediaHistoryRecentMonths/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'mediaHistory' })).toBeTruthy();
     expect(screen.getByLabelText('openMediaItem')).toBeTruthy();
     expect(screen.getByLabelText('closeMediaHistory')).toBeTruthy();
 
@@ -1853,7 +1851,7 @@ describe('MessageItem replies', () => {
     await waitFor(() => {
       expect(within(historySection).queryAllByLabelText('backToMediaHistory')).toHaveLength(0);
     });
-    expect(screen.getByText(/mediaHistoryRecentMonths/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'mediaHistory' })).toBeTruthy();
 
     expect(screen.queryByLabelText('closeMediaHistory')).toBeNull();
     fireEvent.click(within(historySection).getByLabelText('close'));
@@ -1894,7 +1892,6 @@ describe('MessageItem replies', () => {
       }>;
       hasMore: boolean;
       nextCursor: string | null;
-      windowMonths: number;
     }) => void;
     const nextPage = new Promise<Parameters<typeof resolveNextPage>[0]>(resolve => {
       resolveNextPage = resolve;
@@ -1914,7 +1911,6 @@ describe('MessageItem replies', () => {
         }],
         hasMore: true,
         nextCursor: 'cursor-1',
-        windowMonths: 6,
       })
       .mockReturnValueOnce(nextPage);
 
@@ -1980,7 +1976,6 @@ describe('MessageItem replies', () => {
       }],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     await waitFor(() => expect(screen.getAllByLabelText('openMediaItem')).toHaveLength(2));
@@ -2025,7 +2020,6 @@ describe('MessageItem replies', () => {
       }],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
     const appRoot = document.createElement('div');
     appRoot.id = 'root';
@@ -2168,7 +2162,6 @@ describe('MessageItem replies', () => {
       ],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(
@@ -2224,7 +2217,6 @@ describe('MessageItem replies', () => {
       })).reverse(),
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(
@@ -2278,7 +2270,6 @@ describe('MessageItem replies', () => {
       })).reverse(),
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(
@@ -2332,7 +2323,6 @@ describe('MessageItem replies', () => {
         }],
         hasMore: false,
         nextCursor: null,
-        windowMonths: 6,
       })
       .mockResolvedValueOnce({
         roomId: 'room-1',
@@ -2347,7 +2337,6 @@ describe('MessageItem replies', () => {
         }],
         hasMore: false,
         nextCursor: null,
-        windowMonths: 6,
       });
 
     render(
@@ -2437,7 +2426,6 @@ describe('MessageItem replies', () => {
       ],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(
@@ -2545,7 +2533,6 @@ describe('MessageItem replies', () => {
       ],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(
@@ -2630,7 +2617,6 @@ describe('MessageItem replies', () => {
       }],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     render(

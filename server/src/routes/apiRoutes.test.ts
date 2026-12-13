@@ -2810,7 +2810,7 @@ describe('API routes', () => {
     assert.equal(getResponse.status, 404);
   });
 
-  it('returns paginated recent image and video history for a room', async () => {
+  it('returns paginated image and video history beyond six months for a room', async () => {
     const daysAgo = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
     server.store.members.add('room-1:client-2');
     server.store.readMediaAssetsByRoom = async () => {
@@ -2849,11 +2849,11 @@ describe('API routes', () => {
       byteSize: 456,
       createdAt: daysAgo(29),
     });
-    server.store.mediaAssets.set('old-hidden', {
-      id: 'old-hidden',
+    server.store.mediaAssets.set('image-old', {
+      id: 'image-old',
       roomId: 'room-1',
       messageId: 'message-old',
-      objectKey: 'rooms/room-1/media/image/old-hidden',
+      objectKey: 'rooms/room-1/media/image/image-old',
       kind: 'image',
       mimeType: 'image/webp',
       byteSize: 123,
@@ -2862,9 +2862,9 @@ describe('API routes', () => {
 
     const firstResponse = await fetch(`${server.baseUrl}/api/rooms/room-1/media-history?clientId=client-2&limit=1`);
     assert.equal(firstResponse.status, 200);
-    const firstPage = await firstResponse.json() as { items: Array<{ assetId: string; kind: string; url: string }>; hasMore: boolean; nextCursor: string | null; windowMonths: number };
+    const firstPage = await firstResponse.json() as { items: Array<{ assetId: string; kind: string; url: string }>; hasMore: boolean; nextCursor: string | null };
 
-    assert.equal(firstPage.windowMonths, 6);
+    assert.equal('windowMonths' in firstPage, false);
     assert.equal(firstPage.hasMore, true);
     assert.equal(firstPage.items.length, 1);
     assert.equal(firstPage.items[0].assetId, 'image-new');
@@ -2877,7 +2877,7 @@ describe('API routes', () => {
     const secondPage = await secondResponse.json() as { items: Array<{ assetId: string }>; hasMore: boolean };
 
     assert.equal(secondPage.hasMore, false);
-    assert.deepEqual(secondPage.items.map(item => item.assetId), ['video-new']);
+    assert.deepEqual(secondPage.items.map(item => item.assetId), ['video-new', 'image-old']);
 
     const videoOnlyResponse = await fetch(`${server.baseUrl}/api/rooms/room-1/media-history?clientId=client-2&limit=10&kind=video`);
     assert.equal(videoOnlyResponse.status, 200);
@@ -2890,7 +2890,7 @@ describe('API routes', () => {
 
   it('centers media history and pages both ways without skipping or repeating same-time assets', async () => {
     server.store.members.add('room-1:client-2');
-    const createdAt = new Date().toISOString();
+    const createdAt = '2020-01-01T00:00:00.000Z';
     for (const id of 'abcdefghi') {
       server.store.mediaAssets.set(id, {
         id, roomId: 'room-1', objectKey: 'rooms/room-1/' + id, createdAt, kind: 'image', mimeType: 'image/png', byteSize: 1,
@@ -2940,10 +2940,9 @@ describe('API routes', () => {
     };
     server.store.mediaAssets.set(image.id, image);
     server.store.mediaAssets.set('foreign', { ...image, id: 'foreign', roomId: 'room-2', objectKey: 'secret' });
-    server.store.mediaAssets.set('expired', { ...image, id: 'expired', createdAt: '2001-01-01T00:00:00.000Z' });
     server.store.mediaAssets.set('video', { ...image, id: 'video', kind: 'video', mimeType: 'video/mp4' });
     const url = server.baseUrl + '/api/rooms/room-1/media-history?clientId=client-2&kind=image&around=';
-    for (const id of ['missing', 'foreign', 'expired', 'video']) {
+    for (const id of ['missing', 'foreign', 'video']) {
       const response = await fetch(url + id);
       assert.equal(response.status, 200);
       const page = await response.json();

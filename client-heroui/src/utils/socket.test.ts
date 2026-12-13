@@ -1382,7 +1382,6 @@ describe('socket message acknowledgement helpers', () => {
       }],
       hasMore: true,
       nextCursor: 'cursor-1',
-      windowMonths: 6,
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -1401,14 +1400,13 @@ describe('socket message acknowledgement helpers', () => {
       }],
       hasMore: true,
       nextCursor: 'cursor-1',
-      windowMonths: 6,
     });
 
     expect(fetchMock).toHaveBeenCalledWith('/api/rooms/room-1/media-history?before=cursor-0&limit=24&kind=video', { headers: { 'X-Client-Id': 'client-uuid' } });
   });
 
   it('requests an anchored media window and follows the newer cursor', async () => {
-    const page = { roomId: 'room-1', items: [], hasMore: false, newerCursor: 'next+page', windowMonths: 6 };
+    const page = { roomId: 'room-1', items: [], hasMore: false, newerCursor: 'next+page' };
     fetchMock.mockResolvedValueOnce(Response.json(page)).mockResolvedValueOnce(Response.json({ ...page, newerCursor: null }));
     const first = await getRoomMediaHistory({ roomId: 'room-1', around: 'asset-1', limit: 36 });
     await getRoomMediaHistory({ roomId: 'room-1', after: first.newerCursor, limit: 36 });
@@ -1425,7 +1423,6 @@ describe('socket message acknowledgement helpers', () => {
       items: [],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -1436,7 +1433,6 @@ describe('socket message acknowledgement helpers', () => {
       items: [],
       hasMore: false,
       nextCursor: null,
-      windowMonths: 6,
     });
 
     expect(fetchMock).toHaveBeenCalledWith('/api/rooms/room-1/media-history', { headers: { 'X-Client-Id': 'client-uuid', 'X-Client-Auth-Token': 'auth-token-1' } });
