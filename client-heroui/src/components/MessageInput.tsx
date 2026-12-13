@@ -898,6 +898,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       const imageMessageIds = images.length
         ? (await startMediaUploadBatch(images, avatar, replyToMessage)).map(message => message.id)
         : [];
+      // Navigation or revoked access during upload invalidates this composer.
+      if (!isRequestRoomCurrent()) return;
       const promptForSend = basePromptForSend || (imageMessageIds.length > 0 ? t('codeAgentInspectAttachedImages') : '');
 
       if (agentAction === 'queue') {
@@ -915,7 +917,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           updatedAt: queuedAt,
         };
         onOptimisticMessage?.(optimisticMessage);
-        const completeDraftSend = beginDraftSend();
+        const completeDraftSend = beginDraftSend(clientMessageId);
         clearEditorImmediately({ blur: true });
         const savedMessage = await queueCodeAgentInput({
           roomId: requestRoomId,
@@ -953,7 +955,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       const optimisticMessage = buildOptimisticTextMessage(promptForSend, clientMessageId, avatar, replyToMessage, 'ask-ai');
       if (imageMessageIds.length > 0) optimisticMessage.codeAgentImageMessageIds = imageMessageIds;
       onOptimisticMessage?.(optimisticMessage);
-      const completeDraftSend = beginDraftSend();
+      const completeDraftSend = beginDraftSend(clientMessageId);
       clearEditorImmediately({ blur: true });
 
       const { userMessage, aiError } = await sendMessageAndAskAI({
@@ -1046,7 +1048,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       const optimisticMessage = buildOptimisticTextMessage(singleTextItem.content, clientMessageId, avatar, replyToMessage);
 
       onOptimisticMessage?.(optimisticMessage);
-      const completeDraftSend = beginDraftSend();
+      const completeDraftSend = beginDraftSend(clientMessageId);
       clearEditorImmediately();
       onCancelReply();
 
@@ -1090,8 +1092,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       let textSendPromise: Promise<void> | undefined;
 
       if (textItem?.type === 'text') {
-        const completeDraftSend = beginDraftSend();
         const clientMessageId = createClientMessageId();
+        const completeDraftSend = beginDraftSend(clientMessageId);
         const optimisticMessage = buildOptimisticTextMessage(textItem.content, clientMessageId, avatar, replyToMessage);
         optimisticMessage.timestamp = new Date(sendStartedAt + currentAttachmentDrafts.length).toISOString();
         optimisticMessage.clientBatchId = clientBatchId;

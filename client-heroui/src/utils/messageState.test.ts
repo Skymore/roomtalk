@@ -148,6 +148,20 @@ describe("messageState", () => {
     });
   });
 
+  it("does not let late send acknowledgements overwrite edits or resurrect removed rows", () => {
+    const ack = message({ id: "server-id", clientMessageId: "request" });
+    const edited = message({ ...ack, content: "edited elsewhere", deliveryStatus: "sent" });
+    expect(replaceOptimisticMessage([edited], "request", ack)).toEqual([edited]);
+    expect(replaceOptimisticMessage([], "request", ack)).toEqual([]);
+  });
+
+  it("scopes send deduplication to the room and sender", () => {
+    const mine = message({ id: "temp-mine", clientMessageId: "shared", deliveryStatus: "pending" });
+    const theirs = message({ id: "theirs", clientId: "other", clientMessageId: "shared" });
+    expect(upsertMessage([mine], theirs).map(item => item.id)).toEqual(["theirs", "temp-mine"]);
+    expect(addOptimisticMessage([theirs], mine)).toEqual([theirs, mine]);
+  });
+
   it("keeps mixed media and text in their optimistic order as acknowledgements arrive", () => {
     const optimisticText = message({
       id: "temp-text",

@@ -176,11 +176,8 @@ const Harness = ({
   const [, setIsLoadingMore] = useState(false);
   const [sessionCostUsd, setSessionCostUsd] = useState<number | null>(null);
   const [, setShowScrollButton] = useState(false);
-  const messagesRef = useRef(messages);
   const turnsRef = useRef(turns);
-  messagesRef.current = messages;
   turnsRef.current = turns;
-  const getCurrentMessages = useCallback(() => messagesRef.current, []);
   const getCurrentAgentTurns = useCallback(() => turnsRef.current, []);
   const localRequestHistoryRef = useRef<RoomMessageHistoryRequest | null>(null);
   const requestHistoryRef = externalRequestHistoryRef || localRequestHistoryRef;
@@ -190,7 +187,6 @@ const Harness = ({
     roomId,
     isRoomSessionReady,
     messageSyncRequestId,
-    getCurrentMessages,
     getCurrentAgentTurns,
     updateMessages: setMessages,
     setAgentTurns: setTurns,
@@ -218,6 +214,8 @@ const Harness = ({
       data-testid="state"
       data-messages={messages.map(item => item.id).join(',')}
       data-contents={messages.map(item => item.content).join('|')}
+      data-deliveries={messages.map(item => item.deliveryStatus || '').join('|')}
+      data-delivery-errors={messages.map(item => item.deliveryError || '').join('|')}
       data-statuses={messages.map(item => item.status || '').join('|')}
       data-ui-messages={messages.reduce((total, item) => total + (item.uiPayload?.messages.length || 0), 0)}
       data-turns={turns.map(item => item.id).join(',')}
@@ -1430,6 +1428,49 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     });
     await waitFor(() => expect(screen.getByTestId('state').dataset.messages).toBe('message-5'));
     expect(screen.getByTestId('state').dataset.seq).toBe('5');
+  });
+
+  it.each(['pending', 'failed'] as const)('preserves %s sends and their errors through unrelated events and pagination', async deliveryStatus => {
+    const requestHistoryRef = { current: null as RoomMessageHistoryRequest | null };
+    const draft = message({
+      id: 'temp-send', clientMessageId: 'send', deliveryStatus,
+      deliveryError: deliveryStatus === 'failed' ? 'offline' : undefined,
+    });
+    socketMock.requestSnapshot.mockImplementation(async request => request.beforeMessageId
+      ? snapshot({ requestId: request.requestId, mode: 'prepend', messages: [message({ id: 'older', position: 2 })] })
+      : snapshot({ requestId: request.requestId, messages: [message({ id: 'first', position: 3 })], snapshotSeq: 3, hasMore: true }));
+    render(<Harness requestHistoryRef={requestHistoryRef} optimisticMessageToAdd={draft} />);
+    const state = screen.getByTestId('state').dataset;
+    await waitFor(() => expect(state.seq).toBe('3'));
+    fireEvent.click(screen.getByTestId('add-optimistic'));
+    act(() => socketMock.trigger('room_event_available', {
+      roomId: 'room-1', headSeq: 4, events: [event(4, { type: 'members.changed', payload: {} })],
+    }));
+    expect(state.deliveries).toBe('|' + deliveryStatus);
+    expect(state.deliveryErrors).toBe('|' + (draft.deliveryError || ''));
+    await act(async () => { await requestHistoryRef.current?.({ beforeMessageId: 'first' }); });
+    expect(state.messages).toBe('older,first,temp-send');
+    expect(state.deliveries).toBe('||' + deliveryStatus);
+    expect(state.deliveryErrors).toBe('||' + (draft.deliveryError || ''));
+    const writes = cacheMock.writeCachedRoomMessageWindow.mock.calls as unknown as Array<[CachedRoomMessageWindow]>;
+    expect(writes.at(-1)?.[0].messages.map(item => item.id)).toEqual(['older', 'first']);
+  });
+
+  it('keeps a new optimistic send when React batches it with a durable event', async () => {
+    const draft = message({ id: 'temp-new', clientMessageId: 'new', deliveryStatus: 'pending' });
+    render(<Harness optimisticMessageToAdd={draft} />);
+    await waitFor(() => expect(socketMock.requestEvents).toHaveBeenCalled());
+    act(() => {
+      fireEvent.click(screen.getByTestId('add-optimistic'));
+      socketMock.trigger('room_event_available', { roomId: 'room-1', headSeq: 1, events: [event(1)] });
+    });
+    expect(screen.getByTestId('state').dataset.messages).toBe('message-1,temp-new');
+    const saved = message({ id: 'saved', clientMessageId: 'new' });
+    act(() => socketMock.trigger('room_event_available', {
+      roomId: 'room-1', headSeq: 2, events: [event(2, { payload: { messageIds: ['saved'], messages: [saved] } })],
+    }));
+    expect(screen.getByTestId('state').dataset.messages).toBe('message-1,saved');
+    expect(screen.getByTestId('state').dataset.deliveries).toBe('|sent');
   });
 
   it('keeps browser-local optimistic messages while replacing a snapshot', async () => {

@@ -19,15 +19,14 @@ import { downloadTranscriptHtml, downloadTranscriptZip, type ExportMediaResolver
 import {
   addOptimisticMessage,
   deleteMessageById,
-  editMessageAndTruncateAfter,
   editMessageContent,
   getMessageById,
   markOptimisticMessageFailed,
   replaceMessage,
   replaceOptimisticMessage,
   sortMessages,
-  truncateBeforeMessage,
 } from '../utils/messageState';
+import { acknowledgeTextDraft } from '../hooks/useRoomTextDraft';
 import { useRoomMessageEvents, type RoomMessageHistoryRequest } from '../hooks/useRoomMessageEvents';
 import { CodeAgentBackend, CodeAgentMode, getCodeAgentAssistantDisplayName } from '../utils/codeAgent';
 import { CodeAgentWorkspaceSnapshot, loadCodeAgentWorkspaceSnapshot } from '../utils/codeAgentWorkspace';
@@ -42,6 +41,11 @@ import { CodeAgentWorkspacePanel } from './CodeAgentWorkspacePanel';
 import { AppConfirmDialog } from './AppActionDialog';
 
 const LOAD_MORE_MESSAGE_COUNT = 80;
+// The server replaces the optimistic id. Keep the row and its open controls mounted.
+const messageRowKey = (message: Message) => message.clientMessageId
+  ? JSON.stringify([message.clientId, message.clientMessageId])
+  : message.id;
+
 const LOAD_MORE_SCROLL_THRESHOLD_PX = 240;
 const AI_COMPLETION_ANNOUNCEMENT_MAX_CHARACTERS = 160;
 const ignoreReply = () => {};
@@ -245,7 +249,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   const reactionMutationGenerationRef = useRef(new Map<string, number>());
   const confirmedOwnReactionRef = useRef(new Map<string, MessageReactionType | undefined>());
   const isNearBottomRef = useRef(true);
-  const preserveScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const readingAnchorRef = useRef<{ row: Element; offset: number; scrollTop: number } | null>(null);
   const pendingScrollFrameRef = useRef<number | null>(null);
   const workspaceFetchAbortRef = useRef<AbortController | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
@@ -373,16 +378,20 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     });
   }, []);
 
-  const getCurrentMessages = useCallback(() => messagesRef.current, []);
   const getCurrentAgentTurns = useCallback(() => agentTurnsRef.current, []);
   const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[]) => {
+    // The durable event also confirms the draft if the direct ACK was lost.
+    if (messagesRef.current.some(message => message.messageType === 'text'
+      && (message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed'))) {
+      acknowledgeTextDraft(clientId, roomId, canonicalMessages);
+    }
     reactionMutationGenerationRef.current.forEach((_generation, messageId) => {
       const canonicalReaction = canonicalMessages
         .find(message => message.id === messageId)
         ?.reactions?.find(reaction => reaction.clientId === clientId)?.type;
       confirmedOwnReactionRef.current.set(messageId, canonicalReaction);
     });
-  }, []);
+  }, [roomId]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = containerRef.current;
@@ -392,6 +401,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches
         ? 'auto'
         : behavior;
+      readingAnchorRef.current = null;
       isNearBottomRef.current = true;
       setShowScrollButton(false);
       if (typeof container.scrollTo === 'function') {
@@ -439,6 +449,19 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     },
   }), [scheduleScrollToBottom, scrollToBottom, updateMessages]);
 
+  const captureReadingAnchor = useCallback((container: HTMLDivElement) => {
+    const timeline = timelineRef.current;
+    if (!timeline) return;
+    const top = container.getBoundingClientRect().top;
+    for (const row of timeline.children) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top) {
+        readingAnchorRef.current = { row, offset: rect.top - top, scrollTop: container.scrollTop };
+        return;
+      }
+    }
+  }, []);
+
   const handleLoadMore = useCallback(() => {
     const requestHistory = requestHistoryRef.current;
     if (!requestHistory || !roomSessionReadyRef.current || loadMoreInFlightRef.current || isLoadingMore || !hasMoreMessages || messages.length === 0) {
@@ -448,12 +471,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     loadMoreInFlightRef.current = true;
 
     const container = containerRef.current;
-    if (container) {
-      preserveScrollRef.current = {
-        scrollHeight: container.scrollHeight,
-        scrollTop: container.scrollTop,
-      };
-    }
+    if (container && !isNearBottomRef.current) captureReadingAnchor(container);
 
     setIsLoadingMore(true);
     void requestHistory({
@@ -461,7 +479,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       limit: LOAD_MORE_MESSAGE_COUNT,
       reason: 'pagination',
     });
-  }, [hasMoreMessages, isLoadingMore, messages, oldestMessageId]);
+  }, [captureReadingAnchor, hasMoreMessages, isLoadingMore, messages, oldestMessageId]);
 
   useEffect(() => {
     if (!isLoadingMore) {
@@ -698,14 +716,23 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     };
   }, [canManageSenderActions, loadRoleMembers, roomId]);
 
-  React.useLayoutEffect(() => {
-    const preserveScroll = preserveScrollRef.current;
+  // Anchor the row the reader actually sees. Markdown and images below it
+  // can change total scrollHeight without moving that row at all.
+  const restoreReadingAnchor = useCallback(() => {
+    const anchor = readingAnchorRef.current;
     const container = containerRef.current;
-    if (!preserveScroll || !container) return;
+    if (!anchor || !container) return;
+    if (!container.contains(anchor.row)) {
+      readingAnchorRef.current = null;
+      return;
+    }
+    const offset = anchor.row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    const delta = offset - anchor.offset;
+    if (Math.abs(delta) >= 1) container.scrollTop += delta;
+    anchor.scrollTop = container.scrollTop;
+  }, []);
 
-    preserveScrollRef.current = null;
-    container.scrollTop = preserveScroll.scrollTop + (container.scrollHeight - preserveScroll.scrollHeight);
-  }, [messages.length]);
+  React.useLayoutEffect(restoreReadingAnchor, [messages.length, restoreReadingAnchor]);
 
   React.useLayoutEffect(() => {
     if (isNearBottomRef.current) {
@@ -718,9 +745,6 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     if (!container) return;
 
     const stickToBottomIfNeeded = () => {
-      if (preserveScrollRef.current) {
-        return;
-      }
       if (isNearBottomRef.current) {
         scheduleScrollToBottom('auto');
       }
@@ -728,7 +752,10 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(stickToBottomIfNeeded);
+      observer = new ResizeObserver(() => {
+        restoreReadingAnchor();
+        stickToBottomIfNeeded();
+      });
       observer.observe(contentRef.current || container);
     }
 
@@ -749,7 +776,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       mutationObserver?.disconnect();
       container.removeEventListener('load', stickToBottomIfNeeded, true);
     };
-  }, [scheduleScrollToBottom]);
+  }, [restoreReadingAnchor, scheduleScrollToBottom]);
 
   // --- Modal Handlers (Keep dependencies as they are or simplify if possible) ---
   const handleOpenDeleteModal = useCallback((messageId: string) => {
@@ -794,30 +821,26 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
       return;
     }
-    console.log('Saving edit (from modal):', messageId, newContent);
-    const originalMessages = messagesRef.current;
-    updateMessages(prev => editMessageContent(prev, messageId, newContent));
-    // No need to close modal here, EditMessageModal handles it
-
-    const targetMessage = getMessageById(messagesRef.current, messageId);
-    if (targetMessage?.codeAgentQueuedInput) {
-      editQueuedCodeAgentInput(roomId, messageId, newContent).catch((error) => {
-        console.error('Failed to edit queued agent input:', error);
-        updateMessages(originalMessages);
-        void requestHistoryRef.current?.({ reason: 'queued-edit-recovery' });
-        notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
-      });
-      return;
+    const target = getMessageById(messagesRef.current, messageId);
+    if (!target || target.roomId !== roomId) return;
+    const [optimistic] = editMessageContent([target], messageId, newContent);
+    // A later edit or room event can supersede this edit before its ACK.
+    // Settle only our own optimistic row, preserving concurrent messages.
+    const settle = (result: Message) => updateMessages(previous => (
+      previous.includes(optimistic) ? replaceMessage(previous, result) : previous
+    ));
+    updateMessages(previous => previous.includes(target) ? replaceMessage(previous, optimistic) : previous);
+    try {
+      if (target.codeAgentQueuedInput) {
+        await editQueuedCodeAgentInput(roomId, messageId, newContent);
+      } else {
+        settle(await editMessage(roomId, messageId, newContent));
+      }
+    } catch (error) {
+      settle(target);
+      void requestHistoryRef.current?.({ reason: 'edit-recovery' });
+      notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
     }
-
-    editMessage(roomId, messageId, newContent).then((updatedMessage) => {
-        console.log('Edit successful on server.');
-        updateMessages(prev => replaceMessage(prev, updatedMessage));
-      }).catch((error) => {
-        console.error('Failed to save edit on server:', error);
-        updateMessages(originalMessages);
-        notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
-      });
   }, [ensureRoomOperationReady, notifyActionError, roomId, updateMessages, t]);
 
   const handleSetReaction = useCallback(async (
@@ -908,59 +931,32 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     if (!retainedRoomAccessRef.current) return;
     try {
       await ensureRoomOperationReady();
+      if (getMessageById(messagesRef.current, messageId)?.roomId !== roomId) return;
+      // The server commits history changes with the AI operation. Truncating
+      // the rendered list early can hide later messages and unsent drafts.
+      await requestEditMessageAndAIResponse({
+        roomId,
+        messageId,
+        newContent,
+        ...getAIRequestSettingsForRoom(),
+      });
     } catch (error) {
       notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
-      return;
     }
-    console.log('Saving edit and triggering AI (from modal):', messageId, newContent);
-    const originalMessages = messagesRef.current;
-    const optimisticResult = editMessageAndTruncateAfter(originalMessages, messageId, newContent);
+  }, [ensureRoomOperationReady, roomId, getAIRequestSettingsForRoom, notifyActionError, t]);
 
-    // 1. Optimistic Update & Truncation
-    updateMessages(optimisticResult.messages);
-    // No need to close modal here, EditMessageModal handles it
-
-    // Check if index was found before proceeding
-    if (!optimisticResult.found) {
-        console.error("Edited message ID not found in state during optimistic update.");
-        updateMessages(originalMessages); // Revert
-        return;
-    }
-
-    requestEditMessageAndAIResponse({
-      roomId,
-      messageId,
-      newContent,
-      ...getAIRequestSettingsForRoom(),
-    }).catch((error) => {
-      console.error('Failed to save edit before asking AI:', error);
-      updateMessages(originalMessages);
-      notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
-    });
-  }, [ensureRoomOperationReady, roomId, updateMessages, getAIRequestSettingsForRoom, notifyActionError, t]);
-
-  // Define handleConfirmDelete within useCallback, accessing messageToDelete state
   const handleConfirmDelete = useCallback(async () => {
     if (!retainedRoomAccessRef.current || !messageToDelete) return;
-
-    const messageIdToDelete = messageToDelete.id;
-    console.log('Confirmed deleting message:', messageIdToDelete);
-
+    const messageId = messageToDelete.id;
     handleCloseDeleteModal();
     try {
       await ensureRoomOperationReady();
+      await deleteMessage(roomId, messageId);
+      updateMessages(previous => deleteMessageById(previous, messageId));
     } catch (error) {
+      void requestHistoryRef.current?.({ reason: 'delete-recovery' });
       notifyActionError(t('errorDeletingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
-      return;
     }
-
-    updateMessages(prev => deleteMessageById(prev, messageIdToDelete));
-
-    deleteMessage(roomId, messageIdToDelete).catch((error) => {
-        console.error('Failed to delete message on server:', error);
-        void requestHistoryRef.current?.({ reason: 'delete-recovery' });
-        notifyActionError(t('errorDeletingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
-    });
   }, [ensureRoomOperationReady, roomId, messageToDelete, handleCloseDeleteModal, notifyActionError, updateMessages, t]);
 
   const performUserAction = useCallback(async (action: MessageUserAction, message: Message) => {
@@ -1048,7 +1044,11 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
             failedMessage.avatar,
             failedMessage.replyTo?.messageId,
             clientMessageId,
+            failedMessage.clientBatchId && failedMessage.clientBatchIndex !== undefined
+              ? { id: failedMessage.clientBatchId, index: failedMessage.clientBatchIndex }
+              : undefined,
           );
+      if (failedMessage.messageType === 'text') acknowledgeTextDraft(failedMessage.clientId, roomId, [savedMessage]);
       updateMessages(previous => replaceOptimisticMessage(previous, clientMessageId, savedMessage));
     } catch (error) {
       const deliveryError = error instanceof Error
@@ -1066,30 +1066,25 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
   }, [ensureRoomOperationReady, roomId, roomPermissions?.canPost, t, updateMessages]);
 
-  // 添加刷新AI的处理函数
+  const retryingAIRef = useRef(new Set<string>());
   const handleRefreshAI = useCallback(async (messageId: string) => {
-    if (!retainedRoomAccessRef.current) return;
+    if (!retainedRoomAccessRef.current || retryingAIRef.current.has(messageId)) return;
+    retryingAIRef.current.add(messageId);
     try {
       await ensureRoomOperationReady();
+      if (getMessageById(messagesRef.current, messageId)?.roomId !== roomId) return;
+      await requestAIResponse({
+        roomId,
+        retryForMessageId: messageId,
+        ...getAIRequestSettingsForRoom(),
+      });
     } catch (error) {
-      console.error('Failed to restore room before retrying AI response:', error);
-      return;
-    }
-    const retryResult = truncateBeforeMessage(messagesRef.current, messageId);
-    if (!retryResult.found) {
-      console.error("Cannot retry AI response: Message ID not found in current list.");
-      return;
-    }
-
-    updateMessages(retryResult.messages);
-    requestAIResponse({
-      roomId,
-      retryForMessageId: messageId,
-      ...getAIRequestSettingsForRoom(),
-    }).catch((error) => {
-      console.error('Failed to retry AI response:', error);
       void requestHistoryRef.current?.({ reason: 'ai-retry-recovery' });
-    });
+      notifyActionError(error instanceof Error ? error.message : t('errorSendingAiRequest'));
+      return;
+    } finally {
+      retryingAIRef.current.delete(messageId);
+    }
 
     // 自动滚动到底部
     if (retryScrollTimerRef.current) {
@@ -1099,13 +1094,12 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       scrollToBottom('smooth');
       retryScrollTimerRef.current = null;
     }, 100);
-  }, [ensureRoomOperationReady, roomId, updateMessages, scrollToBottom, getAIRequestSettingsForRoom]);
+  }, [ensureRoomOperationReady, roomId, scrollToBottom, getAIRequestSettingsForRoom, notifyActionError, t]);
 
   useRoomMessageEvents({
     roomId,
     isRoomSessionReady,
     messageSyncRequestId,
-    getCurrentMessages,
     getCurrentAgentTurns,
     updateMessages,
     onCanonicalMessagesApplied: handleCanonicalMessagesApplied,
@@ -1136,6 +1130,11 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     if (container) {
       const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 150;
       isNearBottomRef.current = isAtBottom;
+      const anchor = readingAnchorRef.current;
+      if (anchor && Math.abs(anchor.scrollTop - container.scrollTop) >= 1) {
+        readingAnchorRef.current = null;
+        if (loadMoreInFlightRef.current && !isAtBottom) captureReadingAnchor(container);
+      }
       setShowScrollButton(!isAtBottom && messages.length > 0);
       if (container.scrollTop <= LOAD_MORE_SCROLL_THRESHOLD_PX) {
         handleLoadMore();
@@ -1204,10 +1203,10 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
 
   const personalChoiceMessages=presentation==='personal-agent'?messages:EMPTY_PERSONAL_CHOICE_MESSAGES;
   const renderMessage = useCallback((message: Message, turnGrouped = false) => presentation === 'personal-agent' ? (
-    <PersonalAgentMessage key={message.id} message={message} displayText={displayJevUserMessage(message.content,personalChoiceTranscript(personalChoiceMessages.slice(0,personalChoiceMessages.indexOf(message))))} onRetry={onRetryPersonalMessage} onOpenFile={onOpenWorkspaceFile} canInteract={canUseRetainedRoomAccess} />
+    <PersonalAgentMessage key={messageRowKey(message)} message={message} displayText={displayJevUserMessage(message.content,personalChoiceTranscript(personalChoiceMessages.slice(0,personalChoiceMessages.indexOf(message))))} onRetry={onRetryPersonalMessage} onOpenFile={onOpenWorkspaceFile} canInteract={canUseRetainedRoomAccess} />
   ) : (
     <MessageItem
-      key={turnGrouped ? undefined : message.id}
+      key={turnGrouped ? undefined : messageRowKey(message)}
       message={message}
       pairedToolResult={message.messageType === 'tool_call' && message.toolCallId
         ? toolResultPairing.resultByCallId.get(message.toolCallId)
@@ -1378,7 +1377,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
               </div>
             )}
             {!isLoading && messages.length > 0 && (
-              <div className="flex flex-col space-y-2">
+              <div ref={timelineRef} className="flex flex-col space-y-2">
                 {timelineItems.map((item) => {
                   if (item.kind === 'agent-turn') {
                     if (presentation === 'personal-agent') return <PersonalAgentTurn key={`turn:${item.turn.id}`} clientId={clientId} transcript={messages} busy={room?.codeAgentStatus==='running'} onChoice={onSendPersonalChoice} onOpenWorkspace={onOpenPersonalWorkspace} canInteract={canUseRetainedRoomAccess} turn={item.turn} messages={item.messages} desktopSteps={desktopSteps.filter(step=>step.turnId===item.turn.id)} liveDesktopStepId={desktopSteps.at(-1)?.id} onOpenComputer={onOpenPersonalComputer} renderMessage={renderMessage} />;

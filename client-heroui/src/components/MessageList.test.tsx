@@ -845,6 +845,7 @@ describe('MessageList optimistic messages', () => {
         { text: 'A', color: 'primary' },
         'quoted-1',
         'client-message-3',
+        undefined,
       );
     });
     expect(screen.getByTestId('message-item').getAttribute('data-delivery-status')).toBe('pending');
@@ -863,6 +864,24 @@ describe('MessageList optimistic messages', () => {
       expect(screen.getByTestId('message-item').getAttribute('data-message-id')).toBe('server-message-3');
       expect(screen.getByTestId('message-item').getAttribute('data-delivery-status')).toBe('sent');
     });
+  });
+
+  it('retains caption ordering in a mixed-media batch when retrying after a disconnect', async () => {
+    const ref = createRef<MessageListHandle>();
+    render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={postingPermissions} isRoomSessionReady />);
+    await resolveNextHistory({ roomId: 'room-1', messages: [], snapshotSeq: 0, hasMore: false, mode: 'replace' });
+    const failed = message({
+      id: 'temp-caption', clientMessageId: 'caption', content: 'caption', deliveryStatus: 'failed',
+      clientBatchId: 'images-caption', clientBatchIndex: 2,
+    });
+    const key = 'roomtalk.textDraft.client-1.room-1';
+    localStorage.setItem(key, JSON.stringify({ text: 'caption', updatedAt: 1, clientMessageId: 'caption' }));
+    sendMessageMock.mockResolvedValueOnce(message({ id: 'saved-caption', clientMessageId: 'caption' }));
+    act(() => ref.current?.addOptimisticMessage(failed));
+    fireEvent.click(await screen.findByText('retry-delivery-temp-caption'));
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalled());
+    expect(sendMessageMock.mock.calls[0][7]).toEqual({ id: 'images-caption', index: 2 });
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it('retries a failed sticker and keeps a retry failure visible', async () => {
@@ -945,6 +964,8 @@ describe('MessageList optimistic messages', () => {
       />,
     );
     const clientMessageId = 'ask-ai-client-message';
+    const draftKey = 'roomtalk.textDraft.client-1.room-1';
+    localStorage.setItem(draftKey, JSON.stringify({ text: 'hello', updatedAt: 1, clientMessageId }));
 
     await resolveNextHistory({ roomId: 'room-1', messages: [], snapshotSeq: 0, hasMore: false, mode: 'replace' });
     act(() => {
@@ -973,6 +994,7 @@ describe('MessageList optimistic messages', () => {
     expect(item.getAttribute('data-message-id')).toBe('canonical-ask-ai');
     expect(item.getAttribute('data-delivery-status')).toBe('sent');
     expect(item.getAttribute('data-delivery-action')).toBe('ask-ai');
+    expect(localStorage.getItem(draftKey)).toBeNull();
     fireEvent.click(screen.getByText('retry-delivery-canonical-ask-ai'));
     expect(sendMessageMock).not.toHaveBeenCalled();
   });
@@ -1057,6 +1079,59 @@ describe('MessageList optimistic messages', () => {
       expect(screen.getAllByTestId('message-item')).toHaveLength(85);
     });
     expect(screen.getByText('message 1')).toBeTruthy();
+  });
+
+  it('tracks the visible row through prepend and delayed markdown layout until the reader scrolls', async () => {
+    let resize!: ResizeObserverCallback;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        if (element.getAttribute('data-testid') === 'message-list-content') resize = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1; });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'anchor', position: 2 })], snapshotSeq: 2,
+      hasMore: true, oldestMessageId: 'anchor', mode: 'replace',
+    });
+    await waitFor(() => expect(socketMock.requestEvents).toHaveBeenCalled());
+    const container = screen.getByTestId('message-list-scroll');
+    const anchor = screen.getByTestId('message-item');
+    let rowOffset = 92;
+    let height = 1000;
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, get: () => height });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => (
+      new DOMRect(0, rowOffset - container.scrollTop, 400, 210)
+    ));
+    container.scrollTop = 0;
+    fireEvent.scroll(container);
+    await waitFor(() => expect(socketMock.requestHistory).toHaveBeenCalledWith(expect.objectContaining({ beforeMessageId: 'anchor' })));
+
+    // The new page adds 600px above the anchor while existing rows grow 300px below it.
+    rowOffset += 600;
+    height += 900;
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'older', position: 1 })], snapshotSeq: 2,
+      hasMore: false, oldestMessageId: 'older', mode: 'prepend',
+    });
+    expect(container.scrollTop).toBe(600);
+    fireEvent.scroll(container);
+    rowOffset += 120;
+    height += 120;
+    act(() => resize([], {} as ResizeObserver));
+    expect(container.scrollTop).toBe(720);
+
+    container.scrollTop = 450;
+    fireEvent.scroll(container);
+    rowOffset += 50;
+    height += 50;
+    act(() => resize([], {} as ResizeObserver));
+    expect(container.scrollTop).toBe(450);
   });
 
   it('uses the server pagination cursor instead of the timestamp-sorted first message', async () => {
@@ -1472,6 +1547,64 @@ describe('MessageList optimistic messages', () => {
         limit: 80,
       });
     });
+  });
+
+  it.each(['save-edit', 'edit-and-ask'])('never rolls back a newer conversation after %s fails', async action => {
+    const request = action === 'save-edit' ? editMessageMock : requestEditMessageAndAIResponseMock;
+    let reject!: (error: Error) => void;
+    request.mockImplementationOnce(() => new Promise((_resolve, rejectRequest) => { reject = rejectRequest; }));
+    render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={postingPermissions} isRoomSessionReady />);
+    const original = message({ id: 'original', content: 'initial' });
+    await resolveNextHistory({ roomId: 'room-1', messages: [original], snapshotSeq: 1, hasMore: false, mode: 'replace' });
+    fireEvent.click(await screen.findByText('edit-original'));
+    fireEvent.click(screen.getByText(action));
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    const updated = { ...original, content: 'updated elsewhere', updatedAt: '2026-05-03T10:02:00.000Z' };
+    const incoming = message({ id: 'newer', content: 'arrived after edit' });
+    act(() => socketMock.publishEvent('room-1', 'messages.upserted', {
+      messageIds: [updated.id, incoming.id], messages: [updated, incoming],
+    }));
+    await screen.findByText('updated elsewhere');
+    await act(async () => { reject(new Error('edit failed')); });
+    expect(screen.queryByText('updated elsewhere')).toBeTruthy();
+    expect(screen.queryByText('arrived after edit')).toBeTruthy();
+  });
+
+  it.each(['retry', 'delete'])('retains visible history when a %s action is rejected without room events', async action => {
+    const request = action === 'retry' ? requestAIResponseMock : deleteMessageMock;
+    request.mockRejectedValueOnce(new Error('action denied'));
+    const ref = createRef<MessageListHandle>();
+    render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={postingPermissions} isRoomSessionReady />);
+    const answer = message({ id: 'reply', messageType: 'ai', content: 'still valid' });
+    await resolveNextHistory({ roomId: 'room-1', messages: [answer], snapshotSeq: 1, hasMore: false, mode: 'replace' });
+    act(() => ref.current?.addOptimisticMessage(message({
+      id: 'temp-pending', content: 'sending', deliveryStatus: 'pending', clientMessageId: 'pending',
+    })));
+    fireEvent.click(await screen.findByText(action + '-reply'));
+    if (action === 'delete') fireEvent.click(screen.getByText('confirm-delete'));
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    expect(screen.queryByText('still valid')).toBeTruthy();
+    expect(screen.queryByText('sending')).toBeTruthy();
+  });
+
+  it('keeps an acknowledged send visible until its room event, then respects deletion', async () => {
+    const ref = createRef<MessageListHandle>();
+    render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={postingPermissions} isRoomSessionReady />);
+    await resolveNextHistory({ roomId: 'room-1', messages: [], snapshotSeq: 1, hasMore: false, mode: 'replace' });
+    const saved = message({ id: 'saved', content: 'already sent', clientMessageId: 'client-msg' });
+    act(() => ref.current?.addOptimisticMessage({ ...saved, id: 'temp-send', deliveryStatus: 'pending' }));
+    const pendingItem = screen.getByTestId('message-item');
+    act(() => ref.current?.replaceOptimisticMessage('client-msg', saved));
+    // An open message menu belongs to this element and must survive acknowledgement.
+    expect(screen.getByTestId('message-item')).toBe(pendingItem);
+    expect(pendingItem.dataset.messageId).toBe('saved');
+    expect(screen.getByTestId('message-item').dataset.deliveryStatus).toBe('sent');
+    await act(async () => socketMock.publishEvent('room-1', 'members.changed', {}));
+    expect(screen.queryByText('already sent')).toBeTruthy();
+    await act(async () => socketMock.publishEvent('room-1', 'messages.upserted', { messageIds: [saved.id], messages: [saved] }));
+    expect(screen.getAllByTestId('message-item')).toHaveLength(1);
+    await act(async () => socketMock.publishEvent('room-1', 'messages.deleted', { messageIds: [saved.id] }));
+    expect(screen.queryByText('already sent')).toBeNull();
   });
 
   it('uses the acknowledged message ID when a prompt is confirmed while its edit window is open', async () => {

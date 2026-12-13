@@ -86,16 +86,20 @@ export const PersonalAgentConversation: React.FC<{
       const message: Message = { id: clientMessageId, clientMessageId, clientId, roomId: room.id, content, timestamp,
         username, avatar, messageType: 'text', deliveryStatus: 'pending', deliveryAction: 'ask-ai' };
       list.current?.addOptimisticMessage(message);
-      const completeDraft = beginDraftSend();
-      if (editor.current) editor.current.textContent = '';
-      setText('');
+      // The user can already be writing the next message while the session reconnects.
+      const unchanged = editor.current?.innerText === text;
+      const completeDraft = unchanged ? beginDraftSend(clientMessageId) : undefined;
+      if (unchanged && editor.current) {
+        editor.current.textContent = '';
+        setText('');
+      }
       const imageMessageIds = attachments.filter(item => item.mediaAsset?.kind === 'image').map(item => item.id);
       failedSendImages.current.set(clientMessageId,imageMessageIds);
       const params = { roomId: room.id, content, username, avatar, clientMessageId, imageMessageIds,
         codeAgentMode: 'fullAccess' as const, codexPermissionMode: 'fullAccess' as const };
       const saved = running ? await queueCodeAgentInput(params) : await sendMessageAndAskAI(params);
       failedSendImages.current.delete(clientMessageId);
-      completeDraft();
+      completeDraft?.();
       if (!mounted.current) return;
       const userMessage = 'userMessage' in saved ? saved.userMessage : saved;
       list.current?.replaceOptimisticMessage(clientMessageId, userMessage);
@@ -150,7 +154,7 @@ export const PersonalAgentConversation: React.FC<{
       <div className="flex items-end gap-2 rounded-3xl border border-default-200 bg-content1 p-2 shadow-sm">
         <input ref={fileInput} type="file" multiple className="hidden" onChange={event => { void upload(Array.from(event.target.files || [])); event.target.value = ''; }} />
         <Button isIconOnly variant="light" radius="full" aria-label={t('personalAgentAttach')} isDisabled={!canSend || sending} onPress={() => fileInput.current?.click()}><Icon icon="lucide:plus" className="h-5 w-5" /></Button>
-        <div ref={editor} contentEditable={canSend && !sending} role="textbox" aria-label={t('personalAgentMessageInput')} aria-multiline="true" data-testid="message-editor" data-placeholder={t('personalAgentMessagePlaceholder')}
+        <div ref={editor} contentEditable={canSend} role="textbox" aria-label={t('personalAgentMessageInput')} aria-multiline="true" data-testid="message-editor" data-placeholder={t('personalAgentMessagePlaceholder')}
           className="max-h-40 min-h-10 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-sm outline-none empty:before:pointer-events-none empty:before:text-default-400 empty:before:content-[attr(data-placeholder)]"
           onInput={event => { const value = event.currentTarget.innerText; setText(value); saveDraft(value); }}
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />

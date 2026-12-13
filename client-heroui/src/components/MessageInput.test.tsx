@@ -373,6 +373,22 @@ describe('MessageInput optimistic send flow', () => {
     expect(renderMessageInput().editor.textContent).toBe('Same text');
   });
 
+  it.each(['clear', 'send'])('does not erase a newer draft from another tab on %s', async action => {
+    const rendered = renderMessageInput();
+    setEditorText(rendered.editor, 'older text');
+    localStorage.setItem('roomtalk.textDraft.client-1.room-1', JSON.stringify({
+      text: 'newer text', updatedAt: Date.now() + 1,
+    }));
+    if (action === 'send') {
+      fireEvent.click(screen.getByText('send-message'));
+      await waitFor(() => expect(rendered.props.onOptimisticMessageSaved).toHaveBeenCalled());
+    } else {
+      setEditorText(rendered.editor, '');
+    }
+    rendered.unmount();
+    expect(renderMessageInput().editor.textContent).toBe('newer text');
+  });
+
   it('clears only the sending room draft when its ack arrives after navigation', async () => {
     let resolveSend!: (message: Message) => void;
     socketMocks.sendMessage.mockImplementation(() => new Promise(resolve => { resolveSend = resolve; }));
@@ -954,6 +970,28 @@ describe('MessageInput optimistic send flow', () => {
     await waitFor(() => expect(socketMocks.sendMessageAndAskAI).toHaveBeenCalledWith(expect.objectContaining({
       content: 'consider this image',
     })));
+  });
+
+  it('leaves the new room editor untouched when an Ask AI image upload completes after navigation', async () => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:photo') });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    let complete!: (saved: Message) => void;
+    socketMocks.completeMediaUpload.mockImplementationOnce(() => new Promise<Message>(resolve => { complete = resolve; }));
+    const rendered = renderMessageInput();
+    setEditorText(rendered.editor, 'first room prompt');
+    fireEvent.change(screen.getByTestId('image-upload-input'), {
+      target: { files: [new File(['photo'], 'image.png', { type: 'image/png' })] },
+    });
+    fireEvent.click(screen.getByText('ask-ai'));
+    await waitFor(() => expect(socketMocks.completeMediaUpload).toHaveBeenCalled());
+    rendered.rerender(<MessageInput {...rendered.props} roomId="room-2" />);
+    setEditorText(rendered.editor, 'private second room text');
+    await act(async () => { complete(message({ id: 'old-photo' })); });
+    expect(rendered.editor.textContent).toBe('private second room text');
+    expect(rendered.props.onOptimisticMessage).toHaveBeenCalledTimes(1);
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
+    rendered.rerender(<MessageInput {...rendered.props} />);
+    expect(rendered.editor.textContent).toBe('first room prompt');
   });
 
   it.each(['button', 'shortcut'])('queues an image-only code-agent turn with a durable image link via %s', async method => {

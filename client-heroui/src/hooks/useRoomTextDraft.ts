@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
+import type { Message } from '../utils/types';
 
 const storageKey = (clientId: string, roomId: string) =>
   `roomtalk.textDraft.${encodeURIComponent(clientId)}.${encodeURIComponent(roomId)}`;
 
-type TextDraft = { text: string; updatedAt: number };
+type TextDraft = { text: string; updatedAt: number; clientMessageId?: string };
 
 const readDraft = (key: string): TextDraft | null => {
   try {
@@ -14,6 +15,18 @@ const readDraft = (key: string): TextDraft | null => {
   }
 };
 
+const removeDraft = (key: string) => {
+  try { localStorage.removeItem(key); } catch { /* best-effort persistence */ }
+};
+
+export const acknowledgeTextDraft = (clientId: string, roomId: string, confirmed: readonly Message[]) => {
+  const key = storageKey(clientId, roomId);
+  const pendingId = readDraft(key)?.clientMessageId;
+  if (pendingId && confirmed.some(message =>
+    message.clientId === clientId && message.roomId === roomId && message.clientMessageId === pendingId
+  )) removeDraft(key);
+};
+
 // Text only: never persist editor HTML, attachment URLs or recording blobs.
 export const useRoomTextDraft = (
   clientId: string,
@@ -22,43 +35,47 @@ export const useRoomTextDraft = (
   onRestore: (text: string) => void,
 ) => {
   const key = storageKey(clientId, roomId);
-  const observedText = useRef('');
+  const observedDraft = useRef<TextDraft | null>(null);
 
   useLayoutEffect(() => {
-    const text = readDraft(key)?.text || '';
-    observedText.current = text;
+    observedDraft.current = readDraft(key);
+    const text = observedDraft.current?.text || '';
     if (editorRef.current) editorRef.current.textContent = text;
     onRestore(text);
   }, [editorRef, key, onRestore]);
 
   const saveDraft = useCallback((text: string) => {
-    if (observedText.current === text) return;
-    observedText.current = text;
+    const previous = observedDraft.current;
+    if ((previous?.text || '') === text) return;
+    const stored = readDraft(key);
+    if (!text) {
+      observedDraft.current = null;
+      if (stored && stored.updatedAt === previous?.updatedAt) removeDraft(key);
+      return;
+    }
+
+    const updatedAt = Math.max(Date.now(), (stored?.updatedAt || 0) + 1);
+    observedDraft.current = { text, updatedAt };
     try {
-      if (text) {
-        // Distinguish a newly typed identical draft from an in-flight send.
-        const updatedAt = Math.max(Date.now(), (readDraft(key)?.updatedAt || 0) + 1);
-        localStorage.setItem(key, JSON.stringify({ text, updatedAt }));
-      } else {
-        localStorage.removeItem(key);
-      }
+      localStorage.setItem(key, JSON.stringify(observedDraft.current));
     } catch {
       // A full or unavailable local store must not block the live editor.
     }
   }, [key]);
 
-  const beginDraftSend = useCallback(() => {
+  const beginDraftSend = useCallback((clientMessageId?: string) => {
     saveDraft(editorRef.current?.innerText ?? editorRef.current?.textContent ?? '');
-    let sentDraft: string | null = null;
-    try { sentDraft = localStorage.getItem(key); } catch { /* best-effort persistence */ }
-    // The optimistic clear is not a user edit. Retain the draft until ack.
-    observedText.current = '';
+    // Another tab may already have replaced this editor's draft, even with
+    // identical text. Only bind an ACK or a later retry to the version we saw.
+    const sent = observedDraft.current;
+    observedDraft.current = null;
+    if (!sent || readDraft(key)?.updatedAt !== sent.updatedAt) return () => {};
+    if (clientMessageId) {
+      try { localStorage.setItem(key, JSON.stringify({ ...sent, clientMessageId })); } catch { /* best effort */ }
+    }
     return () => {
-      try {
-        if (sentDraft !== null && localStorage.getItem(key) === sentDraft) {
-          localStorage.removeItem(key);
-        }
-      } catch { /* best-effort persistence */ }
+      const stored = readDraft(key);
+      if (stored?.updatedAt === sent.updatedAt && stored.clientMessageId === clientMessageId) removeDraft(key);
     };
   }, [editorRef, key, saveDraft]);
 

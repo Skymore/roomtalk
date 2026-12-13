@@ -14,7 +14,7 @@ import {
   RoomEventAvailable,
   RoomSnapshotPayload,
 } from '../utils/types';
-import { appendA2UIPayload, appendAIChunk, completeAIMessage, failAIMessage, resetStreamingAIMessage, sortMessages, upsertMessage } from '../utils/messageState';
+import { appendA2UIPayload, appendAIChunk, completeAIMessage, failAIMessage, mergeLocalDeliveries, resetStreamingAIMessage, sortMessages, upsertMessage } from '../utils/messageState';
 import {
   clearCachedRoomMessageWindow,
   readCachedRoomMessageWindow,
@@ -37,7 +37,6 @@ interface UseRoomMessageEventsArgs {
   roomId: string;
   isRoomSessionReady?: boolean;
   messageSyncRequestId?: number;
-  getCurrentMessages: () => Message[];
   getCurrentAgentTurns?: () => RoomAgentTurn[];
   updateMessages: (updater: SetStateAction<Message[]>) => void;
   onCanonicalMessagesApplied?: (messages: Message[]) => void;
@@ -67,14 +66,6 @@ export type RoomMessageHistoryRequest = (options?: {
   limit?: number;
   reason?: string;
 }) => Promise<void>;
-
-const mergeSnapshotWithOptimisticMessages = (snapshot: Message[], current: Message[]) => {
-  let merged = current.filter(message => message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed');
-  snapshot.forEach(message => {
-    merged = upsertMessage(merged, message);
-  });
-  return merged;
-};
 
 const hasTerminalTurnToolResultGap = (messages: Message[], turns: RoomAgentTurn[]) => {
   const terminalTurnIds = new Set(turns
@@ -256,7 +247,6 @@ export const useRoomMessageEvents = ({
   roomId,
   isRoomSessionReady = true,
   messageSyncRequestId = 0,
-  getCurrentMessages,
   getCurrentAgentTurns = getEmptyAgentTurns,
   updateMessages,
   onCanonicalMessagesApplied,
@@ -333,9 +323,10 @@ export const useRoomMessageEvents = ({
 
     const filterMessages = (messages: Message[]) => messages.filter(message => message.roomId === roomId);
     const filterTurns = (turns: RoomAgentTurn[]) => turns.filter(turn => turn.roomId === roomId);
-    const applyCanonicalMessages = (messages: Message[]) => {
+    const applyCanonicalMessages = (messages: Message[], deletedIds?: ReadonlySet<string>, roomDeleted = false) => {
       onCanonicalMessagesApplied?.(messages);
-      updateMessages(messages);
+      // React may batch a send with this event before a ref holds the new row.
+      updateMessages(previous => roomDeleted ? [] : mergeLocalDeliveries(roomId, messages, previous, deletedIds));
     };
     const setCursor = (seq: number) => {
       syncState.applyCursor(seq);
@@ -501,7 +492,7 @@ export const useRoomMessageEvents = ({
           ...canonicalMessages,
         ])));
         setAgentTurns(canonicalTurns);
-        applyCanonicalMessages(canonicalMessages);
+        applyCanonicalMessages(canonicalMessages, new Set());
         setHasMore(snapshot.hasMore);
         setOldest(snapshot.oldestMessageId);
         cacheWindow(canonicalMessages, canonicalTurns, syncState.lastAppliedSeq, snapshot.hasMore, snapshot.oldestMessageId);
@@ -509,10 +500,7 @@ export const useRoomMessageEvents = ({
         return;
       }
 
-      const nextMessages = applyUnpersistedAIErrorOverlays(drainPendingAIEvents(mergeSnapshotWithOptimisticMessages(
-        filterMessages(snapshot.messages),
-        filterMessages(getCurrentMessages()),
-      )));
+      const nextMessages = applyUnpersistedAIErrorOverlays(drainPendingAIEvents(sortMessages(filterMessages(snapshot.messages))));
       const nextTurns = filterTurns(snapshot.turns || []);
       canonicalMessages = nextMessages;
       canonicalTurns = nextTurns;
@@ -636,14 +624,8 @@ export const useRoomMessageEvents = ({
         }
       });
 
-      let eventBase = canonicalMessages;
-      filterMessages(getCurrentMessages())
-        .filter(message => message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed')
-        .forEach(message => {
-          eventBase = upsertMessage(eventBase, message);
-        });
       const nextSeq = accepted[accepted.length - 1].seq;
-      let projectionMessages = eventBase;
+      let projectionMessages = canonicalMessages;
       let projectionTurns = canonicalTurns;
       const deletedMediaAssetIds: string[] = [];
       let roomDeleted = false;
@@ -695,7 +677,10 @@ export const useRoomMessageEvents = ({
       }
       if (reduced.updatedRoom) onRoomUpdated?.(reduced.updatedRoom);
       if (reduced.membersChanged) onMembersChanged?.(roomId);
-      applyCanonicalMessages(canonicalMessages);
+      const deletedIds = new Set(accepted
+        .filter(event => event.type === 'messages.deleted')
+        .flatMap(event => event.payload.messageIds || []));
+      applyCanonicalMessages(canonicalMessages, deletedIds, reduced.roomDeleted);
       setAgentTurns(reduced.turns);
       setCursor(nextSeq);
       const toolEvents = accepted.flatMap(event => (
@@ -723,9 +708,8 @@ export const useRoomMessageEvents = ({
         })),
       });
       setOldest(canonicalMessages[0]?.id);
-      const hasMessageDeletion = accepted.some(event => event.type === 'messages.deleted');
       if (canonicalMessages.length === 0) {
-        if (hasMoreMessages && hasMessageDeletion && !reduced.roomDeleted) {
+        if (hasMoreMessages && deletedIds.size && !reduced.roomDeleted) {
           syncState.markHistoryInvalidated();
         } else {
           setHasMore(false);
@@ -737,9 +721,6 @@ export const useRoomMessageEvents = ({
         cacheWindow(canonicalMessages, reduced.turns, nextSeq);
       }
 
-      const deletedIds = new Set(accepted
-        .filter(event => event.type === 'messages.deleted')
-        .flatMap(event => event.payload.messageIds || []));
       if (messageToDeleteIdRef.current && deletedIds.has(messageToDeleteIdRef.current)) closeDeleteModal();
       if (messageToEditIdRef.current && deletedIds.has(messageToEditIdRef.current)) closeEditModal();
       if (reduced.roomDeleted) onRoomDeleted?.(roomId);
@@ -882,10 +863,7 @@ export const useRoomMessageEvents = ({
     const memoryWindow = readMemoryRoomMessageWindow(roomId);
     let cacheHydrationPromise: Promise<void>;
     if (memoryWindow) {
-      const messages = mergeSnapshotWithOptimisticMessages(
-        sortMessages(filterMessages(memoryWindow.messages)),
-        filterMessages(getCurrentMessages()),
-      );
+      const messages = sortMessages(filterMessages(memoryWindow.messages));
       const turns = filterTurns(memoryWindow.turns || []);
       const cacheHasTerminalToolGap = hasTerminalTurnToolResultGap(messages, turns);
       canonicalMessages = messages;
@@ -908,9 +886,6 @@ export const useRoomMessageEvents = ({
       }
       cacheHydrationPromise = Promise.resolve();
     } else {
-      canonicalMessages = filterMessages(getCurrentMessages()).filter(
-        message => message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed',
-      );
       canonicalTurns = [];
       applyCanonicalMessages(canonicalMessages);
       setIsLoading(true);
@@ -920,10 +895,7 @@ export const useRoomMessageEvents = ({
           const messages = sortMessages(filterMessages(cachedWindow.messages));
           const turns = filterTurns(cachedWindow.turns || []);
           const cacheHasTerminalToolGap = hasTerminalTurnToolResultGap(messages, turns);
-          canonicalMessages = drainPendingAIEvents(mergeSnapshotWithOptimisticMessages(
-            messages,
-            filterMessages(getCurrentMessages()),
-          ));
+          canonicalMessages = drainPendingAIEvents(messages);
           canonicalTurns = turns;
           hasBaseline = !cacheHasTerminalToolGap;
           cacheBaselineNeedsRevalidation = hasBaseline;
@@ -1111,12 +1083,11 @@ export const useRoomMessageEvents = ({
     };
     const handleAIUsageUpdate = (data: AIUsageUpdateEvent) => {
       if (data.roomId !== roomId) return;
-      updateMessages(previous => {
-        canonicalMessages = previous.map(message => (
-          message.id === data.messageId ? { ...message, usage: data.usage } : message
-        ));
-        return canonicalMessages;
-      });
+      const applyUsage = (messages: Message[]) => messages.map(message => (
+        message.id === data.messageId ? { ...message, usage: data.usage } : message
+      ));
+      canonicalMessages = applyUsage(canonicalMessages);
+      updateMessages(applyUsage);
     };
     const handleAICostTotal = (data: AICostTotalEvent) => {
       if (data.roomId === roomId) setSessionCostUsd(data.totalUsd);
@@ -1203,7 +1174,6 @@ export const useRoomMessageEvents = ({
     };
   }, [
     roomId,
-    getCurrentMessages,
     getCurrentAgentTurns,
     updateMessages,
     onCanonicalMessagesApplied,

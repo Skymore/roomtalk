@@ -106,38 +106,61 @@ export const markMessageSent = (message: Message): Message => ({
   deliveryError: undefined,
 });
 
+const sameDelivery = (message: Message, other: Message) =>
+  message.roomId === other.roomId && message.clientId === other.clientId
+  && message.clientMessageId === other.clientMessageId;
+
+const withDeliveryDetails = (saved: Message, previous: Message): Message => ({
+  ...saved,
+  ...(!hasCanonicalPosition(saved) && hasCanonicalPosition(previous) ? { position: previous.position } : {}),
+  // Keep a mixed send in the sender's display order as uploads and text settle.
+  timestamp: previous.timestamp,
+  ...(!saved.clientBatchId && previous.clientBatchId
+    ? { clientBatchId: previous.clientBatchId, clientBatchIndex: previous.clientBatchIndex }
+    : {}),
+  ...(!saved.deliveryAction && previous.deliveryAction ? { deliveryAction: previous.deliveryAction } : {}),
+  ...(previous.localMediaPreviewUrl ? { localMediaPreviewUrl: previous.localMediaPreviewUrl } : {}),
+});
+
+// Apply local delivery state only to the rendered list. A membership update,
+// unrelated message or older page cannot acknowledge a send or change its error.
+export const mergeLocalDeliveries = (
+  roomId: string,
+  canonical: Message[],
+  previous: Message[],
+  deletedIds?: ReadonlySet<string>,
+) => {
+  const local = new Map<string, Message>();
+  for (const message of previous) {
+    if (message.roomId !== roomId) continue;
+    // Between ACK and replay a sent row is visible only in React. Keep it
+    // through incremental events, but respect deletions and fresh snapshots.
+    if (message.deliveryStatus === "pending" || message.deliveryStatus === "failed"
+      || (message.deliveryStatus === "sent" && deletedIds && !deletedIds.has(message.id))) {
+      local.set(message.clientMessageId ?? message.id, message);
+    }
+  }
+  if (!local.size) return canonical;
+
+  const merged = canonical.map(message => {
+    const key = message.clientMessageId ?? message.id;
+    const prior = local.get(key);
+    if (!prior || !sameDelivery(prior, message)) return message;
+    local.delete(key);
+    if (prior.deliveryStatus === "sent" && !prior.localMediaPreviewUrl) return message;
+    return withDeliveryDetails(markMessageSent(message), prior);
+  });
+  return local.size ? sortMessages([...merged, ...local.values()]) : merged;
+};
+
 export const upsertMessage = (messages: Message[], message: Message) => {
   const serverMessage = message.clientMessageId ? markMessageSent(message) : message;
 
   if (serverMessage.clientMessageId) {
-    const clientMessageIndex = messages.findIndex(existing =>
-      existing.clientMessageId === serverMessage.clientMessageId
-    );
-
+    const clientMessageIndex = messages.findIndex(existing => sameDelivery(existing, serverMessage));
     if (clientMessageIndex !== -1) {
       const next = [...messages];
-      const optimisticMessage = messages[clientMessageIndex];
-      const optimisticAction = optimisticMessage.deliveryAction;
-      const localMediaPreviewUrl = optimisticMessage.localMediaPreviewUrl;
-      next[clientMessageIndex] = {
-        ...serverMessage,
-        ...(!hasCanonicalPosition(serverMessage) && hasCanonicalPosition(optimisticMessage)
-          ? { position: optimisticMessage.position }
-          : {}),
-        // The optimistic timestamp is also the sender's stable display order.
-        // Server acknowledgements for text and media finish at different times;
-        // replacing it with the acknowledgement timestamp makes a mixed send
-        // visibly reorder while it is settling.
-        timestamp: optimisticMessage.timestamp,
-        ...(!serverMessage.clientBatchId && optimisticMessage.clientBatchId
-          ? {
-              clientBatchId: optimisticMessage.clientBatchId,
-              clientBatchIndex: optimisticMessage.clientBatchIndex,
-            }
-          : {}),
-        ...(!serverMessage.deliveryAction && optimisticAction ? { deliveryAction: optimisticAction } : {}),
-        ...(localMediaPreviewUrl ? { localMediaPreviewUrl } : {}),
-      };
+      next[clientMessageIndex] = withDeliveryDetails(serverMessage, messages[clientMessageIndex]);
       return sortMessages(next);
     }
   }
@@ -168,7 +191,7 @@ export const addOptimisticMessage = (messages: Message[], optimisticMessage: Mes
 
   if (
     optimisticMessage.clientMessageId &&
-    messages.some(message => message.clientMessageId === optimisticMessage.clientMessageId)
+    messages.some(message => sameDelivery(message, optimisticMessage))
   ) {
     return messages;
   }
@@ -181,7 +204,11 @@ export const replaceOptimisticMessage = (
   clientMessageId: string,
   savedMessage: Message
 ) => {
-  return upsertMessage(messages, { ...savedMessage, clientMessageId });
+  const confirmed = { ...savedMessage, clientMessageId };
+  // A room event can settle, edit or delete the row before its ACK arrives.
+  if (!messages.some(message => sameDelivery(message, confirmed) &&
+    (message.deliveryStatus === "pending" || message.deliveryStatus === "failed"))) return messages;
+  return upsertMessage(messages, confirmed);
 };
 
 export const markOptimisticMessageFailed = (
