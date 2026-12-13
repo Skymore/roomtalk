@@ -150,6 +150,16 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
     assert.equal((await proposal(memory.id, 'memory')).idea.status, 'dismissed');
   });
 
+  it('can accept a generated suggestion for a full-length goal with a legacy description', async () => {
+    const saved = await goal('🗓'.repeat(80), { prompt: 'Review '.padEnd(16000, 'a') });
+    const idea = (await ideas.refresh(owner)).ideas.find(item => item.source.id === saved.id)!;
+    assert.equal(idea.source.title, saved.title);
+    assert.ok(idea.title.length <= 160);
+    assert.ok(idea.prompt.length <= 16000);
+    const accepted = await scheduler.acceptIdea(owner, idea.id, idea.prompt, idea.updatedAt);
+    assert.equal(accepted.idea.status, 'accepted');
+  });
+
   it('rolls back queue admission and leaves the suggestion retryable when message persistence fails', async () => {
     const saved = await goal('Atomic queue'); const idea = (await proposal(saved.id)).idea;
     // Trigger only this fixture's queue insert, leaving concurrent tests untouched.

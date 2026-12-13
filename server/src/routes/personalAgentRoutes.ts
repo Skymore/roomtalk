@@ -80,10 +80,10 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   };
 
   app.get('/api/personal-agent', withProfile(async (_req, res, profile) => {
-    const [rooms, goals, ideas] = await Promise.all([
+    const [rooms, goals] = await Promise.all([
       store.readPersonalAgentRooms!(profile.clientId), store.readPersonalAgentGoals!(profile.clientId),
-      options.ideas?.refresh(profile.clientId).then(()=>options.ideas!.list(profile.clientId,{status:'all'})),
     ]);
+    const ideas = await options.ideas?.refresh(profile.clientId, { rooms, goals, status: 'all' });
     return res.json({ profile, rooms, goals, ideas: ideas?.ideas || [] });
   }));
 
@@ -206,8 +206,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     if (options.google && (await options.google.auth.status(profile.clientId)).connected) {
       await options.google.mail(profile.clientId);
     }
-    await options.ideas.refresh(profile.clientId);
-    return res.json(await options.ideas.list(profile.clientId,{status:'all'}));
+    return res.json(await options.ideas.refresh(profile.clientId, { status: 'all' }));
   }));
   app.patch('/api/personal-agent/ideas/:id', withProfile(async (req, res, profile) => {
     if (!options.ideas) return res.status(503).json({ error: 'Suggestions are unavailable' });

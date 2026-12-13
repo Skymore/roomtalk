@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PersonalAgentIdeaConflictError, RoomStore } from '../repositories/store';
-import { PersonalAgentIdea, PersonalAgentIdeaSourceKind } from '../types';
+import { PersonalAgentGoal, PersonalAgentIdea, PersonalAgentIdeaSourceKind, Room } from '../types';
 import type {Mail} from './personalAgentGoogleTypes';
 
 export class PersonalAgentIdeaError extends Error {
@@ -9,6 +9,11 @@ export class PersonalAgentIdeaError extends Error {
 const text = (value: unknown, name: string, max: number) => {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new RangeError(`Invalid ${name}`);
   return value.trim();
+};
+// Keep the instruction after a long mail header, and never split a UTF-16 pair.
+const generatedText = (value: string, max: number, suffix = '') => {
+  const available = max - suffix.length;
+  return (value.length > available ? value.slice(0, available - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : value) + suffix;
 };
 export const personalIdeaPrompt = (value: unknown) => text(value, 'task instructions', 16000);
 export const personalIdeaRevision = (value: unknown) => {
@@ -48,33 +53,44 @@ export class PersonalAgentIdeaService {
     return { idea: saved };
   }
 
-  async refresh(clientId: string) {
+  async refresh(clientId: string, options: { rooms?: Room[]; goals?: PersonalAgentGoal[]; status?: 'new' | 'all' } = {}) {
     // OpenMuse refreshIdeas: PDF forms, coordination mail and goals without milestones.
-    const goals = await this.store.readPersonalAgentGoals!(clientId);
+    const goals = options.goals ?? await this.store.readPersonalAgentGoals!(clientId);
     for (const goal of goals.filter(item => item.enabled && !item.completedAt && !item.milestones?.length)) {
-      try { await this.propose(clientId, { sourceKind: 'goal', sourceId: goal.id, title: `Let's make a plan for ${goal.title}`,taskKind:'plan',
+      try { await this.propose(clientId, { sourceKind: 'goal', sourceId: goal.id, taskKind: 'plan',
+        // Accepted suggestions become goals with a 160-character title limit.
+        title: generatedText(`Let's make a plan for ${goal.title}`, 160),
         reason: 'This goal has no milestones yet. A concrete plan will give it a next step.',
-        prompt: `Create an actionable plan for ${goal.title}. ${goal.prompt}`,
+        prompt: generatedText(`Create an actionable plan for ${goal.title}. ${goal.prompt}`, 16000),
       }, undefined, true); }
       catch (error) { if (!(error instanceof PersonalAgentIdeaConflictError) && !(error instanceof PersonalAgentIdeaError && error.statusCode === 404)) throw error; }
     }
-    const connection=await this.store.readPersonalGoogleCredential!(clientId);
-    const records=await this.store.readPersonalGoogleRecords!(clientId,'mail');
-    const mail=records.filter(record=>connection?.connectionId && record.connectionId===connection.connectionId).map(record=>record.data as unknown as Mail);
+    const connection = await this.store.readPersonalGoogleCredential!(clientId);
+    const records = connection?.connectionId ? await this.store.readPersonalGoogleRecords!(clientId, 'mail') : [];
+    const mail = records.filter(record => record.connectionId === connection?.connectionId).map(record => record.data as unknown as Mail);
     const sent=new Set(mail.filter(item=>/^Sent\b/i.test(item.label)).map(item=>item.id));
     const completed=new Set<string>();
-    for(const room of (await this.store.readPersonalAgentRooms!(clientId)).filter(room=>room.personalAgentTaskStatus==='complete')){
-      const task=await this.store.readPersonalAgentTask!(clientId,room.id);
-      if(task?.input.messageId)completed.add(`${task.kind}:${task.input.messageId}`);
+    if (connection?.connectionId) {
+      // Older suggestions can still refer to mail outside the recent cache page.
+      const rooms = options.rooms ?? await this.store.readPersonalAgentRooms!(clientId);
+      for (const room of rooms) {
+        if (room.personalAgentTaskStatus !== 'complete' || !room.personalAgentTaskKind || room.personalAgentTaskKind === 'monitor') continue;
+        const task = await this.store.readPersonalAgentTask!(clientId, room.id);
+        if (task?.input.messageId) completed.add(`${task.kind}:${task.input.messageId}`);
+      }
     }
     const obsolete=(kind:PersonalAgentIdea['taskKind'],id:string)=>sent.has(id)||completed.has(`${kind}:${id}`);
     for(const kind of ['document','agent'] as const){
       const candidates=mail.filter(item=>!obsolete(kind,item.id) && (kind==='document'?item.attachments.length && /form|permission|complete|fill|sign/i.test(`${item.subject} ${item.body}`):/coffee|meet|available|schedule/i.test(`${item.subject} ${item.body}`))).slice(0,5);
       for(const message of candidates){
         try{await this.propose(clientId,{sourceKind:'mail',sourceId:message.id,taskKind:kind,
-          title:kind==='document'?`I can help with ${message.subject}`:`I can help coordinate ${message.subject}`,
-          reason:kind==='document'?`${message.sender} sent a document that may need your attention. I can prepare it and a reply for your review.`:`${message.sender} mentioned getting together. I can check your calendar and prepare a response for review.`,
-          prompt:kind==='document'?`Help complete the PDF from “${message.subject}” and prepare a reply for review.`:`Review the email “${message.subject}”, check my calendar, and propose a next step. Ask me about missing preferences before preparing a reply.`,
+          title: generatedText(kind === 'document' ? `I can help with ${message.subject}` : `I can help coordinate ${message.subject}`, 160),
+          reason: generatedText(message.sender, 2000, kind === 'document'
+            ? ' sent a document that may need your attention. I can prepare it and a reply for your review.'
+            : ' mentioned getting together. I can check your calendar and prepare a response for review.'),
+          prompt: kind === 'document'
+            ? generatedText(`Help complete the PDF from “${message.subject}`, 16000, '” and prepare a reply for review.')
+            : generatedText(`Review the email “${message.subject}`, 16000, '”, check my calendar, and propose a next step. Ask me about missing preferences before preparing a reply.'),
         },undefined,true);}catch(error){if(!(error instanceof PersonalAgentIdeaConflictError) && !(error instanceof PersonalAgentIdeaError && error.statusCode===404))throw error;}
       }
     }
@@ -92,7 +108,7 @@ export class PersonalAgentIdeaService {
       offset += found.ideas.length - retired;
       if (offset >= found.total - retired || !found.ideas.length) break;
     }
-    return this.list(clientId);
+    return this.list(clientId, { status: options.status });
   }
 
   async dismiss(clientId: string, id: string, revision: unknown) {

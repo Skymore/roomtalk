@@ -3,9 +3,10 @@ import { afterEach, describe, it } from 'node:test';
 import { AddressInfo } from 'node:net';
 import express from 'express';
 import { registerPersonalAgentRoutes, PersonalAgentRouteOptions } from './personalAgentRoutes';
+import { PersonalAgentIdeaService } from '../services/personalAgentIdeas';
 import { PersonalGoogleError } from '../services/personalAgentGoogleAuth';
 import { getRoomActor, authorizeRoomAction } from '../socket/roomAuthorization';
-import { PersonalAgentGoal, PersonalAgentProfile, Room } from '../types';
+import { PersonalAgentGoal, PersonalAgentIdea, PersonalAgentProfile, Room } from '../types';
 
 const now = '2026-10-05T12:00:00.000Z';
 const privateRoom: Room = {
@@ -20,7 +21,7 @@ const profile: PersonalAgentProfile = {
 const closes: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(closes.splice(0).map(close => close())); });
 
-async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas'> = {}) {
+async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
   const profiles = new Map([['owner', { ...profile }], ['other', { ...profile, clientId: 'other', mainRoomId: 'other-main' }]]);
   const goals = new Map<string, PersonalAgentGoal>();
   const rooms = new Map<string, Room>([[privateRoom.id, { ...privateRoom }]]);
@@ -46,6 +47,7 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
         ...(updates.archived !== undefined ? { personalAgentArchivedAt: updates.archived ? now : undefined } : {}) };
       rooms.set(id, updated); return updated;
     },
+    ...overrides,
   };
   const app = express(); app.use(express.json());
   registerPersonalAgentRoutes(app, {
@@ -69,6 +71,87 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('reuses the snapshot and skips mail and task reads for disconnected accounts', async () => {
+    const reads = { rooms: 0, goals: 0, mail: 0, tasks: 0 };
+    const chats: Room[] = Array.from({ length: 100 }, (_, i) => ({
+      ...privateRoom, id: 'side-' + i, personalAgentThreadKind: 'task', personalAgentTaskStatus: 'complete',
+    }));
+    const store = {
+      readPersonalAgentRooms: async () => { reads.rooms++; return [privateRoom, ...chats]; },
+      readPersonalAgentGoals: async () => { reads.goals++; return []; },
+      readPersonalGoogleCredential: async () => null,
+      readPersonalGoogleRecords: async () => { reads.mail++; return []; },
+      readPersonalAgentTask: async () => { reads.tasks++; return null; },
+      readPersonalAgentIdeas: async () => ({ ideas: [], total: 0 }),
+    };
+    const { request } = await startServer({ ideas: new PersonalAgentIdeaService(store as any) }, store);
+    const response = await request('/api/personal-agent?clientId=owner');
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).rooms.length, 101);
+    assert.deepEqual(reads, { rooms: 1, goals: 1, mail: 0, tasks: 0 });
+  });
+
+  it('loads the conversation list with oversized mail headers while preserving manual validation', async () => {
+    const subject = '📅'.repeat(9000);
+    const source = { id: 'mail-id', title: subject, excerpt: 'Can we meet?', recordedAt: now, kind: 'mail' as const };
+    const saved: PersonalAgentIdea[] = [];
+    const store = {
+      readPersonalAgentRooms: async () => [privateRoom],
+      readPersonalAgentGoals: async () => [],
+      readPersonalGoogleCredential: async () => ({ connectionId: 'current' }),
+      readPersonalGoogleRecords: async () => [{ connectionId: 'current', data: {
+        id: source.id, label: 'Inbox', subject, sender: 'S'.repeat(2000), body: source.excerpt, attachments: [],
+      } }],
+      readPersonalAgentIdeaSource: async () => source,
+      savePersonalAgentIdea: async (idea: PersonalAgentIdea) => { saved.push(idea); return idea; },
+      readPersonalAgentIdeas: async () => ({ ideas: saved, total: saved.length }),
+    };
+    const ideas = new PersonalAgentIdeaService(store as any);
+    const { request } = await startServer({ ideas });
+    const response = await request('/api/personal-agent?clientId=owner');
+    assert.equal(response.status, 200);
+    const snapshot = await response.json();
+    assert.equal(snapshot.rooms[0].id, privateRoom.id);
+    assert.equal(snapshot.ideas.length, 1);
+    const [idea] = saved;
+    assert.equal(idea.source.title, subject);
+    assert.ok(idea.title.length <= 160 && idea.reason.length <= 2000 && idea.prompt.length <= 16000);
+    assert.match(idea.prompt, /before preparing a reply\.$/);
+    assert.doesNotThrow(() => encodeURIComponent(idea.title + idea.reason + idea.prompt));
+    await assert.rejects(ideas.propose('owner', {
+      sourceKind: 'mail', sourceId: source.id, title: subject, reason: 'Follow up', prompt: 'Prepare a reply',
+    }), /Invalid title/);
+  });
+
+  it('retires a handled mail suggestion outside the recent mail page without reading ordinary chats', async () => {
+    const source = { id: 'older-mail', kind: 'mail' as const, recordedAt: now };
+    const idea = { id: 'pending', status: 'new', taskKind: 'plan', source, updatedAt: now };
+    const reads: string[] = [];
+    const store = {
+      readPersonalAgentGoals: async () => [],
+      readPersonalAgentRooms: async () => [
+        { id: 'chat', personalAgentTaskStatus: 'complete' },
+        { id: 'watch', personalAgentTaskKind: 'monitor', personalAgentTaskStatus: 'complete' },
+        { id: 'task', personalAgentTaskKind: 'plan', personalAgentTaskStatus: 'complete' },
+      ],
+      readPersonalGoogleCredential: async () => ({ connectionId: 'current' }),
+      readPersonalGoogleRecords: async () => [],
+      readPersonalAgentTask: async (_owner: string, id: string) => {
+        reads.push(id);
+        return { kind: 'plan', input: { messageId: source.id } };
+      },
+      readPersonalAgentIdeas: async (_owner: string, { status }: { status?: string }) =>
+        status && status !== idea.status ? { ideas: [], total: 0 } : { ideas: [idea], total: 1 },
+      readPersonalAgentIdeaSource: async () => source,
+      dismissPersonalAgentIdea: async () => { idea.status = 'dismissed'; return idea; },
+    };
+    const { request } = await startServer({ ideas: new PersonalAgentIdeaService(store as any) }, store as any);
+    const response = await request('/api/personal-agent?clientId=owner');
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).ideas[0].status, 'dismissed');
+    assert.deepEqual(reads, ['task']);
+  });
+
   it('reads snapshots without synchronizing Gmail, even when Gmail is over quota', async () => {
     let mailCalls = 0;
     let localRefreshes = 0;
@@ -76,7 +159,7 @@ describe('personal agent API', () => {
       google: { auth: { status: async () => ({ connected: true }) }, mail: async () => {
         mailCalls++; throw new PersonalGoogleError('Gmail quota exceeded', 403);
       } } as any,
-      ideas: { refresh: async () => { localRefreshes++; }, list: async () => ({ ideas: [], total: 0 }) } as any,
+      ideas: { refresh: async () => { localRefreshes++; return { ideas: [], total: 0 }; } } as any,
     });
     for (let poll = 0; poll < 2; poll++) {
       const response = await request('/api/personal-agent?clientId=owner');
@@ -99,7 +182,9 @@ describe('personal agent API', () => {
       google: { auth: { status: async () => ({ connected }) }, mail: async (clientId: string) => {
         assert.equal(clientId, 'owner'); calls.push('mail');
       } } as any,
-      ideas: { refresh: async () => { calls.push('ideas'); }, list: async () => ({ ideas: [], total: 0 }) } as any,
+      ideas: { refresh: async (_id: string, options: { status: string }) => {
+        assert.equal(options.status, 'all'); calls.push('ideas'); return { ideas: [], total: 0 };
+      } } as any,
     });
     assert.equal((await request('/api/personal-agent/ideas/refresh', 'owner', 'POST', {})).status, 200);
     assert.deepEqual(calls, ['mail', 'ideas']);
