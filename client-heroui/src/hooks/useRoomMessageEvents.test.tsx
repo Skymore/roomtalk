@@ -1319,6 +1319,75 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     expect(onRoomUpdated).toHaveBeenCalledWith(updatedRoom);
   });
 
+  it('keeps new messages when replay clears the old history and positions restart', async () => {
+    cacheMock.memory = {
+      roomId: 'room-1', messages: [message({ id: 'old', position: 1 })],
+      lastAppliedSeq: 2, hasMore: true, oldestMessageId: 'old', cachedAt: Date.now(),
+    };
+    socketMock.requestEvents.mockImplementationOnce(async request => eventPage(request.requestId, request.afterSeq, {
+      headSeq: 4,
+      events: [
+        event(3, { type: 'messages.deleted', payload: { messageIds: ['older', 'old'] } }),
+        event(4, { payload: { messageIds: ['fresh'], messages: [message({ id: 'fresh', position: 0 })] } }),
+      ],
+    }));
+    render(<Harness />);
+    const state = screen.getByTestId('state').dataset;
+    await waitFor(() => expect(state.seq).toBe('4'));
+    expect(state.messages).toBe('fresh');
+  });
+
+  it.each(['live', 'replay'])('keeps the loaded history contiguous after a %s reaction outside the window', async source => {
+    const requestHistoryRef: { current: RoomMessageHistoryRequest | null } = { current: null };
+    const history = Array.from({ length: 240 }, (_, position) => message({ id: `m${position + 1}`, position }));
+    socketMock.requestSnapshot.mockImplementation(async request => {
+      const end = request.beforeMessageId
+        ? history.findIndex(item => item.id === request.beforeMessageId)
+        : history.length;
+      const start = Math.max(0, end - request.limit);
+      return snapshot({
+        requestId: request.requestId,
+        mode: request.beforeMessageId ? 'prepend' : 'replace',
+        messages: history.slice(start, end),
+        snapshotSeq: request.beforeMessageId ? 241 : 240,
+        hasMore: start > 0,
+        oldestMessageId: history[start].id,
+      });
+    });
+    render(<Harness requestHistoryRef={requestHistoryRef} />);
+    const state = screen.getByTestId('state').dataset;
+    await waitFor(() => expect(socketMock.requestEvents).toHaveBeenCalledTimes(1));
+
+    // The same event updates both an unloaded row and the first visible one.
+    for (const index of [9, 160]) {
+      history[index] = { ...history[index], reactions: [{ clientId: 'other', type: 'like' }] };
+    }
+    const update = event(241, {
+      payload: { messageIds: ['m10', 'm161'], messages: [history[9], history[160]] },
+    });
+    if (source === 'live') {
+      act(() => socketMock.trigger('room_event_available', { roomId: 'room-1', headSeq: 241, events: [update] }));
+    } else {
+      socketMock.requestEvents.mockImplementationOnce(async request => (
+        eventPage(request.requestId, request.afterSeq, { headSeq: 241, events: [update] })
+      ));
+      act(() => socketMock.trigger('connect'));
+    }
+    await waitFor(() => expect(state.seq).toBe('241'));
+    expect(state.oldest).toBe('m161');
+    expect(cacheMock.writeCachedRoomMessageWindow).toHaveBeenLastCalledWith(expect.objectContaining({
+      oldestMessageId: 'm161', messages: history.slice(160), lastAppliedSeq: 241,
+    }));
+
+    await act(async () => { await requestHistoryRef.current?.({ beforeMessageId: state.oldest }); });
+    expect(state.oldest).toBe('m81');
+    await act(async () => { await requestHistoryRef.current?.({ beforeMessageId: state.oldest }); });
+    expect(state.messages).toBe(history.map(item => item.id).join(','));
+    expect(state.more).toBe('false');
+    expect(state.seq).toBe('241');
+    expect(cacheMock.writeCachedRoomMessageWindow).toHaveBeenLastCalledWith(expect.objectContaining({ messages: history }));
+  });
+
   it('paginates older history without moving the live event cursor', async () => {
     const requestHistoryRef: { current: RoomMessageHistoryRequest | null } = { current: null };
     cacheMock.memory = {

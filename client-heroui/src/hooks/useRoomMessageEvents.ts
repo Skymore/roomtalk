@@ -629,7 +629,14 @@ export const useRoomMessageEvents = ({
           });
           return false;
         }
+        // Validate the entire event, but keep older reactions and edits outside the
+        // loaded page. After a clear the next message can start at position zero.
+        const oldestPosition = hasMoreMessages ? projectionMessages[0]?.position : undefined;
         projectionMessages = step.messages;
+        if (oldestPosition !== undefined && event.type === 'messages.upserted'
+          && event.payload.messages?.some(message => message.position !== undefined && message.position < oldestPosition)) {
+          projectionMessages = projectionMessages.filter(message => message.position === undefined || message.position >= oldestPosition);
+        }
         projectionTurns = step.turns;
         deletedMediaAssetIds.push(...step.deletedMediaAssetIds);
         roomDeleted ||= step.roomDeleted;

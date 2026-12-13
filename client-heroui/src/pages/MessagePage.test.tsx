@@ -783,6 +783,24 @@ describe('MessagePage room session restore', () => {
     expect(screen.getByTestId('room-join-modal').getAttribute('data-room-id')).toBe('lookup-room-b');
   });
 
+  it('starts a fresh workspace when switching directly between two code rooms', async () => {
+    const workspace = (id: string) => room({ id, type: 'codeAgent', codeAgentBackend: 'codex-app-server' });
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(workspace('room-1')));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    socketApiMock.joinRoom.mockImplementation(async (roomId: string) => ({
+      room: workspace(roomId),
+      permissions: permissions({ roomId }),
+      memberCount: 2,
+    }));
+    renderPage();
+    const initial = await screen.findByTestId('code-agent-room-view');
+    await waitFor(() => expect(initial.getAttribute('data-session-ready')).toBe('true'));
+    expect(initial.getAttribute('data-room-id')).toBe('room-1');
+    fireEvent.click(screen.getByTestId('sidebar-select-room-2'));
+    await waitFor(() => expect(screen.getByTestId('code-agent-room-view').getAttribute('data-room-id')).toBe('room-2'));
+    expect(screen.getByTestId('code-agent-room-view')).not.toBe(initial);
+  });
+
   it('does not clear a newly joined room when an older room delete ack arrives late', async () => {
     localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
     localStorage.setItem('roomtalk_current_view', 'chat');

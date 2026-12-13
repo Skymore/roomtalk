@@ -196,15 +196,6 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
     : t('codeAgentAccessDenied');
 
   React.useEffect(() => {
-    setReplyToMessage(null);
-    setShowScrollButton(false);
-    setIsMobileFileManagerOpen(false);
-    setHasMobileFileManagerMounted(false);
-    setWorkspaceRoot(null);
-    setPendingWorkspaceFileSaves(new Set());
-  }, [currentRoom.id]);
-
-  React.useEffect(() => {
     if (canUseRetainedRoomAccess) return;
     setIsMobileFileManagerOpen(false);
     setHasMobileFileManagerMounted(false);

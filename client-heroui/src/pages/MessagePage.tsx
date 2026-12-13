@@ -1444,6 +1444,7 @@ export const MessagePage: React.FC = () => {
         if (codeAgentBackend) {
           return (
             <CodeAgentRoomView
+              key={currentRoom.id}
               currentRoom={currentRoom}
               memberCount={memberCount}
               isRestoringRoom={isCurrentRoomSessionRestoring}
