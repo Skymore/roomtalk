@@ -454,6 +454,45 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  const hasPendingWorkspaceFileSaves = pendingWorkspaceFileSaves.size > 0;
+  const fileManagerToggleLabel = isFileManagerCollapsed
+    ? t('codeAgentExpandWorkspaceFiles')
+    : t('codeAgentCollapseWorkspaceFiles');
+  const fileManagerToggleTitle = hasPendingWorkspaceFileSaves
+    ? `${fileManagerToggleLabel} - ${t('codeAgentWorkspaceFilesSavePending')}`
+    : fileManagerToggleLabel;
+  const mobileFileManagerTitle = hasPendingWorkspaceFileSaves
+    ? `${t('codeAgentWorkspaceFiles')} - ${t('codeAgentWorkspaceFilesSavePending')}`
+    : t('codeAgentWorkspaceFiles');
+
+  const backendAvailable = isSupportedCodeAgentBackend(backend) && availableBackends.includes(backend);
+  const roomTools = backendAvailable ? (
+    <Button
+      isIconOnly
+      variant="light"
+      size="sm"
+      radius="full"
+      className="relative h-11 w-11 min-w-11 text-[#a34d32] dark:text-[#f0a487] lg:hidden"
+      aria-label={mobileFileManagerTitle}
+      title={mobileFileManagerTitle}
+      isDisabled={!canUseRetainedRoomAccess}
+      onPress={() => {
+        openCodeAgentRightPanel(currentRoom.id, 'files');
+        setHasMobileFileManagerMounted(true);
+        setIsMobileFileManagerOpen(true);
+      }}
+    >
+      <Icon icon="lucide:folder-open" className="h-5 w-5" />
+      {hasPendingWorkspaceFileSaves ? (
+        <span
+          aria-hidden="true"
+          data-testid="code-agent-mobile-file-save-pending-indicator"
+          className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#c96442] ring-2 ring-[#faf9f5] dark:bg-[#ffb197] dark:ring-[#1d1d1b]"
+        />
+      ) : null}
+    </Button>
+  ) : null;
+
   const header = personalAgent ? (
     <header className="flex min-h-16 items-center gap-3 border-b border-[#dedbd0] bg-[#faf9f5] px-3 py-3 dark:border-[#30302e] dark:bg-[#1d1d1b] sm:px-5">
       <Button isIconOnly size="sm" variant="light" aria-label={t('personalAgentBack')} onPress={() => setView('personal')}>
@@ -464,6 +503,7 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
         <h2 className="truncate text-sm font-semibold" data-testid="chat-room-title">{currentRoom.name}</h2>
         <p className="mt-0.5 text-xs text-[#5e5d59] dark:text-[#b0aea5]">{t('personalAgentPrivateChat')}</p>
       </div>
+      {roomTools}
       {showRoomSessionSpinner ? <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin text-secondary" aria-label={t('loading')} /> : !isRoomSessionReady ? (
         <Button size="sm" variant="flat" onPress={onRetryRoomSession}>{t('retry')}</Button>
       ) : <span className="hidden text-xs text-[#5e5d59] dark:text-[#b0aea5] sm:block">{t(getCodeAgentStatus(currentRoom, defaultBackend) === 'running' ? 'personalAgentWorking' : 'personalAgentReady')}</span>}
@@ -494,13 +534,14 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
       codeAgentDefaultMode={effectiveDefaultMode}
       codeAgentAvailableBackends={availableBackends}
       codeAgentDefaultBackend={defaultBackend}
+      roomTools={roomTools}
       onRoomUpdated={onRoomUpdated}
       showSuccess={showSuccess}
       showError={showError}
     />
   );
 
-  if (!isSupportedCodeAgentBackend(backend) || !availableBackends.includes(backend)) {
+  if (!backendAvailable) {
     return (
       <div className="flex h-full min-h-0 min-w-0 w-full flex-1 flex-col bg-[#f5f4ed] dark:bg-[#141413]">
         {header}
@@ -545,17 +586,6 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
       onFileSavePendingChange={handleWorkspaceFileSavePendingChange}
     />;
   };
-
-  const hasPendingWorkspaceFileSaves = pendingWorkspaceFileSaves.size > 0;
-  const fileManagerToggleLabel = isFileManagerCollapsed
-    ? t('codeAgentExpandWorkspaceFiles')
-    : t('codeAgentCollapseWorkspaceFiles');
-  const fileManagerToggleTitle = hasPendingWorkspaceFileSaves
-    ? `${fileManagerToggleLabel} - ${t('codeAgentWorkspaceFilesSavePending')}`
-    : fileManagerToggleLabel;
-  const mobileFileManagerTitle = hasPendingWorkspaceFileSaves
-    ? `${t('codeAgentWorkspaceFiles')} - ${t('codeAgentWorkspaceFilesSavePending')}`
-    : t('codeAgentWorkspaceFiles');
 
   return (
     <CodeAgentDiffWorkerPoolProvider>
@@ -631,31 +661,6 @@ export const CodeAgentRoomView: React.FC<CodeAgentRoomViewProps> = ({
               <Icon icon="lucide:arrow-down" className="h-4 w-4" />
             </Button>
           )}
-
-          <Button
-            isIconOnly
-            variant="solid"
-            size="sm"
-            radius="full"
-            className="absolute right-3 top-3 z-40 h-10 w-10 min-w-10 bg-[#30302e] text-[#faf9f5] shadow-[0_0_0_1px_rgba(194,192,182,0.7),0_10px_24px_rgba(20,20,19,0.16)] dark:bg-[#faf9f5] dark:text-[#141413] lg:hidden"
-            aria-label={mobileFileManagerTitle}
-            title={mobileFileManagerTitle}
-            isDisabled={!canUseRetainedRoomAccess}
-            onPress={() => {
-              openCodeAgentRightPanel(currentRoom.id, 'files');
-              setHasMobileFileManagerMounted(true);
-              setIsMobileFileManagerOpen(true);
-            }}
-          >
-            <Icon icon="lucide:folder-tree" className="h-4 w-4" />
-            {hasPendingWorkspaceFileSaves ? (
-              <span
-                aria-hidden="true"
-                data-testid="code-agent-mobile-file-save-pending-indicator"
-                className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[#c96442] shadow-[0_0_0_2px_#30302e] dark:bg-[#ffb197] dark:shadow-[0_0_0_2px_#faf9f5]"
-              />
-            ) : null}
-          </Button>
 
           <div
             ref={composerRef}

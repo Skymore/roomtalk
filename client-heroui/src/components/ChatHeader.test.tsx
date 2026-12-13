@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Room } from '../utils/types';
 import { ChatHeader } from './ChatHeader';
+import { getRoomMembers } from '../utils/socket';
 
 const notificationMocks = vi.hoisted(() => ({
   getRoomNotificationsMuted: vi.fn(async () => false),
@@ -86,6 +87,25 @@ describe('ChatHeader room notification indicator', () => {
     cleanup();
     vi.clearAllMocks();
     notificationMocks.getRoomNotificationsMuted.mockResolvedValue(false);
+  });
+
+  it('keeps the member list and room ID accessible from the compact header', async () => {
+    const copy = vi.fn();
+    const { unmount } = render(React.cloneElement(header(), {
+      handleCopyToClipboard: copy,
+      roomTools: <button>Workspace files</button>,
+    }));
+    expect(screen.getByText('Workspace files').closest('header')).toBeTruthy();
+    const members = screen.getByTestId('room-member-count');
+    expect(members.textContent).toContain('roomOnlineCount');
+    fireEvent.click(members);
+    await waitFor(() => expect(getRoomMembers).toHaveBeenCalledWith(room.id));
+    unmount();
+
+    render(React.cloneElement(header(), { handleCopyToClipboard: copy }));
+    fireEvent.click(screen.getByRole('button', { name: 'ariaLabelRoomActions' }));
+    fireEvent.click(await screen.findByText('copyRoomId'));
+    expect(copy).toHaveBeenCalledWith(room.id);
   });
 
   it('shows a muted icon before the room name when room notifications are disabled', async () => {

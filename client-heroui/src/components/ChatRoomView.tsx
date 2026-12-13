@@ -76,6 +76,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const { t } = useTranslation();
   const [replyToMessage, setReplyToMessage] = React.useState<Message | null>(null);
   const composerRef = React.useRef<HTMLDivElement>(null);
+  const [roomTools, setRoomTools] = React.useState<HTMLDivElement | null>(null);
   const messageListRef = React.useRef<MessageListHandle>(null);
   const [composerHeight, setComposerHeight] = React.useState(96);
   const [showScrollButton, setShowScrollButton] = React.useState(false);
@@ -110,6 +111,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col bg-[#f5f4ed] dark:bg-[#141413]">
       <ChatHeader
+        roomTools={<div ref={setRoomTools} className="flex items-center" />}
         currentRoom={currentRoom}
         memberCount={memberCount}
         isRestoringRoom={isRestoringRoom}
@@ -144,6 +146,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           <MessageList
             key={currentRoom.id}
             ref={messageListRef}
+            headerActionsContainer={roomTools}
             roomId={currentRoom.id}
             room={currentRoom}
             onReply={setReplyToMessage}

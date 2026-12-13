@@ -284,6 +284,33 @@ describe('MessageInputAIControls', () => {
     expect(onCodeAgentModeChange).toHaveBeenCalledWith('fullAccess');
   });
 
+  it.each([
+    { isCodeAgentRoom: false, askLabel: 'askAI', mention: '@AI' },
+    { isCodeAgentRoom: true, askLabel: 'runAgent', mention: '@Codex' },
+  ])('separates the $mention action from room-only sending', ({ isCodeAgentRoom, askLabel, mention }) => {
+    const props = { ...baseProps, isCodeAgentRoom, codeAgentBackend: 'codex-app-server' as const };
+    const { rerender } = render(<MessageInputAIControls {...props} />);
+    const send = screen.getByRole('button', { name: 'send' }) as HTMLButtonElement;
+    const ask = screen.getByRole('button', { name: askLabel });
+    expect(ask.textContent).toContain(mention);
+    expect(send.getAttribute('aria-describedby')).toBe(screen.getByText('roomSendOnly').id);
+    expect(send.disabled).toBe(true);
+    fireEvent.click(ask);
+    expect(props.onAskAI).toHaveBeenCalledWith('run');
+    expect(props.onSend).not.toHaveBeenCalled();
+
+    rerender(<MessageInputAIControls {...props} currentInputText={`${mention} hello`} />);
+    fireEvent.click(send);
+    expect(props.onSend).toHaveBeenCalledTimes(1);
+    expect(props.onAskAI).toHaveBeenCalledTimes(1);
+    rerender(<MessageInputAIControls {...props} currentInputText="waiting" isAiProcessing />);
+    expect(ask.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(ask);
+    fireEvent.click(send);
+    expect(props.onAskAI).toHaveBeenCalledTimes(1);
+    expect(props.onSend).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps Send as chat while the agent control switches between Stop and Queue', () => {
     const onAskAI = vi.fn();
     const onSend = vi.fn();
@@ -298,6 +325,7 @@ describe('MessageInputAIControls', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'codeAgentStop' }));
+    expect(screen.queryByText('@AI')).toBeNull();
     expect(onAskAI).toHaveBeenNthCalledWith(1, 'stop');
     expect((screen.getByRole('button', { name: 'send' }) as HTMLButtonElement).disabled).toBe(true);
 
@@ -313,6 +341,7 @@ describe('MessageInputAIControls', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'codeAgentQueue' }));
+    expect(screen.queryByText('@AI')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'send' }));
     expect(onAskAI).toHaveBeenNthCalledWith(2, 'queue');
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -330,6 +359,22 @@ describe('MessageInputAIControls', () => {
 
     expect(screen.getByRole('button', { name: 'codeAgentQueue' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'codeAgentStop' })).toBeNull();
+  });
+
+  it('offers Queue for review comments alone without enabling a blank room message', () => {
+    render(
+      <MessageInputAIControls
+        {...baseProps}
+        isCodeAgentRoom
+        isAgentRunning
+        hasReviewComments
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'codeAgentStop' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'send' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(baseProps.onAskAI).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'codeAgentQueue' }));
+    expect(baseProps.onAskAI).toHaveBeenCalledWith('queue');
   });
 
   it('disables the running-agent control when the room session input is locked', () => {

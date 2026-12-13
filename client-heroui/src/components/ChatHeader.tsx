@@ -51,6 +51,7 @@ interface ChatHeaderProps {
   codeAgentDefaultMode?: CodeAgentMode;
   codeAgentAvailableBackends?: CodeAgentBackend[];
   codeAgentDefaultBackend?: CodeAgentBackend;
+  roomTools?: React.ReactNode;
   onRoomUpdated: (room: Room) => void;
   showSuccess?: (message: string) => void;
   showError?: (message: string) => void;
@@ -81,6 +82,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   codeAgentDefaultMode,
   codeAgentAvailableBackends,
   codeAgentDefaultBackend = 'code-agent',
+  roomTools,
   onRoomUpdated,
   showSuccess,
   showError,
@@ -198,8 +200,12 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
 
   return (
     <>
-    <div className="safe-top flex min-h-10 items-center justify-between border-b border-[#dedbd0] bg-[#faf9f5]/90 px-2 py-0.5 backdrop-blur-md dark:border-[#30302e] dark:bg-[#1d1d1b]/90 md:min-h-16 md:px-4 md:py-1">
-      <div className="flex min-w-0 flex-1 items-center pr-1">
+    <header className={`safe-top grid shrink-0 items-center border-b border-[#dedbd0] bg-[#faf9f5]/95 px-1 backdrop-blur-md dark:border-[#30302e] dark:bg-[#1d1d1b]/95 md:flex md:min-h-16 md:px-4 md:py-1 ${
+      roomTools || !isRoomSessionReady
+        ? 'grid-cols-[5.5rem_minmax(0,1fr)_5.5rem]'
+        : 'grid-cols-[2.75rem_minmax(0,1fr)_2.75rem]'
+    }`}>
+      <div className="flex items-center">
         <Button
           isIconOnly
           variant="light"
@@ -208,15 +214,26 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             setView("rooms");
             clearRoomUrlParam();
           }}
-          className="mr-1 h-9 w-9 min-w-9 rounded-lg text-[#c96442] dark:text-[#d97757] md:hidden"
+          className="h-11 w-11 min-w-11 rounded-full text-[#a34d32] dark:text-[#f0a487] md:hidden"
         >
-          <Icon icon="lucide:chevron-left" className="h-4 w-4" />
+          <Icon icon="lucide:chevron-left" className="h-6 w-6" />
         </Button>
-        <div className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">
-          {showRoomSessionSpinner ? (
-            <Icon icon="lucide:loader-circle" className="h-4 w-4 flex-shrink-0 animate-spin text-[#c96442] dark:text-[#d97757]" />
-          ) : null}
-          <h2 data-testid="chat-room-title" className="flex w-[38vw] max-w-[148px] flex-shrink-0 items-center gap-1 font-serif text-base font-medium leading-tight text-[#141413] dark:text-[#faf9f5] md:w-[360px] md:max-w-[360px] md:text-lg">
+        {showRoomSessionSpinner ? (
+          <Icon icon="lucide:loader-circle" aria-label={t('loading')} className="mx-2 h-4 w-4 shrink-0 animate-spin text-[#c96442] dark:text-[#d97757]" />
+        ) : !isRoomSessionReady && !isRestoringRoom ? (
+          <Button
+            isIconOnly
+            variant="light"
+            aria-label={t('retry')}
+            onPress={onRetryRoomSession}
+            className="h-11 w-11 min-w-11 rounded-full text-[#a34d32] dark:text-[#f0a487] md:mr-1"
+          >
+            <Icon icon="lucide:refresh-cw" className="h-4 w-4" />
+          </Button>
+        ) : null}
+      </div>
+      <div className="relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 whitespace-nowrap md:flex-row md:justify-start md:gap-2 md:pr-1">
+          <h2 data-testid="chat-room-title" className="flex min-w-0 max-w-full items-center gap-1 text-base font-semibold leading-tight text-[#141413] dark:text-[#faf9f5] md:max-w-[360px] md:font-serif md:text-lg md:font-medium">
             {roomNotificationsMuted ? (
               <Icon
                 icon="lucide:bell-off"
@@ -227,42 +244,32 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             ) : null}
             <span className="min-w-0 truncate">{currentRoom.name}</span>
           </h2>
-          {!isRoomSessionReady && !isRestoringRoom ? (
-            <Button
-              size="sm"
-              variant="flat"
-              aria-label={t('retry')}
-              onPress={onRetryRoomSession}
-              className="h-8 min-w-8 flex-shrink-0 px-1.5 text-xs"
-              startContent={<Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />}
-            >
-              <span className="hidden sm:inline">{t('retry')}</span>
-            </Button>
-          ) : null}
           {isCodeAgent && (
             <Chip
               size="sm"
               variant="flat"
               startContent={<Icon icon="lucide:terminal" className="h-3 w-3" />}
               classNames={{
-                base: 'hidden h-6 flex-shrink-0 border border-[#c96442]/40 bg-[#c96442]/10 px-1.5 text-[#a34d32] dark:text-[#f0a487] sm:inline-flex',
+                base: 'hidden h-6 flex-shrink-0 border border-[#c96442]/40 bg-[#c96442]/10 px-1.5 text-[#a34d32] dark:text-[#f0a487] lg:inline-flex',
                 content: 'px-0 text-[11px] font-semibold',
               }}
             >
               {t('codeAgentRoomType')}
             </Chip>
           )}
-          <Popover placement="bottom-start" onOpenChange={handleMembersOpenChange}>
+          <Popover placement="bottom" onOpenChange={handleMembersOpenChange}>
             <PopoverTrigger>
               <button
                 type="button"
                 disabled={!canUseRetainedRoomAccess}
                 data-testid="room-member-count"
                 aria-label={t('onlineMembers')}
-                className="flex min-h-8 flex-shrink-0 items-center rounded-md px-2 text-xs text-[#5e5d59] transition-colors hover:bg-[#e8e6dc] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#b0aea5] dark:hover:bg-[#30302e]"
+                className="flex max-w-full shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-[#5e5d59] transition-colors before:absolute before:inset-0 hover:bg-[#e8e6dc] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#b0aea5] dark:hover:bg-[#30302e] md:min-h-8 md:before:hidden"
               >
-                <Icon icon="lucide:users" className="mr-1" width={14} />
-                {memberCount ?? "..."}
+                <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full md:hidden ${isRoomSessionReady && memberCount ? 'bg-[#329565] dark:bg-[#69ce91]' : 'bg-[#aaa79e]'}`} />
+                <span className="truncate md:hidden">{t('roomOnlineCount', { value: memberCount ?? '…' })}</span>
+                <Icon icon="lucide:users" className="hidden md:block" width={14} />
+                <span className="hidden md:inline">{memberCount ?? '…'}</span>
               </button>
             </PopoverTrigger>
             <PopoverContent className="max-h-64 w-52 items-stretch overflow-y-auto p-2">
@@ -298,18 +305,11 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             isOpen={copiedRoomId ? true : undefined}
             isDisabled={isTouchDevice && !copiedRoomId}
           >
-            <div
-              role="button"
-              tabIndex={0}
+            <button
+              type="button"
               aria-label={t('clickToCopyRoomId')}
-              className="flex min-h-8 min-w-0 cursor-pointer items-center rounded-md px-1.5 text-xs text-[#5e5d59] transition-colors hover:bg-[#e8e6dc] dark:text-[#b0aea5] dark:hover:bg-[#30302e]"
+              className="hidden min-h-8 min-w-0 cursor-pointer items-center rounded-md px-1.5 text-xs text-[#5e5d59] transition-colors hover:bg-[#e8e6dc] dark:text-[#b0aea5] dark:hover:bg-[#30302e] md:flex"
               onClick={handleCopyRoomId}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  handleCopyRoomId();
-                }
-              }}
             >
               <Icon icon="lucide:hash" className="mr-1 flex-shrink-0" width={14} />
               <span className="truncate">
@@ -320,11 +320,11 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                 className={`ml-1 flex-shrink-0 transition-colors ${copiedRoomId ? 'text-[#3aa76d]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
                 width={12}
               />
-            </div>
+            </button>
           </Tooltip>
-        </div>
       </div>
-      <div className="flex flex-shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center justify-end md:gap-2">
+        {roomTools}
         <Tooltip content={isSaved ? t('unsave') : t('saveAction')}>
           <Button
             size="sm"
@@ -342,13 +342,16 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             {isSaved ? t('savedRooms') : t('saveAction')}
           </Button>
         </Tooltip>
-        <Dropdown placement="top-end">
+        <Dropdown placement="bottom-end">
           <DropdownTrigger>
-            <Button isIconOnly variant="light" aria-label={t('ariaLabelRoomActions')} className="h-9 w-9 min-w-9 rounded-lg text-[#5e5d59] dark:text-[#b0aea5]">
-              <Icon icon="lucide:more-vertical" className="h-4 w-4 md:h-5 md:w-5" />
+            <Button isIconOnly variant="light" aria-label={t('ariaLabelRoomActions')} className="h-11 w-11 min-w-11 rounded-full text-[#a34d32] dark:text-[#f0a487] md:h-9 md:w-9 md:min-w-9 md:text-[#5e5d59] dark:md:text-[#b0aea5]">
+              <Icon icon="lucide:ellipsis" className="h-5 w-5" />
             </Button>
           </DropdownTrigger>
           <DropdownMenu aria-label={t('ariaLabelRoomActions')}>
+            <DropdownItem key="copy" description={currentRoom.id} startContent={<Icon icon="lucide:copy" />} onPress={() => handleCopyToClipboard(currentRoom.id)}>
+              {t('copyRoomId')}
+            </DropdownItem>
             <DropdownItem key="share" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:share-2" />} onPress={handleShareRoom}>
               {t('share')}
             </DropdownItem>
@@ -381,7 +384,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           </DropdownMenu>
         </Dropdown>
       </div>
-    </div>
+    </header>
     <RoomSettingsModal
       isOpen={isSettingsOpen && isRoomSessionReady}
       room={currentRoom}

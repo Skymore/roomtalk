@@ -127,7 +127,7 @@ vi.mock('./MessageInputAIControls', () => ({
       settings
     </button>
   ),
-  MessageInputAIControls: ({ onAskAI, onSend, isAiProcessing, isAgentRunning, currentInputText, attachmentCount, isCodeAgentRoom, codeAgentBackend, codeAgentMode, codeAgentAvailableModes }: any) => (
+  MessageInputAIControls: ({ onAskAI, onSend, isAiProcessing, isAgentRunning, currentInputText, attachmentCount, hasReviewComments, isCodeAgentRoom, codeAgentBackend, codeAgentMode, codeAgentAvailableModes }: any) => (
     <div
       data-testid="message-input-ai-controls"
       data-ai-processing={String(Boolean(isAiProcessing))}
@@ -138,7 +138,7 @@ vi.mock('./MessageInputAIControls', () => ({
     >
       <button
         type="button"
-        onClick={() => onAskAI(isAgentRunning ? ((currentInputText?.trim() || attachmentCount) ? 'queue' : 'stop') : 'run')}
+        onClick={() => onAskAI(isAgentRunning ? ((currentInputText?.trim() || attachmentCount || hasReviewComments) ? 'queue' : 'stop') : 'run')}
       >ask-ai</button>
       <button type="button" onClick={onSend}>send-message</button>
     </div>
@@ -1042,6 +1042,30 @@ describe('MessageInput optimistic send flow', () => {
     expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
   });
 
+  it('queues review comments alone via the AI shortcut without stopping the current turn', async () => {
+    const onClearReviewComments = vi.fn();
+    const { editor } = renderMessageInput({
+      isCodeAgentRoom: true,
+      isRoomAIProcessing: true,
+      codeAgentBackend: 'codex-app-server',
+      reviewComments: [{
+        id: 'comment-1', sectionId: 'file:src/App.tsx', sectionTitle: 'File comment',
+        filePath: 'src/App.tsx', startIndex: 0, endIndex: 0, rangeLabel: 'L1',
+        text: 'Keep this typed.', diff: 'const value = 1;',
+      }],
+      onClearReviewComments,
+    });
+
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(socketMocks.sendMessage).not.toHaveBeenCalled();
+    expect(socketMocks.queueCodeAgentInput).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(socketMocks.queueCodeAgentInput).toHaveBeenCalledTimes(1));
+    expect(socketMocks.queueCodeAgentInput.mock.calls[0][0].content).toContain('Keep this typed.');
+    expect(socketMocks.interruptCodeAgentTurn).not.toHaveBeenCalled();
+    expect(onClearReviewComments).toHaveBeenCalledTimes(1);
+  });
+
   it('appends code review comments to Code Agent Ask AI prompts and clears them after send', async () => {
     const onClearReviewComments = vi.fn();
     const onRemoveReviewComment = vi.fn();
@@ -1111,6 +1135,19 @@ describe('MessageInput optimistic send flow', () => {
       );
     });
     expect(props.onOptimisticMessageFailed).not.toHaveBeenCalled();
+  });
+
+  it('identifies the default room destination and sends a typed mention as plain text on Enter', async () => {
+    const { editor } = renderMessageInput({ isCodeAgentRoom: true, codeAgentBackend: 'codex-app-server' });
+    expect(editor.getAttribute('data-placeholder')).toBe('roomMessagePlaceholder');
+    expect(editor.getAttribute('aria-placeholder')).toBe('roomMessagePlaceholder');
+    expect(editor.getAttribute('enterkeyhint')).toBe('send');
+    setEditorText(editor, '@Codex please review');
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    await waitFor(() => expect(socketMocks.sendMessage).toHaveBeenCalledTimes(1));
+    expect(socketMocks.sendMessage.mock.calls[0][0]).toBe('@Codex please review');
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
+    expect(socketMocks.requestAIResponse).not.toHaveBeenCalled();
   });
 
   it('keeps empty Ask AI requests on the existing ask_ai event', async () => {
@@ -1393,7 +1430,9 @@ describe('MessageInput optimistic send flow', () => {
       mimeType: 'video/quicktime',
       filename: 'IMG_0135.mov',
     });
-    expect(document.querySelector('[data-icon="lucide:image-plus"]')).toBeTruthy();
+    const reopen = vi.spyOn(screen.getByTestId('image-upload-input'), 'click');
+    fireEvent.click(screen.getByRole('button', { name: 'uploadMedia' }));
+    expect(reopen).toHaveBeenCalledTimes(1);
   });
 
   it('rejects SVG from the media picker before staging or uploading it', async () => {

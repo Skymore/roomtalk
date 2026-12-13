@@ -30,6 +30,33 @@ test('creates a room and sends a message on mobile', async ({ page, context }) =
   await sendTextMessage(page, message);
 });
 
+test('groups consecutive messages and jumps back to a manually quoted message on mobile', async ({ page, context, request }) => {
+  const clientId = await seedClient(context);
+  const room = await createRoomViaApi(request, clientId, shortName('mobile-reply'));
+  await openRoomsPage(page);
+  await openRoomFromCard(page, room);
+  await sendTextMessage(page, 'Can we meet at seven?');
+  await sendTextMessage(page, 'I can book the room.');
+  const rows = page.getByTestId('message-item');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toHaveAttribute('data-continuation', 'true');
+  await rows.first().getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  await expect(page.getByLabel('Cancel reply')).toBeVisible();
+  await expect(page.getByRole('menu', { includeHidden: true })).toHaveCount(0);
+  await sendTextMessage(page, 'Make that seven thirty.');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).not.toContainText('Can we meet at seven?');
+  await rows.last().getByTitle('Show original message').click();
+  await expect(rows.first()).toBeFocused();
+  await expect(rows.first()).toBeInViewport();
+
+  const header = page.locator('header').filter({ has: page.getByTestId('chat-room-title') });
+  await header.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Export HTML' })).toBeVisible();
+  await expect(page.getByText(/Cost:/).filter({ visible: true })).toBeVisible();
+});
+
 test('keeps room notification preferences across a mobile reload', async ({ page, context, request }) => {
   const clientId = await seedClient(context);
   const room = await createRoomViaApi(request, clientId, shortName('mobile-mute'));

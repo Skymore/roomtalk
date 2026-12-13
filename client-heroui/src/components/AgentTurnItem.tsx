@@ -118,7 +118,7 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
   };
 
   const renderOwnMessage = (message: Message) => (
-    <div key={message.id} className="ml-10 max-w-[82%] sm:max-w-[70%]">
+    <div key={message.id} className="min-w-0 max-w-full">
       {renderAgentMessage(message)}
     </div>
   );
@@ -128,14 +128,17 @@ const AgentTurnItemComponent: React.FC<AgentTurnItemProps> = ({
       <AgentBackendAvatar backend={turn.backend} label={turn.assistantName} />
 
       {turn.status === 'running' ? (
-        <div className="ml-10 max-w-[82%] sm:max-w-[70%]">
+        <div className="ml-10 min-h-8 min-w-0">
           <div className="mb-1 border-b border-[#dedbd0] px-1 pb-1.5 text-xs text-[#5e5d59] dark:border-[#30302e] dark:text-[#b0aea5]">
             {activePhaseLabel} · {totalDuration}
           </div>
         </div>
       ) : (
-        <div className="ml-10 max-w-[82%] sm:max-w-[70%]">
-          <div className="mb-1 ml-1 text-tiny text-[#5e5d59] dark:text-[#b0aea5]">{turn.assistantName}</div>
+        <div className="ml-10 min-h-8 min-w-0">
+          <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-[#302c28] dark:text-[#faf9f5]">
+            {turn.assistantName}
+            <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>
+          </div>
           <button
             type="button"
             aria-expanded={expanded}

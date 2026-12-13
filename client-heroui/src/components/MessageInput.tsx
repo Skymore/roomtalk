@@ -10,6 +10,7 @@ import {
   useDisclosure,
 } from "@heroui/react";
 import { Icon } from '@iconify/react';
+import { CirclePlus, Image as ImageIcon, Keyboard, Mic, Paperclip, Smile } from 'lucide-react';
 import { interruptCodeAgentTurn, queueCodeAgentInput, requestAIResponse, sendMessage, sendMessageAndAskAI, sendSticker, uploadMediaMessage } from '../utils/socket';
 import { useRecentStickers, useStickerSearch } from '../hooks/useStickers';
 import { inlineStickerQuery, loadStickerCatalog } from '../utils/stickerCatalog';
@@ -39,6 +40,7 @@ import { useAIRoles } from '../hooks/useAIRoles';
 import { useAIModelSelection } from '../hooks/useAIModelSelection';
 import { startStreamingTranscription, StreamingTranscriber } from '../utils/streamingTranscription';
 import { MessageInputAIControls, MessageInputAISettingsButton, type MessageInputAIAction } from './MessageInputAIControls';
+import styles from './MessageInput.module.css';
 import { PostingScheduleDetails } from './PostingScheduleDetails';
 import { CodeAgentPendingReviewComments } from './CodeAgentPendingReviewComments';
 import {
@@ -830,7 +832,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     const latestContentItems = parseEditorContent();
     const prompt = buildAIPrompt(latestContentItems);
     const drafts = attachmentDraftsRef.current;
-    const hasInputContent = hasMessageContent(latestContentItems) || drafts.length > 0;
+    const hasInputContent = hasMessageContent(latestContentItems) || drafts.length > 0 || reviewComments.length > 0;
     const agentAction: MessageInputAIAction = isCodeAgentRoom
       ? (requestedAction || (isAgentRunning ? (hasInputContent ? 'queue' : 'stop') : 'run'))
       : 'run';
@@ -1733,14 +1735,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
         </div>
       )}
 
-      <div className="w-full">
-        <div className="flex flex-wrap items-center gap-1.5 overflow-hidden rounded-[1.45rem] border border-[#dedbd0] bg-[#faf9f5] px-1.5 py-1 shadow-[0_0_0_1px_rgba(194,192,182,0.35)] dark:border-[#30302e] dark:bg-[#2a2a28] sm:block sm:rounded-[1.65rem] sm:px-0 sm:py-0">
+      <div className="w-full min-w-0 pt-1 md:rounded-[1.65rem] md:border md:border-[#dedbd0] md:bg-[#faf9f5] md:px-3 md:pb-2 md:pt-0 md:shadow-[0_0_0_1px_rgba(194,192,182,0.35)] dark:md:border-[#30302e] dark:md:bg-[#2a2a28]">
+        <div className="flex min-w-0 flex-col gap-1.5 empty:hidden max-md:mb-1.5">
           {!canPost && (
             <Popover placement="top-start" showArrow>
               <PopoverTrigger>
                 <button
                   type="button"
-                  className="mx-1 flex basis-full items-center gap-1.5 rounded-full bg-[#e8e6dc] px-2.5 py-1 text-xs font-semibold text-[#5e5d59] outline-none transition-colors hover:bg-[#dedbd0] focus-visible:ring-2 focus-visible:ring-[#c96442] dark:bg-[#30302e] dark:text-[#d7d5cd] dark:hover:bg-[#3a3a37] sm:mx-3 sm:mt-2 sm:inline-flex"
+                  className="mx-1 flex items-center gap-1.5 self-start rounded-full bg-[#e8e6dc] px-2.5 py-1 text-xs font-semibold text-[#5e5d59] outline-none transition-colors hover:bg-[#dedbd0] focus-visible:ring-2 focus-visible:ring-[#c96442] dark:bg-[#30302e] dark:text-[#d7d5cd] dark:hover:bg-[#3a3a37] md:mt-2"
                 >
                   <Icon icon="lucide:clock-3" className="h-3.5 w-3.5 text-[#c96442]" />
                   <span>{postingClosedMessage}</span>
@@ -1758,7 +1760,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           )}
 
           {replyToMessage && (
-            <div className="mx-1 flex min-w-0 basis-full items-center gap-1 rounded-xl border-l-2 border-[#c96442] bg-[#f0eee6] pl-3 pr-1 py-1 text-xs text-[#5e5d59] dark:bg-[#242421] dark:text-[#b0aea5] sm:mx-3 sm:mt-3">
+            <div className="mx-1 flex min-w-0 items-center gap-1 rounded-xl border-l-2 border-[#c96442] bg-[#f0eee6] pl-3 pr-1 py-1 text-xs text-[#5e5d59] dark:bg-[#242421] dark:text-[#b0aea5] md:mt-3">
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{t('replyingTo', { name: replySenderName })}</div>
                 <div className="truncate">{replyPreview}</div>
@@ -1781,10 +1783,12 @@ export const MessageInput: React.FC<MessageInputProps> = ({
               comments={reviewComments}
               onRemove={(commentId) => onRemoveReviewComment?.(commentId)}
               removeLabel={(label) => t('codeAgentRemoveReviewComment', { label })}
-              className="mx-0 basis-full px-1 py-1 sm:mx-3 sm:mt-3 sm:px-0 sm:py-0"
+              className="mx-0 px-1 py-1 md:mt-3 md:px-0 md:py-0"
             />
           )}
+        </div>
 
+        <div className={isVoiceMode ? 'flex min-w-0 items-center' : styles.rows}>
           {isVoiceMode ? (
             <div key="voice-input" className="flex min-h-7 min-w-0 flex-1 px-2 py-0.5 sm:min-h-16 sm:px-4 sm:pb-2 sm:pt-4">
               <div className="w-full min-w-0">
@@ -1892,161 +1896,166 @@ export const MessageInput: React.FC<MessageInputProps> = ({
             /* ===== Text mode: normal editor ===== */
             <div
               key="text-input"
-              className="min-h-8 max-h-28 min-w-0 basis-full overflow-y-auto px-2 py-1 text-base leading-5 text-[#141413] dark:text-[#faf9f5] sm:min-h-16 sm:max-h-36 sm:w-full sm:flex-none sm:px-4 sm:pb-2 sm:pt-4 sm:text-sm"
+              className={`${styles.editor} min-h-11 max-h-28 min-w-0 overflow-y-auto overscroll-contain rounded-[1.375rem] bg-[#f0eee6] py-[11px] pl-3.5 text-base text-[#141413] [overflow-wrap:anywhere] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#c96442] dark:bg-[#30302e] dark:text-[#faf9f5] md:min-h-16 md:max-h-36 md:rounded-xl md:bg-transparent md:pb-2 md:pl-1 md:pt-4 md:text-sm dark:md:bg-transparent`}
               contentEditable={canUseRetainedRoomAccess && !isSending && !isAIInputLocked && canPost}
               onPaste={handlePaste}
               onKeyDown={handleKeyDown}
               onCompositionStart={handleCompositionStart}
               onCompositionEnd={handleCompositionEnd}
               ref={editorRef}
-              data-placeholder={isAIInputLocked ? t('aiProcessing') : ''}
+              data-placeholder={isAIInputLocked ? t('aiProcessing') : t('roomMessagePlaceholder')}
               style={{ lineHeight: '1.35', whiteSpace: 'pre-wrap' }}
               role="textbox"
               data-testid="message-editor"
               aria-label={t('messageInput')}
+              aria-placeholder={t('roomMessagePlaceholder')}
+              aria-disabled={!canUseRetainedRoomAccess || isSending || isAIInputLocked || !canPost}
+              enterKeyHint="send"
               aria-multiline="true"
               title={`${t('messageInput')} (Enter: ${t('send')}, Shift+Enter: ${t('newLine')}, ${isMacOS ? 'Command+Enter' : 'Ctrl+Enter'}: ${t('askAI')})`}
             ></div>
           )}
 
-          <div
-            data-testid="message-input-toolbar"
-            className="[container-type:inline-size] flex min-h-10 w-full flex-shrink-0 items-center justify-between gap-0 px-0 pb-0 sm:min-h-12 sm:justify-start sm:gap-2 sm:px-3 sm:pb-2"
+          {/* 语音/键盘切换按钮 */}
+          <Button
+            isIconOnly
+            size="sm"
+            variant="light"
+            aria-label={isVoiceMode ? t('keyboardInput') : t('voiceInput')}
+            className={`${isVoiceMode ? 'shrink-0' : styles.microphone} h-11 w-full max-w-11 min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9 md:w-9`}
+            onPress={handleToggleVoiceMode}
+            isDisabled={isNonTextInputDisabled || attachmentDrafts.length > 0}
           >
-            {/* 语音/键盘切换按钮 */}
+            {isVoiceMode ? <Keyboard size={20} /> : <Mic size={20} />}
+          </Button>
+
+          {!isVoiceMode && (
             <Button
               isIconOnly
               size="sm"
               variant="light"
-              aria-label={isVoiceMode ? t('keyboardInput') : t('voiceInput')}
-              className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
-              onPress={handleToggleVoiceMode}
-              isDisabled={isNonTextInputDisabled || attachmentDrafts.length > 0}
+              aria-label={t('attachFile')}
+              className="[grid-area:file] h-11 w-full min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9"
+              onPress={() => arbitraryFileInputRef.current?.click()}
+              isDisabled={isNonTextInputDisabled}
             >
-              <Icon icon={isVoiceMode ? 'lucide:keyboard' : 'lucide:mic'} className="h-4 w-4 sm:h-5 sm:w-5" />
+              <CirclePlus size={28} strokeWidth={1.5} className="md:hidden" />
+              <Paperclip size={20} className="hidden md:block" />
             </Button>
+          )}
 
-            {!isVoiceMode && (
-              <>
-                {/* 媒体上传按钮 */}
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={t('uploadMedia')}
-                  className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
-                  onPress={() => fileInputRef.current?.click()}
-                  isDisabled={isNonTextInputDisabled}
-                >
-                  <Icon icon="lucide:image-plus" className="h-4 w-4 sm:h-5 sm:w-5" />
-                </Button>
+          {!isVoiceMode && (
+            <div
+              data-testid="message-input-toolbar"
+              className="[grid-area:tools] flex min-w-0 items-center md:gap-2"
+            >
+              {/* 媒体上传按钮 */}
+              <Button
+                isIconOnly
+                size="sm"
+                variant="light"
+                aria-label={t('uploadMedia')}
+                className="h-11 min-w-0 max-w-11 flex-1 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9 md:max-w-9"
+                onPress={() => fileInputRef.current?.click()}
+                isDisabled={isNonTextInputDisabled}
+              >
+                <ImageIcon size={20} />
+              </Button>
 
-                {/* 表情包按钮 */}
-                <Popover
-                  isOpen={isStickerPickerOpen}
-                  onOpenChange={setIsStickerPickerOpen}
-                  placement="top-start"
-                  offset={10}
-                >
-                  <PopoverTrigger>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="light"
-                      aria-label={t('stickers')}
-                      className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
-                      isDisabled={isNonTextInputDisabled}
-                    >
-                      <Icon icon="lucide:smile" className="h-4 w-4 sm:h-5 sm:w-5" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="p-0">
-                    <StickerPicker onSelect={handleSelectSticker} />
-                  </PopoverContent>
-                </Popover>
+              {/* 表情包按钮 */}
+              <Popover
+                isOpen={isStickerPickerOpen}
+                onOpenChange={setIsStickerPickerOpen}
+                placement="top-start"
+                offset={10}
+              >
+                <PopoverTrigger>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    aria-label={t('stickers')}
+                    className="h-11 min-w-0 max-w-11 flex-1 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9 md:max-w-9"
+                    isDisabled={isNonTextInputDisabled}
+                  >
+                      <Smile size={20} />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="p-0">
+                  <StickerPicker onSelect={handleSelectSticker} />
+                </PopoverContent>
+              </Popover>
 
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={t('attachFile')}
-                  className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
-                  onPress={() => arbitraryFileInputRef.current?.click()}
-                  isDisabled={isNonTextInputDisabled}
-                >
-                  <Icon icon="lucide:paperclip" className="h-4 w-4 sm:h-5 sm:w-5" />
-                </Button>
-
-                {/* AI设置按钮 */}
-                <MessageInputAISettingsButton
-                  onOpen={onAISettingsOpen}
-                  isDisabled={isSending || isAIInputLocked || isAgentRunning || !canUseRetainedRoomAccess}
-                />
-              </>
-            )}
-
-            {/* 隐藏的文件输入 */}
-            <input
-              type="file"
-              data-testid="image-upload-input"
-              ref={fileInputRef}
-              className="hidden"
-              // WebKit can request a compatible JPEG when only specific image types are listed.
-              accept={isIOSDevice() ? 'image/*,video/*' : MEDIA_PICKER_ACCEPT}
-              multiple={true}
-              onChange={event => handleFileSelection(event.currentTarget, 'media')}
-              disabled={isNonTextInputDisabled}
-            />
-
-            <input
-              type="file"
-              data-testid="file-upload-input"
-              ref={arbitraryFileInputRef}
-              className="hidden"
-              multiple={true}
-              onChange={event => handleFileSelection(event.currentTarget, 'file')}
-              disabled={isNonTextInputDisabled}
-            />
-
-            {/* AI角色选择和发送按钮区 (text mode only) */}
-            {!isVoiceMode && (
-              <MessageInputAIControls
-                roles={aiRoles}
-                selectedRoleId={selectedRoleId}
-                selectedRole={selectedRole}
-                aiModels={aiModels}
-                selectedAIModel={selectedAIModel}
-                defaultAIModel={defaultAIModel}
-                isSending={isSending}
-                isAiProcessing={isAiProcessing || isInterruptingCodeAgent}
-                isAgentRunning={isCodeAgentRoom && isRoomAIProcessing}
-                isInputLocked={isAIInputLocked || isRecoveringRoomSessionForOperation || !canUseRetainedRoomAccess}
-                canPost={canPost}
-                isMacOS={isMacOS}
-                currentInputText={currentInputText}
-                attachmentCount={attachmentDrafts.length}
-                aiContextMessageLimit={aiContextMessageLimit}
-                isSettingsOpen={isAISettingsOpen}
-                onSettingsClose={onAISettingsClose}
-                onRoleChange={handleRoleChange}
-                onModelChange={handleModelChange}
-                onAIContextMessageLimitChange={handleAIContextMessageLimitChange}
-                onAddRole={handleAddRole}
-                onUpdateRole={handleUpdateRole}
-                onDeleteRole={handleDeleteRole}
-                onAskAI={handleAskAI}
-                onSend={handleSubmit}
-                isCodeAgentRoom={isCodeAgentRoom}
-                codeAgentBackend={codeAgentBackend}
-                codeAgentMode={selectedCodeAgentMode}
-                codeAgentAvailableModes={normalizedCodeAgentAvailableModes}
-                canSwitchCodeAgentMode={canSwitchCodeAgentMode}
-                onCodeAgentModeChange={onCodeAgentModeChange}
-                codexRunSettings={codexRunSettings}
-                onCodexRunSettingsChange={handleCodexRunSettingsChange}
+              {/* AI设置按钮 */}
+              <MessageInputAISettingsButton
+                onOpen={onAISettingsOpen}
+                isDisabled={isSending || isAIInputLocked || isAgentRunning || !canUseRetainedRoomAccess}
               />
-            )}
-          </div>
+            </div>
+          )}
+
+          {/* 隐藏的文件输入 */}
+          <input
+            type="file"
+            data-testid="image-upload-input"
+            ref={fileInputRef}
+            className="hidden"
+            // WebKit can request a compatible JPEG when only specific image types are listed.
+            accept={isIOSDevice() ? 'image/*,video/*' : MEDIA_PICKER_ACCEPT}
+            multiple={true}
+            onChange={event => handleFileSelection(event.currentTarget, 'media')}
+            disabled={isNonTextInputDisabled}
+          />
+
+          <input
+            type="file"
+            data-testid="file-upload-input"
+            ref={arbitraryFileInputRef}
+            className="hidden"
+            multiple={true}
+            onChange={event => handleFileSelection(event.currentTarget, 'file')}
+            disabled={isNonTextInputDisabled}
+          />
+
+          {/* AI角色选择和发送按钮区 (text mode only) */}
+          {!isVoiceMode && (
+            <MessageInputAIControls
+              roles={aiRoles}
+              selectedRoleId={selectedRoleId}
+              selectedRole={selectedRole}
+              aiModels={aiModels}
+              selectedAIModel={selectedAIModel}
+              defaultAIModel={defaultAIModel}
+              isSending={isSending}
+              isAiProcessing={isAiProcessing || isInterruptingCodeAgent}
+              isAgentRunning={isCodeAgentRoom && isRoomAIProcessing}
+              isInputLocked={isAIInputLocked || isRecoveringRoomSessionForOperation || !canUseRetainedRoomAccess}
+              canPost={canPost}
+              isMacOS={isMacOS}
+              currentInputText={currentInputText}
+              attachmentCount={attachmentDrafts.length}
+              hasReviewComments={reviewComments.length > 0}
+              aiContextMessageLimit={aiContextMessageLimit}
+              isSettingsOpen={isAISettingsOpen}
+              onSettingsClose={onAISettingsClose}
+              onRoleChange={handleRoleChange}
+              onModelChange={handleModelChange}
+              onAIContextMessageLimitChange={handleAIContextMessageLimitChange}
+              onAddRole={handleAddRole}
+              onUpdateRole={handleUpdateRole}
+              onDeleteRole={handleDeleteRole}
+              onAskAI={handleAskAI}
+              onSend={handleSubmit}
+              isCodeAgentRoom={isCodeAgentRoom}
+              codeAgentBackend={codeAgentBackend}
+              codeAgentMode={selectedCodeAgentMode}
+              codeAgentAvailableModes={normalizedCodeAgentAvailableModes}
+              canSwitchCodeAgentMode={canSwitchCodeAgentMode}
+              onCodeAgentModeChange={onCodeAgentModeChange}
+              codexRunSettings={codexRunSettings}
+              onCodexRunSettingsChange={handleCodexRunSettingsChange}
+            />
+          )}
         </div>
       </div>
     </div>

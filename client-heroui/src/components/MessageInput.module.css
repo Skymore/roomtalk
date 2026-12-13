@@ -1,0 +1,49 @@
+.rows {
+  display: grid;
+  grid-template-columns: 48px 32px minmax(0, 1fr) 44px 52px;
+  grid-template-areas:
+    "file field field field send"
+    "ask  ask   tools hint  hint";
+  align-items: end;
+  row-gap: 4px;
+}
+
+.editor {
+  grid-area: field;
+  padding-right: 44px;
+}
+
+.microphone {
+  grid-area: field;
+  justify-self: end;
+}
+
+/* Keep the writing area wide on small phones by moving both tools below it. */
+@media (max-width: 359px) {
+  .rows {
+    grid-template-columns: 64px minmax(0, 1fr) 36px 36px 16px 48px;
+    grid-template-areas:
+      "field field field field field send"
+      "ask   tools file  voice hint  hint";
+  }
+}
+
+@media (min-width: 768px) {
+  .rows {
+    grid-template-columns: 36px 36px minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "field field field field field"
+      "voice file  tools ask   send";
+    column-gap: 8px;
+  }
+}
+
+@media (max-width: 359px), (min-width: 768px) {
+  .editor {
+    padding-right: 14px;
+  }
+
+  .microphone {
+    grid-area: voice;
+  }
+}

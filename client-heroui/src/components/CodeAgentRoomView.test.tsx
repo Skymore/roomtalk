@@ -23,7 +23,9 @@ vi.mock('@iconify/react', () => ({
 }));
 
 vi.mock('./ChatHeader', () => ({
-  ChatHeader: () => <div data-testid="chat-header" />,
+  ChatHeader: ({ roomTools }: { roomTools?: React.ReactNode }) => (
+    <div data-testid="chat-header">{roomTools}</div>
+  ),
 }));
 
 vi.mock('./MessageList', async () => {
@@ -506,7 +508,7 @@ describe('CodeAgentRoomView', () => {
     expect(chatPane?.classList.contains('lg:min-w-[var(--code-agent-chat-min-width)]')).toBe(true);
     expect(chatPane?.classList.contains('min-w-[var(--code-agent-chat-min-width)]')).toBe(false);
 
-    fireEvent.click(screen.getByLabelText('codeAgentWorkspaceFiles'));
+    fireEvent.click(within(screen.getByTestId('chat-header')).getByLabelText('codeAgentWorkspaceFiles'));
     const fileBrowsers = screen.getAllByTestId('file-browser');
     expect(fileBrowsers).toHaveLength(2);
     const mobileFileBrowser = fileBrowsers.find((element) => element !== desktopFileBrowser);

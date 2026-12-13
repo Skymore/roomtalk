@@ -54,6 +54,8 @@ interface MessageItemProps {
   onOpenWorkspaceFile?: (path: string) => void;
   workspaceRoot?: string | null;
   turnGrouped?: boolean;
+  continuesSender?: boolean;
+  onJumpToMessage?: (messageId: string) => void;
   isInteractionDisabled?: boolean;
   ensureRoomOperationReady?: EnsureRoomOperationReady;
 }
@@ -156,8 +158,9 @@ const useDeferredMediaCacheFetchKey = (resetKey: string | null) => {
 const ReplyReference: React.FC<{
   replyTo: ReplyReferenceValue;
   roomId: string;
+  onJumpToMessage?: (messageId: string) => void;
   isInteractionDisabled?: boolean;
-}> = ({ replyTo, roomId, isInteractionDisabled = false }) => {
+}> = ({ replyTo, roomId, onJumpToMessage, isInteractionDisabled = false }) => {
   const { t } = useTranslation();
   const [signedUrl, setSignedUrl] = React.useState<string | null>(null);
   const [localCachedUrl, setLocalCachedUrl] = React.useState<string | null>(null);
@@ -283,10 +286,25 @@ const ReplyReference: React.FC<{
     }
   }
 
+  const jump = (
+    <button
+      type="button"
+      className="flex size-8 shrink-0 items-center justify-center rounded-full text-[#86523e] enabled:cursor-pointer enabled:hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#b55335] dark:text-[#f2bfa8]"
+      onClick={() => onJumpToMessage?.(replyTo.messageId)}
+      disabled={!onJumpToMessage}
+      title={t('jumpToOriginal')}
+      aria-label={`${t('jumpToOriginal')} · ${replySenderName}`}
+    >
+      <Icon icon="lucide:corner-left-up" className="size-4" />
+    </button>
+  );
+  if (replyTo.messageType === 'text' || replyTo.messageType === 'ai') {
+    return jump;
+  }
   return (
-    <div className="mb-2 max-w-full overflow-hidden border-l-2 border-[#c96442] pl-2 text-xs text-[#5e5d59] dark:text-[#b0aea5]">
-      <div className="truncate font-medium">{t("replyingTo", { name: replySenderName })}</div>
-      {content}
+    <div className="mb-2 flex max-w-full items-start overflow-hidden text-xs text-[#5e5d59] dark:text-[#b0aea5]">
+      {jump}
+      <div className="min-w-0">{content}</div>
     </div>
   );
 };
@@ -311,12 +329,15 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   onOpenWorkspaceFile,
   workspaceRoot,
   turnGrouped = false,
+  continuesSender = false,
+  onJumpToMessage,
   isInteractionDisabled = false,
   ensureRoomOperationReady,
 }) => {
   const isAI = message.messageType === 'ai' || message.clientId === 'ai_assistant';
   const isMine = !isAI && message.clientId === clientId;
   const isTouchDevice = useIsTouchDevice();
+  const replyGesture = React.useRef<{ x: number; y: number } | null>(null);
   const [mediaError, setMediaError] = React.useState(false);
   const [isMediaElementLoading, setIsMediaElementLoading] = React.useState(false);
   const [mediaLoadAttempt, setMediaLoadAttempt] = React.useState(0);
@@ -352,6 +373,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const isFailed = message.deliveryStatus === 'failed';
   const queuedInput = message.codeAgentQueuedInput;
   const isQueuedInput = Boolean(queuedInput && queuedInput.state !== 'started');
+  const compactActions = isTouchDevice && isText && !isAI && !isPending && !isFailed && !isQueuedInput && !message.reactions?.length;
   const canControlQueuedInput = isMine && queuedInput?.state === 'queued';
   const canSteerQueuedInput = canControlQueuedInput && !message.codeAgentImageMessageIds?.length;
   const showsDeliveryRetry = isFailed
@@ -366,10 +388,10 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const canEditMessage = !isInteractionDisabled && !isQueuedInput && canBeEdited && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canEditAnyMessage));
   const canDeleteMessage = !isInteractionDisabled && !isQueuedInput && isWithinMutationWindow && (isMine || Boolean(roomPermissions?.canDeleteAnyMessage));
   const { t, i18n } = useTranslation();
-  const assistantDisplayName = isAI
-    ? getCodeAgentAssistantDisplayName(message.username) || t('aiAssistantName')
-    : undefined;
-  const displayName = assistantDisplayName || message.username?.trim() || t('participant');
+  const assistantName = isAI ? getCodeAgentAssistantDisplayName(message.username) : undefined;
+  const namedAssistant = assistantName && assistantName !== 'AI Assistant' && assistantName !== t('aiAssistantName');
+  const assistantDisplayName = namedAssistant ? assistantName : t('aiAssistantName');
+  const displayName = isAI ? assistantDisplayName : message.username?.trim() || `${t('participant')} · ${message.clientId.slice(-4)}`;
   const accessibilityState = isStreaming
     ? t('typing')
     : isPending
@@ -423,9 +445,16 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
           : null,
       ].filter(Boolean)
     : [];
-  const aiCostLabel = aiMetadataParts.join(' · ');
-  const replyReference = message.replyTo ? (
-    <ReplyReference replyTo={message.replyTo} roomId={message.roomId} isInteractionDisabled={isInteractionDisabled} />
+  const messageDetails = [
+    (!isAI || turnGrouped) && formatTime(message.timestamp, i18n.language),
+    isStreaming && t('typing'),
+    isPending && t('messageSending'),
+    isFailed && (message.deliveryError || t('messageFailedToSend')),
+    aiMetadataParts.join(' · '),
+  ].filter(Boolean).join(' • ');
+  const inlineReply = !isAI && (message.replyTo?.messageType === 'text' || message.replyTo?.messageType === 'ai');
+  const replyReference = !isAI && message.replyTo ? (
+    <ReplyReference replyTo={message.replyTo} roomId={message.roomId} onJumpToMessage={onJumpToMessage} isInteractionDisabled={isInteractionDisabled} />
   ) : null;
   const handleA2UIAction = React.useCallback(async (action: A2UIActionEvent) => {
     if (interactionDisabledRef.current) return;
@@ -1133,17 +1162,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     }
   };
 
-  const getValidColor = (
-    color: string | undefined
-  ): "primary" | "secondary" | "success" | "warning" | "danger" | "default" | undefined => {
-    if (!color) return "default";
-    if (["primary", "secondary", "success", "warning", "danger", "default"].includes(color)) {
-      return color as "primary" | "secondary" | "success" | "warning" | "danger" | "default";
-    }
-    return "default";
-  };
-
-  const userAvatar = (placement: 'left' | 'right') => {
+  const userAvatar = () => {
     const avatar = (
       <Avatar
         name={message.avatar?.text || undefined}
@@ -1157,15 +1176,12 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       />
     );
 
-    if (!canActOnSender && !isMine) {
-      return avatar;
-    }
-    if (isMine) {
+    if (!canActOnSender) {
       return avatar;
     }
 
     return (
-      <Dropdown placement={placement === 'left' ? 'bottom-start' : 'bottom-end'}>
+      <Dropdown placement="bottom-start">
         <DropdownTrigger>
           <button
             type="button"
@@ -1239,37 +1255,60 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
       role="article"
       aria-labelledby={accessibilityLabelId}
       aria-busy={isStreaming || isPending}
-      className={`group mb-1 flex w-full items-start ${isMine ? "justify-end" : "justify-start"}`}
-      >
-        <span id={accessibilityLabelId} className="sr-only">{accessibilityLabel}</span>
-        {/* Opponent's avatar or AI avatar */}
-        {!turnGrouped && (!isMine || isAI) && !isMine && (
-          isAI ? (
-            <Avatar
-              name={message.avatar?.text || undefined}
-            icon={<Icon icon="lucide:bot" />}
-            color={getValidColor("secondary")}
-            size="sm"
-            classNames={{
-              base: "mr-2 flex-shrink-0 bg-[#e8e6dc] text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]",
-            }}
-          />
-          ) : (
-            <div className="mr-2 flex-shrink-0">{userAvatar('left')}</div>
-          )
-        )}
-
-      {/* Message Content Area */}
-      <div className={`flex flex-col min-w-0 ${turnGrouped ? 'max-w-full' : 'max-w-[82%] sm:max-w-[70%]'} ${isMine ? 'items-end' : 'items-start'}`}>
-        {/* Username or AI name */}
-        {!turnGrouped && (!isMine || isAI) && !isMine && (message.username || isAI) && (
-          <div className="mb-1 ml-1 text-tiny text-[#5e5d59] dark:text-[#b0aea5]">
-            {isAI ? assistantDisplayName : message.username}
+      tabIndex={-1}
+      data-continuation={continuesSender || undefined}
+      data-speaker={isAI ? 'assistant' : isMine ? 'self' : 'member'}
+      onTouchStart={event => {
+        const point = event.touches[0];
+        const canSwipe = event.touches.length === 1 && !isInteractionDisabled && !isStreaming && !isPending && !isFailed
+          && (isText || isAI) && point.clientX > 24
+          && !(event.target as Element).closest('button, a, input, textarea, pre, table, [role="button"]');
+        replyGesture.current = canSwipe ? { x: point.clientX, y: point.clientY } : null;
+      }}
+      onTouchCancel={() => { replyGesture.current = null; }}
+      onTouchEnd={event => {
+        const start = replyGesture.current;
+        replyGesture.current = null;
+        if (!start || isInteractionDisabled || event.touches.length > 0) return;
+        const point = event.changedTouches[0];
+        if (point.clientX - start.x >= 55 && Math.abs(point.clientY - start.y) < 25 && !window.getSelection()?.toString()) {
+          onReply(message);
+        }
+      }}
+      className={`group flex w-full items-start ${isMine ? 'justify-end' : 'justify-start'}`}
+    >
+      <span id={accessibilityLabelId} className="sr-only">{accessibilityLabel}</span>
+      {!turnGrouped && !isMine && (
+        <div className="mr-2 w-8 flex-shrink-0">
+          {isAI ? (
+            <span className="flex size-8 items-center justify-center rounded-full bg-[#ede1d5] text-[#99442b] dark:bg-[#442b23] dark:text-[#ffb49c]">
+              <Icon icon="lucide:bot" className="size-[18px]" />
+            </span>
+          ) : !continuesSender && userAvatar()}
+        </div>
+      )}
+      <div className={`relative flex min-w-0 flex-col ${isAI || turnGrouped
+        ? 'w-full max-w-[52rem]'
+        : compactActions
+          ? isMine ? 'max-w-[82%]' : 'max-w-[calc(100%-5rem)]'
+          : 'max-w-[82%] sm:max-w-[72%]'} ${isMine ? 'items-end' : 'items-start'}`}>
+        {!turnGrouped && !isMine && !continuesSender && (
+          <div className="mb-1 flex max-w-full items-baseline gap-2 pr-1">
+            <span
+              className={`truncate text-[13px] font-semibold ${isAI
+                ? 'text-[#91422c] dark:text-[#ffb49c]'
+                : 'text-[color:var(--sender-name)] dark:text-[color:var(--sender-name-dark)]'}`}
+              style={isAI ? undefined : { '--sender-name': `color-mix(in srgb, ${senderColorTheme.avatarBackground} 35%, ${senderColorTheme.avatarForeground})`, '--sender-name-dark': senderColorTheme.avatarBackground } as React.CSSProperties}
+            >
+              {displayName}
+            </span>
+            {namedAssistant && <span className="rounded bg-[#f1e5da] px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#91422c] dark:bg-[#442b23] dark:text-[#ffb49c]">{t('aiBadge')}</span>}
+            {(compactActions || isAI) && <time className="shrink-0 text-[11px] text-[#6b6963] dark:text-[#b0aea5]">{formatTime(message.timestamp, i18n.language)}</time>}
           </div>
         )}
 
         {/* Container for bubble/image */}
-        <div className="relative inline-block w-fit max-w-full min-w-0">
+        <div className={`relative min-w-0 max-w-full ${isAI ? 'w-full' : 'w-fit'}`}>
           {isMedia ? (
             <div className="w-fit max-w-full">
               {replyReference}
@@ -1313,20 +1352,20 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               <Card
                 style={senderOutlineElementStyle}
                 className={`
-                  w-fit max-w-full overflow-hidden rounded-xl
+                  min-w-0 max-w-full overflow-hidden shadow-none
                   ${senderOutlineClassName}
                   ${isPending ? "opacity-70" : ""}
-                  ${isMine
-                    ? "bg-[#e8e6dc] text-[#141413] shadow-[0_0_0_1px_rgba(194,192,182,0.85)] dark:bg-[#30302e] dark:text-[#faf9f5] dark:shadow-[0_0_0_1px_rgba(77,76,72,0.8)]"
-                    : message.messageType === 'ai'
-                      ? "bg-[#faf9f5] text-[#141413] shadow-[0_0_0_1px_rgba(222,219,208,0.95)] dark:bg-[#1d1d1b] dark:text-[#faf9f5] dark:shadow-[0_0_0_1px_rgba(48,48,46,0.95)]"
-                      : "bg-[#f0eee6] text-[#141413] shadow-[0_0_0_1px_rgba(222,219,208,0.95)] dark:bg-[#242421] dark:text-[#faf9f5] dark:shadow-[0_0_0_1px_rgba(61,61,58,0.9)]"
+                  ${isAI && turnGrouped
+                    ? "roomtalk-answer w-full rounded-none bg-transparent text-[#262520] dark:text-[#f2f0e9]"
+                    : isMine
+                      ? "roomtalk-bubble w-fit rounded-2xl rounded-br-md bg-[#ede5d9] text-[#29241e] dark:bg-[#39332d] dark:text-[#fff2eb]"
+                      : `roomtalk-bubble rounded-2xl rounded-tl-md bg-[#fffefa] text-[#24231f] dark:bg-[#2b2b28] dark:text-[#faf9f5] ${isAI ? 'roomtalk-answer w-full roomtalk-sender-outline' : 'w-fit'}`
                   }
                   ${isFailed ? "ring-1 ring-danger-500/75" : ""}
                 `}
               >
-                <div className="max-w-full px-2 py-1.5">
-                  {replyReference}
+                <div className={isAI && turnGrouped ? "min-w-0 max-w-full" : "max-w-full px-3 py-2.5"}>
+                  {inlineReply ? <div className="float-left -my-1 -ml-2">{replyReference}</div> : replyReference}
                   <div className="max-w-full overflow-hidden whitespace-pre-wrap break-words text-sm leading-6">
                     <div className="max-w-full overflow-x-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>
                       <React.Suspense fallback={
@@ -1396,7 +1435,9 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
         </div>
         {/* Timestamp and Actions Area - Below the bubble/image */}
         <div
-            className={`mt-0.5 flex min-h-8 max-w-full flex-wrap items-center md:min-h-5 ${isMine ? 'justify-end' : 'justify-start'}`}
+            className={compactActions
+              ? `absolute bottom-0 ${isMine ? 'right-full' : 'left-full'}`
+              : `mt-0.5 flex min-h-8 max-w-full flex-wrap items-center md:min-h-5 ${isMine ? 'justify-end' : 'justify-start'}`}
         >
             {isMine && isQueuedInput && (
               <span className="mr-1 inline-flex items-center gap-1 text-tiny font-medium text-[#87867f] dark:text-[#b0aea5]">
@@ -1405,12 +1446,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               </span>
             )}
             {/* Timestamp */}
-            <span className="mr-1 max-w-full text-tiny text-[#5e5d59] dark:text-[#b0aea5]">
-              {formatTime(message.timestamp, i18n.language)}
-              {isStreaming && ` • ${t('typing')}`}
-              {isPending && ` • ${t('messageSending')}`}
-              {isFailed && ` • ${message.deliveryError || t('messageFailedToSend')}`}
-              {aiCostLabel && ` • ${aiCostLabel}`}
+            <span className={compactActions ? "sr-only" : "mr-1 max-w-full text-tiny text-[#5e5d59] dark:text-[#b0aea5]"}>
+              {messageDetails}
             </span>
 
             {likeCount > 0 && (
@@ -1495,42 +1532,46 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                   </DropdownMenu>
                 </Dropdown>
               )}
-              <Tooltip
-                content={copyLabel}
-                placement="top"
-                size="sm"
-                delay={500}
-                classNames={tooltipClassNames}
-                isDisabled={isTouchDevice}
-              >
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={copyLabel}
-                  className={`h-9 w-9 min-w-9 md:h-7 md:w-7 md:min-w-7 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
-                  onPress={handleCopyMessage}
-                  isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
-                >
-                  <Icon icon={copyStatus === 'success' ? "lucide:check" : "lucide:copy"} className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                </Button>
-              </Tooltip>
               <span className="sr-only" role={copyStatus === 'error' ? 'alert' : 'status'} aria-atomic="true">
                 {copyStatus === 'success' ? t('copied') : copyStatus === 'error' ? t('copyFailed') : ''}
               </span>
-              <Tooltip content={t('replyToMessage')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="light"
-                  aria-label={t('replyToMessage')}
-                  className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
-                  onPress={() => onReply(message)}
-                  isDisabled={isStreaming || isInteractionDisabled}
-                >
-                  <Icon icon="lucide:reply" className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                </Button>
-              </Tooltip>
+              {!compactActions && (
+                <>
+                  <Tooltip
+                    content={copyLabel}
+                    placement="top"
+                    size="sm"
+                    delay={500}
+                    classNames={tooltipClassNames}
+                    isDisabled={isTouchDevice}
+                  >
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="light"
+                      aria-label={copyLabel}
+                      className={`h-9 w-9 min-w-9 md:h-7 md:w-7 md:min-w-7 ${copyStatus === 'success' ? 'text-[#c96442] dark:text-[#d97757]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
+                      onPress={handleCopyMessage}
+                      isDisabled={isInteractionDisabled || (isMedia && (!isImage || !displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME))}
+                    >
+                      <Icon icon={copyStatus === 'success' ? "lucide:check" : "lucide:copy"} className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content={t('replyToMessage')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="light"
+                      aria-label={t('replyToMessage')}
+                      className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
+                      onPress={() => onReply(message)}
+                      isDisabled={isStreaming || isInteractionDisabled}
+                    >
+                      <Icon icon="lucide:reply" className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    </Button>
+                  </Tooltip>
+                </>
+              )}
               {showsDeliveryRetry && (
                 <Tooltip content={t('retry')} placement="top" size="sm" delay={500} classNames={tooltipClassNames} isDisabled={isTouchDevice}>
                   <Button
@@ -1553,13 +1594,30 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
                     size="sm"
                     variant="light"
                     aria-label={t('moreActions')}
-                    className="h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"
+                    className={compactActions
+                      ? "h-10 w-10 min-w-10 text-[#79766e] dark:text-[#aaa79f]"
+                      : "h-9 w-9 min-w-9 text-[#5e5d59] dark:text-[#b0aea5] md:h-7 md:w-7 md:min-w-7"}
                     isDisabled={isInteractionDisabled}
                   >
-                    <Icon icon="lucide:more-horizontal" className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    <Icon icon={compactActions && copyStatus === 'success' ? 'lucide:check' : 'lucide:more-horizontal'} className="h-3.5 w-3.5 md:h-3 md:w-3" />
                   </Button>
                 </DropdownTrigger>
-                <DropdownMenu aria-label={t('moreActions')}>
+                <DropdownMenu
+                  aria-label={t('moreActions')}
+                  topContent={compactActions ? (
+                    <time className="px-2 py-1 text-xs text-default-500">{formatTime(message.timestamp, i18n.language)}</time>
+                  ) : undefined}
+                >
+                  {compactActions ? (
+                    <DropdownItem key="reply" startContent={<Icon icon="lucide:reply" />} onPress={() => onReply(message)}>
+                      {t('replyToMessage')}
+                    </DropdownItem>
+                  ) : null}
+                  {compactActions ? (
+                    <DropdownItem key="copy" startContent={<Icon icon="lucide:copy" />} onPress={handleCopyMessage}>
+                      {copyLabel}
+                    </DropdownItem>
+                  ) : null}
                   {isAI && !isStreaming && message.content.trim() ? (
                     <DropdownItem
                       key="read-aloud"
@@ -1623,10 +1681,6 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
         </div>
       </div>
 
-      {/* Your avatar */}
-      {isMine && !isAI && (
-        <div className="ml-2 flex-shrink-0">{userAvatar('right')}</div>
-      )}
       <MediaViewerModal
         isOpen={isMediaViewerOpen && canOpenMediaViewer}
         // The message may be rendering an IndexedDB-backed blob URL while the

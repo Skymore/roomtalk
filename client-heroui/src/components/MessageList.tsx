@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import type {PersonalWorkspaceOpener} from '../utils/personalToolSteps';
 import type {PersonalChoiceSender} from '../utils/personalChoiceTranscript';
 import {displayJevUserMessage} from '../utils/personalChoiceActions';
@@ -55,6 +56,14 @@ const EMPTY_PERSONAL_CHOICE_MESSAGES:Message[]=[];
 type MessageTimelineItem =
   | { kind: 'message'; message: Message }
   | { kind: 'agent-turn'; turn: RoomAgentTurn; messages: Message[] };
+
+const continuesSender = (previous: MessageTimelineItem | undefined, current: Message) => {
+  if (previous?.kind !== 'message' || current.messageType !== 'text' || current.replyTo) return false;
+  const last = previous.message;
+  if (last.messageType !== 'text' || last.clientId !== current.clientId || last.username !== current.username) return false;
+  const elapsed = Date.parse(current.timestamp) - Date.parse(last.timestamp);
+  return elapsed >= 0 && elapsed < 3 * 60_000;
+};
 
 export const buildMessageTimeline = (
   messages: Message[],
@@ -130,6 +139,7 @@ const buildAccessibleMessageSummary = (content: string) => {
 };
 
 interface MessageListProps {
+  headerActionsContainer?: HTMLElement | null;
   roomId: string;
   room?: Room;
   onReply?: (message: Message) => void;
@@ -177,6 +187,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   roomId,
   room,
   onReply = ignoreReply,
+  headerActionsContainer,
   roomPermissions = null,
   bottomInsetPx = 16,
   onScrollButtonVisibilityChange,
@@ -263,8 +274,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   const [isOwnershipTransferPending, setIsOwnershipTransferPending] = useState(false);
   const [sessionCostUsd, setSessionCostUsd] = useState<number | null>(null);
   const [isSessionCostUnavailable, setIsSessionCostUnavailable] = useState(false);
-  const [exportNotice, setExportNotice] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
-  const exportNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [timelineNotice, setTimelineNotice] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const timelineNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accessibilityMessageStateRef = useRef(new Map<string, { status?: Message['status']; deliveryStatus?: Message['deliveryStatus'] }>());
   const accessibilityRoomRef = useRef(roomId);
   const announcementSequenceRef = useRef(0);
@@ -521,8 +532,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       const workspaceController = workspaceFetchAbortRef.current;
       workspaceFetchAbortRef.current = null;
       workspaceController?.abort();
-      if (exportNoticeTimerRef.current) {
-        clearTimeout(exportNoticeTimerRef.current);
+      if (timelineNoticeTimerRef.current) {
+        clearTimeout(timelineNoticeTimerRef.current);
       }
     };
   }, []);
@@ -1157,52 +1168,74 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     return url;
   }, []);
 
-  const showExportNotice = useCallback((notice: { tone: 'success' | 'error'; message: string }) => {
-    setExportNotice(notice);
-    if (exportNoticeTimerRef.current) clearTimeout(exportNoticeTimerRef.current);
-    exportNoticeTimerRef.current = setTimeout(() => {
-      setExportNotice(null);
-      exportNoticeTimerRef.current = null;
+  const showTimelineNotice = useCallback((notice: { tone: 'success' | 'error'; message: string }) => {
+    setTimelineNotice(notice);
+    if (timelineNoticeTimerRef.current) clearTimeout(timelineNoticeTimerRef.current);
+    timelineNoticeTimerRef.current = setTimeout(() => {
+      setTimelineNotice(null);
+      timelineNoticeTimerRef.current = null;
     }, notice.tone === 'error' ? 8000 : 4000);
   }, []);
 
   const handleExportHtml = useCallback(async () => {
     if (!retainedRoomAccessRef.current || isExporting) return;
     setIsExporting(true);
-    setExportNotice(null);
+    setTimelineNotice(null);
     try {
       await ensureRoomOperationReady();
       await downloadTranscriptHtml(room || { id: roomId, name: roomId }, await loadMessagesForExport(), resolveExportMediaUrl);
-      showExportNotice({ tone: 'success', message: t('exportSucceeded', { format: 'HTML' }) });
+      showTimelineNotice({ tone: 'success', message: t('exportSucceeded', { format: 'HTML' }) });
     } catch (error) {
       console.error('Failed to export HTML transcript:', error);
-      showExportNotice({ tone: 'error', message: t('exportFormatFailed', { format: 'HTML' }) });
+      showTimelineNotice({ tone: 'error', message: t('exportFormatFailed', { format: 'HTML' }) });
     } finally {
       setIsExporting(false);
     }
-  }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showExportNotice, t]);
+  }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showTimelineNotice, t]);
 
   const handleExportZip = useCallback(async () => {
     if (!retainedRoomAccessRef.current || isExporting) return;
     setIsExporting(true);
-    setExportNotice(null);
+    setTimelineNotice(null);
     try {
       await ensureRoomOperationReady();
       await downloadTranscriptZip(room || { id: roomId, name: roomId }, await loadMessagesForExport(), resolveExportMediaUrl);
-      showExportNotice({ tone: 'success', message: t('exportSucceeded', { format: 'ZIP' }) });
+      showTimelineNotice({ tone: 'success', message: t('exportSucceeded', { format: 'ZIP' }) });
     } catch (error) {
       console.error('Failed to export ZIP transcript:', error);
-      showExportNotice({ tone: 'error', message: t('exportFormatFailed', { format: 'ZIP' }) });
+      showTimelineNotice({ tone: 'error', message: t('exportFormatFailed', { format: 'ZIP' }) });
     } finally {
       setIsExporting(false);
     }
-  }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showExportNotice, t]);
+  }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showTimelineNotice, t]);
 
   // ... loading/empty states ...
   // ... return statement with JSX ...
 
+  const jumpToMessage = useCallback((messageId: string) => {
+    const timeline = timelineRef.current;
+    const container = containerRef.current;
+    if (!timeline || !container) return;
+    const item = Array.from(timeline.querySelectorAll<HTMLElement>('[data-message-id]'))
+      .find(row => row.dataset.messageId === messageId);
+    if (!item) {
+      showTimelineNotice({ tone: 'error', message: t('originalNotLoaded') });
+      return;
+    }
+
+    // Move only the chat viewport. Scrolling the page can displace the mobile composer.
+    readingAnchorRef.current = null;
+    isNearBottomRef.current = false;
+    const delta = item.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    container.scrollTop += delta - Math.min(100, container.clientHeight / 4);
+    item.focus({ preventScroll: true });
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      item.animate?.([{ backgroundColor: 'rgba(201, 100, 66, .2)' }, { backgroundColor: 'transparent' }], 1400);
+    }
+  }, [showTimelineNotice, t]);
+
   const personalChoiceMessages=presentation==='personal-agent'?messages:EMPTY_PERSONAL_CHOICE_MESSAGES;
-  const renderMessage = useCallback((message: Message, turnGrouped = false) => presentation === 'personal-agent' ? (
+  const renderMessage = useCallback((message: Message, turnGrouped = false, continuation = false) => presentation === 'personal-agent' ? (
     <PersonalAgentMessage key={messageRowKey(message)} message={message} displayText={displayJevUserMessage(message.content,personalChoiceTranscript(personalChoiceMessages.slice(0,personalChoiceMessages.indexOf(message))))} onRetry={onRetryPersonalMessage} onOpenFile={onOpenWorkspaceFile} canInteract={canUseRetainedRoomAccess} />
   ) : (
     <MessageItem
@@ -1230,69 +1263,71 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       onOpenWorkspaceFile={onOpenWorkspaceFile}
       workspaceRoot={workspaceRoot}
       turnGrouped={turnGrouped}
+      continuesSender={continuation}
+      onJumpToMessage={jumpToMessage}
       isInteractionDisabled={!canUseRetainedRoomAccess}
       ensureRoomOperationReady={ensureRoomOperationReady}
     />
-  ), [personalChoiceMessages, presentation, aiRequestRoomKind, canUseRetainedRoomAccess, ensureRoomOperationReady,
+  ), [jumpToMessage, personalChoiceMessages, presentation, aiRequestRoomKind, canUseRetainedRoomAccess, ensureRoomOperationReady,
     handleCancelQueuedMessage, handleOpenDeleteModal, handleOpenEditModal, handleRefreshAI, handleRetryDelivery,
     handleSetReaction, handleSteerQueuedMessage, handleUserAction, onRetryPersonalMessage, onOpenWorkspaceFile, onReply,
     roleMemberByClientId, roomCreatorId, roomPermissions, toolResultPairing.resultByCallId, workspaceRoot]);
   const renderAgentMessage = useCallback((message: Message) => renderMessage(message, true), [renderMessage]);
 
+  const cost = (
+    <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-[#5e5d59] dark:text-[#b0aea5]">
+      <Icon icon="lucide:coins" className="size-3.5" />
+      {t('sessionCost')}: {sessionCostUsd !== null ? formatUsdCost(sessionCostUsd)
+        : isSessionCostUnavailable ? t('costUnavailable') : <span>{t('loadingSessionCost')}</span>}
+    </span>
+  );
+  const roomTools = presentation === 'chat' && (
+    <div className="flex items-center">
+      <div className="hidden mr-2 xl:block">{cost}</div>
+      <Dropdown placement="bottom-end">
+        <DropdownTrigger>
+          <Button
+            size="sm"
+            variant="light"
+            isDisabled={isExporting || !canUseRetainedRoomAccess}
+            aria-busy={isExporting}
+            aria-label={isExporting ? t('exportingChat') : t('exportChat')}
+            className="h-11 w-11 min-w-11 gap-1.5 rounded-full px-0 text-[#a34d32] dark:text-[#f0a487] md:h-9 md:w-auto md:min-w-9 md:px-2 md:text-[#5e5d59] dark:md:text-[#b0aea5]"
+          >
+            <Icon icon={isExporting ? 'lucide:loader-circle' : 'lucide:download'} className={`size-5 shrink-0 md:size-4 ${isExporting ? 'animate-spin' : ''}`} />
+            <span className="hidden lg:inline">{t('exportChat')}</span>
+          </Button>
+        </DropdownTrigger>
+        <DropdownMenu
+          aria-label={t('exportChat')}
+          topContent={<div className="border-b border-divider px-2 py-2 xl:hidden">{cost}</div>}
+        >
+          <DropdownItem key="html" startContent={<Icon icon="lucide:file-code-2" />} onPress={handleExportHtml}>
+            {t('exportHtml')}
+          </DropdownItem>
+          <DropdownItem key="zip" startContent={<Icon icon="lucide:archive" />} onPress={handleExportZip}>
+            {t('exportZip')}
+          </DropdownItem>
+        </DropdownMenu>
+      </Dropdown>
+    </div>
+  );
+
   return (
     <>
-      {presentation === 'chat' && (
-      <div className="absolute right-3 top-3 z-20 flex max-w-[min(28rem,calc(100%-1.5rem))] flex-col items-end gap-1.5">
-        <div className="flex items-center gap-1.5">
-          <Dropdown placement="bottom-end">
-            <DropdownTrigger>
-              <Button
-                size="sm"
-                variant="flat"
-                radius="full"
-                isDisabled={isExporting || !canUseRetainedRoomAccess}
-                aria-busy={isExporting}
-                aria-label={isExporting ? t('exportingChat') : t('exportChat')}
-                className="h-8 min-w-0 border border-[#dedbd0] bg-[#faf9f5]/95 px-2.5 text-tiny font-medium text-[#4d4c48] shadow-sm backdrop-blur dark:border-[#30302e] dark:bg-[#1d1d1b]/95 dark:text-[#e8e6dc] sm:h-7 sm:px-2"
-                startContent={<Icon icon={isExporting ? 'lucide:loader-circle' : 'lucide:download'} className={`h-3.5 w-3.5 ${isExporting ? 'animate-spin' : ''}`} />}
-              >
-                {t('exportChat')}
-              </Button>
-            </DropdownTrigger>
-            <DropdownMenu aria-label={t('exportChat')}>
-              <DropdownItem key="html" startContent={<Icon icon="lucide:file-code-2" />} onPress={handleExportHtml}>
-                {t('exportHtml')}
-              </DropdownItem>
-              <DropdownItem key="zip" startContent={<Icon icon="lucide:archive" />} onPress={handleExportZip}>
-                {t('exportZip')}
-              </DropdownItem>
-            </DropdownMenu>
-          </Dropdown>
-          <div className="flex items-center gap-1 rounded-full border border-[#dedbd0] bg-[#faf9f5]/95 px-2.5 py-1 text-tiny font-medium text-[#4d4c48] shadow-sm backdrop-blur dark:border-[#30302e] dark:bg-[#1d1d1b]/95 dark:text-[#e8e6dc]">
-            <Icon icon="lucide:coins" className="h-3.5 w-3.5" />
-            <span className="flex items-center gap-1">
-              {t('sessionCost')}:
-              {sessionCostUsd !== null ? formatUsdCost(sessionCostUsd) : isSessionCostUnavailable ? t('costUnavailable') : (
-                <>
-                  <span className="sr-only">{t('loadingSessionCost')}</span>
-                  <span aria-hidden="true" className="inline-block h-2 w-8 animate-pulse rounded-full bg-[#c2c0b6] dark:bg-[#4d4c48]" />
-                </>
-              )}
-            </span>
-          </div>
-        </div>
-        {exportNotice && (
+      {headerActionsContainer ? createPortal(roomTools, headerActionsContainer) : roomTools}
+      {timelineNotice && (
+        <div className="absolute right-3 top-3 z-20 max-w-[calc(100%-1.5rem)]">
           <div
-            role={exportNotice.tone === 'error' ? 'alert' : 'status'}
+            role={timelineNotice.tone === 'error' ? 'alert' : 'status'}
             aria-atomic="true"
-            className={`max-w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm backdrop-blur ${exportNotice.tone === 'error'
+            className={`max-w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm backdrop-blur ${timelineNotice.tone === 'error'
               ? 'border-danger-300 bg-danger-50 text-danger-700 dark:border-danger-700 dark:bg-danger-950/90 dark:text-danger-200'
               : 'border-success-300 bg-success-50 text-success-700 dark:border-success-700 dark:bg-success-950/90 dark:text-success-200'}`}
           >
-            {exportNotice.message}
+            {timelineNotice.message}
           </div>
-        )}
-      </div>
+        </div>
       )}
       <div
         data-testid="message-list-shell"
@@ -1333,7 +1368,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
           aria-live={isMessageLogLive ? 'polite' : 'off'}
           aria-relevant="additions"
           aria-busy={isLoading}
-          className={`relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto ${presentation==='personal-agent'?'px-0':'px-3'} ${presentation !== 'chat' ? 'pt-3' : 'pt-14'}`}
+          className={`relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto ${presentation==='personal-agent'?'px-0':'px-3'} pt-3`}
           onScroll={handleScroll}
         >
           <div ref={contentRef} data-testid="message-list-content" className="flex min-h-full shrink-0 flex-col">
@@ -1377,8 +1412,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
               </div>
             )}
             {!isLoading && messages.length > 0 && (
-              <div ref={timelineRef} className="flex flex-col space-y-2">
-                {timelineItems.map((item) => {
+              <div ref={timelineRef} className="roomtalk-timeline flex flex-col space-y-2">
+                {timelineItems.map((item, index) => {
                   if (item.kind === 'agent-turn') {
                     if (presentation === 'personal-agent') return <PersonalAgentTurn key={`turn:${item.turn.id}`} clientId={clientId} transcript={messages} busy={room?.codeAgentStatus==='running'} onChoice={onSendPersonalChoice} onOpenWorkspace={onOpenPersonalWorkspace} canInteract={canUseRetainedRoomAccess} turn={item.turn} messages={item.messages} desktopSteps={desktopSteps.filter(step=>step.turnId===item.turn.id)} liveDesktopStepId={desktopSteps.at(-1)?.id} onOpenComputer={onOpenPersonalComputer} renderMessage={renderMessage} />;
                     return (
@@ -1392,7 +1427,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
                       />
                     );
                   }
-                  return renderMessage(item.message);
+                  return renderMessage(item.message, false, continuesSender(timelineItems[index - 1], item.message));
                 })}
               </div>
             )}

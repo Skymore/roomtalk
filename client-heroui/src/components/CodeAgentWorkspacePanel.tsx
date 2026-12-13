@@ -490,7 +490,11 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
   ];
   const canToggleMode = canSwitchMode && normalizedAvailableModes.length > 1 && Boolean(onModeChange);
   const currentBackend: CodeAgentBackend = backend || room.codeAgentBackend || 'code-agent';
-  const canToggleBackend = canSwitchBackend && Boolean(onBackendChange);
+  const backendOptions = getVisibleCodeAgentBackendOptions(availableBackends, currentBackend);
+  const canToggleBackend = canSwitchBackend && backendOptions.length > 1 && Boolean(onBackendChange);
+  const compact = isMobileWorkspaceLayout && isCollapsed;
+  const showSandboxStatus = agentStatus === 'idle' && (room.sandboxStatus === 'creating' || room.sandboxStatus === 'error');
+  const compactStatus = t(showSandboxStatus ? getSandboxStatusLabelKey(room.sandboxStatus) : getCodeAgentStatusLabelKey(agentStatus));
   const canBrowseCodexThreads = isRoomSessionReady && currentBackend === 'codex-app-server';
   const contextUsage = React.useMemo(
     () => currentBackend === 'codex-app-server' ? latestCodexContextUsage(messages) : null,
@@ -537,12 +541,43 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
   return (
     <section
       data-testid="code-agent-workspace"
-      className="sticky top-0 z-30 max-h-[calc(100dvh-var(--code-agent-composer-height,96px)-2.5rem)] min-w-0 max-w-full flex-shrink-0 overflow-x-hidden overflow-y-auto border-b border-[#dedbd0] bg-[#f5f4ed]/95 px-3 py-2 shadow-[0_1px_0_rgba(20,20,19,0.04)] backdrop-blur dark:border-[#30302e] dark:bg-[#141413]/95 dark:shadow-[0_1px_0_rgba(250,249,245,0.04)] sm:pb-3 sm:pt-3 lg:max-h-[calc(100dvh-var(--code-agent-composer-height,96px)-4rem)]"
+      className="sticky top-0 z-30 max-h-full min-w-0 max-w-full flex-shrink-0 overflow-x-hidden overflow-y-auto border-b border-[#dedbd0] bg-[#faf9f5]/95 px-2 pb-0 shadow-[0_1px_0_rgba(20,20,19,0.04)] backdrop-blur dark:border-[#30302e] dark:bg-[#1d1d1b]/95 dark:shadow-[0_1px_0_rgba(250,249,245,0.04)] lg:bg-[#f5f4ed]/95 dark:lg:bg-[#141413]/95 lg:p-3 lg:max-h-[calc(100dvh-var(--code-agent-composer-height,96px)-4rem)]"
       aria-label={t('codeAgentWorkspace')}
     >
       <div className="flex min-w-0 flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1 lg:flex-wrap lg:gap-2">
+            {isMobileWorkspaceLayout && (
+              <Dropdown placement="bottom-start">
+                <DropdownTrigger>
+                  <Button
+                    size="sm"
+                    variant="light"
+                    aria-label={`${t('codeAgentEngine')}: ${t(getCodeAgentBackendLabelKey(currentBackend))}`}
+                    data-testid="code-agent-backend-toggle"
+                    isDisabled={!canToggleBackend}
+                    className="h-11 min-w-0 shrink-0 gap-1.5 px-2 text-[13px] font-semibold text-[#30302e] data-[disabled=true]:opacity-100 dark:text-[#faf9f5]"
+                  >
+                    <Icon icon="lucide:bot" className="h-4 w-4 text-[#a34d32] dark:text-[#f0a487]" />
+                    {backendShortLabels[currentBackend]}
+                    {canToggleBackend && <Icon icon="lucide:chevron-down" className="h-3 w-3 opacity-70" />}
+                  </Button>
+                </DropdownTrigger>
+                <DropdownMenu
+                  aria-label={t('codeAgentEngine')}
+                  selectionMode="single"
+                  selectedKeys={[currentBackend]}
+                  onAction={key => {
+                    const next = backendOptions.find(option => option === key);
+                    if (canToggleBackend && next && next !== currentBackend) onBackendChange?.(next);
+                  }}
+                >
+                  {backendOptions.map(option => (
+                    <DropdownItem key={option}>{t(getCodeAgentBackendLabelKey(option))}</DropdownItem>
+                  ))}
+                </DropdownMenu>
+              </Dropdown>
+            )}
             <Dropdown placement="bottom-start">
               <DropdownTrigger>
                 <Button
@@ -553,7 +588,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                   title={t('codeAgentModeControl')}
                   data-testid="code-agent-mode-toggle"
                   isDisabled={!canToggleMode}
-                  className={`h-6 min-w-0 gap-1 border border-[#dedbd0] bg-[#faf9f5] px-2 text-[11px] font-semibold text-[#4d4c48] dark:border-[#30302e] dark:bg-[#242421] dark:text-[#faf9f5] ${
+                  className={`h-11 min-w-0 shrink-0 gap-1 bg-transparent px-2 text-xs font-medium text-[#5e5d59] data-[disabled=true]:opacity-100 dark:text-[#b0aea5] lg:h-6 lg:border lg:border-[#dedbd0] lg:bg-[#faf9f5] lg:text-[11px] lg:font-semibold lg:text-[#4d4c48] dark:lg:border-[#30302e] dark:lg:bg-[#242421] dark:lg:text-[#faf9f5] ${
                     canToggleMode ? 'cursor-pointer' : 'cursor-default opacity-100'
                   }`}
                 >
@@ -579,41 +614,43 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                 ))}
               </DropdownMenu>
             </Dropdown>
-            <div
-              role="group"
-              aria-label={t('codeAgentEngine')}
-              data-testid="code-agent-backend-toggle"
-              className="inline-flex h-6 shrink-0 overflow-hidden rounded-full border border-[#dedbd0] bg-[#faf9f5] p-0.5 dark:border-[#30302e] dark:bg-[#242421]"
-            >
-              {getVisibleCodeAgentBackendOptions(availableBackends, currentBackend).map((option) => {
-                const selected = currentBackend === option;
-                const labelKey = getCodeAgentBackendLabelKey(option);
-                return (
-                  <Button
-                    key={option}
-                    size="sm"
-                    variant="light"
-                    radius="full"
-                    aria-label={t(labelKey)}
-                    title={t(labelKey)}
-                    data-testid={`code-agent-backend-${option}`}
-                    isDisabled={!canToggleBackend}
-                    onPress={() => {
-                      if (!canToggleBackend || selected) return;
-                      onBackendChange?.(option);
-                    }}
-                    className={`h-5 min-w-8 px-1.5 text-[10px] font-semibold leading-none ${
-                      selected
-                        ? 'bg-[#30302e] text-[#faf9f5] dark:bg-[#faf9f5] dark:text-[#141413]'
-                        : 'bg-transparent text-[#5e5d59] dark:text-[#b0aea5]'
-                    }`}
-                  >
-                    {backendShortLabels[option]}
-                  </Button>
-                );
-              })}
-            </div>
-            {onRefreshWorkspace && (
+            {!isMobileWorkspaceLayout && (
+              <div
+                role="group"
+                aria-label={t('codeAgentEngine')}
+                data-testid="code-agent-backend-toggle"
+                className="inline-flex h-6 shrink-0 overflow-hidden rounded-full border border-[#dedbd0] bg-[#faf9f5] p-0.5 dark:border-[#30302e] dark:bg-[#242421]"
+              >
+                {backendOptions.map((option) => {
+                  const selected = currentBackend === option;
+                  const labelKey = getCodeAgentBackendLabelKey(option);
+                  return (
+                    <Button
+                      key={option}
+                      size="sm"
+                      variant="light"
+                      radius="full"
+                      aria-label={t(labelKey)}
+                      title={t(labelKey)}
+                      data-testid={`code-agent-backend-${option}`}
+                      isDisabled={!canToggleBackend}
+                      onPress={() => {
+                        if (!canToggleBackend || selected) return;
+                        onBackendChange?.(option);
+                      }}
+                      className={`h-5 min-w-8 px-1.5 text-[10px] font-semibold leading-none ${
+                        selected
+                          ? 'bg-[#30302e] text-[#faf9f5] dark:bg-[#faf9f5] dark:text-[#141413]'
+                          : 'bg-transparent text-[#5e5d59] dark:text-[#b0aea5]'
+                      }`}
+                    >
+                      {backendShortLabels[option]}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+            {onRefreshWorkspace && !compact && (
               <Button
                 size="sm"
                 variant="flat"
@@ -623,25 +660,39 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
                 aria-label={t('codeAgentRefreshWorkspace')}
                 title={t('codeAgentRefreshWorkspace')}
                 data-testid="code-agent-refresh-workspace"
-                className="h-6 w-6 min-w-6 border border-[#dedbd0] bg-[#faf9f5] p-0 text-[#4d4c48] dark:border-[#30302e] dark:bg-[#242421] dark:text-[#faf9f5]"
+                className="ml-auto h-11 w-11 min-w-11 bg-transparent p-0 text-[#4d4c48] dark:text-[#faf9f5] lg:ml-0 lg:h-6 lg:w-6 lg:min-w-6 lg:border lg:border-[#dedbd0] lg:bg-[#faf9f5] dark:lg:border-[#30302e] dark:lg:bg-[#242421]"
                 onPress={onRefreshWorkspace}
               >
                 <Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />
               </Button>
             )}
             <Button
-              isIconOnly
+              isIconOnly={!compact}
               size="sm"
-              variant="flat"
+              variant="light"
               radius="full"
               aria-controls={detailsId}
               aria-expanded={!isCollapsed}
-              aria-label={isCollapsed ? t('showMore') : t('showLess')}
+              aria-label={compact ? `${t('codeAgentWorkspace')} · ${compactStatus} · ${t('showMore')}` : t(isCollapsed ? 'showMore' : 'showLess')}
               data-testid="code-agent-workspace-toggle"
-              className="h-6 w-6 min-w-6 cursor-pointer border border-[#dedbd0] bg-[#faf9f5] text-[#4d4c48] transition-colors dark:border-[#30302e] dark:bg-[#242421] dark:text-[#faf9f5]"
+              className={`h-11 min-w-11 gap-1.5 text-xs text-[#5e5d59] dark:text-[#b0aea5] lg:ml-0 lg:h-6 lg:w-6 lg:min-w-6 lg:border lg:border-[#dedbd0] lg:bg-[#faf9f5] lg:text-[#4d4c48] dark:lg:border-[#30302e] dark:lg:bg-[#242421] dark:lg:text-[#faf9f5] ${
+                compact ? 'ml-auto shrink px-2' : onRefreshWorkspace ? 'w-11' : 'ml-auto w-11'
+              }`}
               onPress={() => setIsCollapsed((collapsed) => !collapsed)}
             >
-              <Icon icon={isCollapsed ? 'lucide:chevron-down' : 'lucide:chevron-up'} className="h-3.5 w-3.5" />
+              {compact && (
+                <>
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    agentStatus === 'error' || room.sandboxStatus === 'error'
+                      ? 'bg-danger-500'
+                      : agentStatus === 'running' || showSandboxStatus
+                        ? 'bg-[#c96442] motion-safe:animate-pulse dark:bg-[#f0a487]'
+                        : 'bg-[#aaa79e]'
+                  }`} />
+                  <span data-testid="code-agent-agent-status" className="truncate">{compactStatus}</span>
+                </>
+              )}
+              <Icon icon={isCollapsed ? 'lucide:chevron-down' : 'lucide:chevron-up'} className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />
             </Button>
           </div>
           {!isCollapsed && (
@@ -659,7 +710,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div hidden={compact} className="flex flex-wrap items-center gap-1.5 [&[hidden]]:hidden">
           <span
             data-testid="code-agent-sandbox-status"
             className={`${statusPillClassName} max-w-[150px] ${getSandboxStatusClassName(room.sandboxStatus)}`}
@@ -668,7 +719,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
             <span className="truncate">{t(getSandboxStatusLabelKey(room.sandboxStatus))}</span>
           </span>
           <span
-            data-testid="code-agent-agent-status"
+            data-testid={compact ? undefined : 'code-agent-agent-status'}
             className={`${statusPillClassName} max-w-[150px] ${getCodeAgentStatusClassName(agentStatus)}`}
           >
             <Icon icon="lucide:bot" className="h-3 w-3 flex-shrink-0" />
@@ -738,7 +789,7 @@ export const CodeAgentWorkspacePanel: React.FC<CodeAgentWorkspacePanelProps> = (
         id={detailsId}
         data-testid="code-agent-workspace-details"
         hidden={isCollapsed}
-        className={`mt-3 min-w-0 overflow-hidden ${workspaceSurfaceClassName}`}
+        className={`my-3 min-w-0 overflow-hidden lg:mb-0 ${workspaceSurfaceClassName}`}
       >
         <Tabs
           aria-label={t('codeAgentWorkspace')}

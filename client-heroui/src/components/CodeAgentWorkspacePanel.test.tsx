@@ -349,7 +349,7 @@ describe('CodeAgentWorkspacePanel', () => {
     expect(workspace.className).toContain('max-w-full');
     expect(workspace.className).toContain('overflow-x-hidden');
     expect(workspace.className).toContain('overflow-y-auto');
-    expect(workspace.className).toContain('max-h-[calc(100dvh-var(--code-agent-composer-height,96px)-2.5rem)]');
+    expect(workspace.className).toContain('max-h-full');
     expect(workspace.className).toContain('lg:max-h-[calc(100dvh-var(--code-agent-composer-height,96px)-4rem)]');
 
     const details = screen.getByTestId('code-agent-workspace-details');
@@ -470,6 +470,37 @@ describe('CodeAgentWorkspacePanel', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(details.getAttribute('hidden')).toBeNull();
     expect(screen.getByText('codeAgentOverview')).toBeTruthy();
+  });
+
+  it('keeps the active engine and running state in reach when mobile details are collapsed', async () => {
+    mockWorkspacePanelMobileLayout(true);
+    const onBackendChange = vi.fn();
+    render(
+      <CodeAgentWorkspacePanel
+        room={{ ...room, codeAgentStatus: 'running' }}
+        messages={[]}
+        mode="plan"
+        backend="codex-app-server"
+        availableBackends={['code-agent', 'codex-app-server', 'opencode']}
+        canSwitchBackend
+        onBackendChange={onBackendChange}
+        sessionCostUsd={0.1}
+        onRefreshWorkspace={vi.fn()}
+      />
+    );
+
+    const engine = screen.getByTestId('code-agent-backend-toggle');
+    expect(engine.textContent).toContain('Codex');
+    expect(screen.getByTestId('code-agent-agent-status').textContent).toBe('codeAgentStatusRunning');
+    expect(screen.queryByTestId('code-agent-refresh-workspace')).toBeNull();
+    expect(screen.getByTestId('code-agent-session-cost').closest('[hidden]')).toBeTruthy();
+    fireEvent.click(engine);
+    fireEvent.click(await screen.findByText('codeAgentEngineOpenCode'));
+    expect(onBackendChange).toHaveBeenCalledWith('opencode');
+
+    fireEvent.click(screen.getByTestId('code-agent-workspace-toggle'));
+    expect(screen.getByTestId('code-agent-session-cost').closest('[hidden]')).toBeNull();
+    expect(screen.getByTestId('code-agent-refresh-workspace')).toBeTruthy();
   });
 
   it('starts collapsed on mobile so the conversation remains visible', () => {

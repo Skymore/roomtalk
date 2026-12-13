@@ -242,6 +242,7 @@ const modalMocks = vi.hoisted(() => ({
 vi.mock('./MessageItem', () => ({
   MessageItem: ({
     message,
+    continuesSender,
     aiRequestRoomKind,
     onRefreshAI,
     onRetryDelivery,
@@ -256,6 +257,7 @@ vi.mock('./MessageItem', () => ({
     isInteractionDisabled,
   }: {
     message: Message;
+    continuesSender?: boolean;
     aiRequestRoomKind?: string;
     onRefreshAI?: (messageId: string) => void;
     onRetryDelivery?: (message: Message) => void;
@@ -274,6 +276,7 @@ vi.mock('./MessageItem', () => ({
     <div
       data-testid="message-item"
       data-message-id={message.id}
+      data-continuation={continuesSender || undefined}
       data-client-message-id={message.clientMessageId || ''}
       data-delivery-status={message.deliveryStatus || ''}
       data-delivery-error={message.deliveryError || ''}
@@ -1290,16 +1293,18 @@ describe('MessageList optimistic messages', () => {
 
     const inset = screen.getByTestId('message-list-scroll-end-inset');
     expect(inset.getAttribute('style')).toContain('height: 124px');
-    expect(screen.getByTestId('message-list-scroll').className).toContain('pt-14');
+    expect(screen.getByTestId('message-list-scroll').className).toContain('pt-3');
     expect(screen.getByTestId('message-list-scroll').className).not.toContain('p-3');
     expect(screen.getByText('last visible message').parentElement?.className).not.toContain('pb-4');
   });
 
-  it('keeps export controls outside the message scroll container', () => {
-    render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);
+  it('keeps export controls in the room header so they never cover messages', () => {
+    const header = document.createElement('header');
+    render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} headerActionsContainer={header} />);
 
-    expect(screen.getByText('exportChat').closest('[data-testid="message-list-scroll"]')).toBeNull();
-    expect(screen.getByTestId('message-list-scroll').className).toContain('pt-14');
+    expect(header.querySelector('[aria-label="exportChat"]')).toBeTruthy();
+    expect(screen.queryByText('exportChat')).toBeNull();
+    expect(screen.getByTestId('message-list-scroll').className).toContain('pt-3');
   });
 
   it('keeps export busy through generation and reports success or format-specific failure without alert()', async () => {
@@ -1813,6 +1818,23 @@ describe('MessageList optimistic messages', () => {
     expect(screen.getByTestId('code-agent-workspace').className).toContain('top-0');
   });
 
+  it('groups only adjacent notes from the same sender, separating new speakers, quotes and time gaps', async () => {
+    render(<MessageList roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);
+    const messages = [
+      message({ id: 'a' }),
+      message({ id: 'b' }),
+      message({ id: 'c', clientId: 'client-2' }),
+      message({ id: 'd' }),
+      message({ id: 'e', replyTo: { messageId: 'c', messageType: 'text', preview: 'hello' } }),
+      message({ id: 'f', timestamp: '2026-05-03T10:05:00.000Z' }),
+      message({ id: 'g', timestamp: '2026-05-03T10:05:02.000Z', messageType: 'ai' }),
+    ];
+    await resolveNextHistory({ roomId: 'room-1', messages, snapshotSeq: 1, hasMore: false, mode: 'replace' });
+    const rows = await screen.findAllByTestId('message-item');
+    expect(rows).toHaveLength(7);
+    expect(rows.filter(row => row.dataset.continuation).map(row => row.dataset.messageId)).toEqual(['b']);
+  });
+
   it('defers code workspace requests and refresh UI until the room session is verified', async () => {
     const currentRoom = {
       id: 'room-1',
@@ -1835,6 +1857,7 @@ describe('MessageList optimistic messages', () => {
     );
     await act(async () => {});
     expect(loadCodeAgentWorkspaceSnapshotMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('code-agent-workspace-toggle'));
     expect(screen.queryByTestId('code-agent-refresh-workspace')).toBeNull();
 
     rendered.rerender(

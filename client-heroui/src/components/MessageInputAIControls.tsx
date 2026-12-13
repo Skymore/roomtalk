@@ -11,6 +11,7 @@ import {
   SelectItem,
 } from '@heroui/react';
 import { Icon } from '@iconify/react';
+import { ArrowUp, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AIRoleManager } from './AIRoleManager';
 import { HoverTooltip } from './HoverTooltip';
@@ -103,11 +104,11 @@ export const MessageInputAISettingsButton: React.FC<MessageInputAISettingsButton
       size="sm"
       variant="light"
       aria-label={t('aiSettings')}
-      className="h-11 w-[min(13cqi,44px)] min-w-0 rounded-full text-[#5e5d59] dark:text-[#b0aea5] sm:h-9 sm:w-9 sm:min-w-9"
+      className="h-11 min-w-0 max-w-11 flex-1 rounded-full text-[#5e5d59] dark:text-[#b0aea5] md:h-9 md:max-w-9"
       onPress={onOpen}
       isDisabled={isDisabled}
     >
-      <Icon icon="lucide:settings-2" className="h-4 w-4" />
+      <SlidersHorizontal size={20} />
     </Button>
   );
 };
@@ -127,6 +128,7 @@ interface MessageInputAIControlsProps {
   isMacOS: boolean;
   currentInputText: string;
   attachmentCount: number;
+  hasReviewComments?: boolean;
   aiContextMessageLimit: number;
   isSettingsOpen: boolean;
   onSettingsClose: () => void;
@@ -165,6 +167,7 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
   isMacOS,
   currentInputText,
   attachmentCount,
+  hasReviewComments = false,
   aiContextMessageLimit,
   isSettingsOpen,
   onSettingsClose,
@@ -214,7 +217,8 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
   settingsMutationLockedRef.current = isInputLocked || isSending || isAiProcessing;
   const pendingPremiumModel = aiModels.find(model => model.id === pendingPremiumModelId);
   const hasInputContent = currentInputText.trim().length > 0 || attachmentCount > 0;
-  const hasQueueContent = isAgentRunning && hasInputContent;
+  const roomSendHintId = React.useId();
+  const hasQueueContent = isAgentRunning && (hasInputContent || hasReviewComments);
   const isControlLocked = isSending || isAiProcessing || isInputLocked || !canPost;
   const askActionLabel = isAgentRunning
     ? t(hasQueueContent ? 'codeAgentQueue' : 'codeAgentStop')
@@ -412,51 +416,62 @@ export const MessageInputAIControls: React.FC<MessageInputAIControlsProps> = ({
 
   return (
     <>
-      <div className="flex flex-shrink-0 items-center justify-end gap-1 sm:min-w-0 sm:flex-1 sm:gap-2">
-        <HoverTooltip content={`${askActionLabel} (${isMacOS ? 'Command' : 'Ctrl'}+Enter)`} placement="top">
-          <Button
-            color={isCodeAgentRoom ? 'default' : selectedRole.color}
-            size="sm"
-            onPress={() => onAskAI(askAction)}
-            isDisabled={isAgentRunning ? isSending || isAiProcessing || isInputLocked || (hasQueueContent && !canPost) : isControlLocked}
-            aria-label={askActionLabel}
-            className="relative !h-10 !w-[min(13cqi,40px)] !min-w-0 overflow-hidden rounded-full bg-[#30302e] px-0 text-[#faf9f5] shadow-[0_0_0_1px_rgba(48,48,46,0.7)] dark:bg-[#faf9f5] dark:text-[#141413] dark:shadow-[0_0_0_1px_rgba(250,249,245,0.7)] sm:!h-9 sm:!w-auto sm:!min-w-9 sm:px-3"
-          >
-            <span className={`flex items-center justify-center gap-1.5 ${isAiProcessing ? 'opacity-0' : 'opacity-100'}`}>
-              <Icon icon={askActionIcon} className="h-4 w-4" />
-              <span className="hidden sm:inline">{askActionLabel}</span>
+      <HoverTooltip content={`${askActionLabel} (${isMacOS ? 'Command' : 'Ctrl'}+Enter)`} placement="top">
+        <Button
+          type="button"
+          color={isCodeAgentRoom ? 'default' : selectedRole.color}
+          size="sm"
+          onPress={() => onAskAI(askAction)}
+          isDisabled={isAgentRunning ? isSending || isAiProcessing || isInputLocked || (hasQueueContent && !canPost) : isControlLocked}
+          aria-label={askActionLabel}
+          aria-keyshortcuts={isMacOS ? 'Meta+Enter' : 'Control+Enter'}
+          aria-busy={isAiProcessing}
+          className="[grid-area:ask] relative !h-11 !min-w-0 overflow-hidden rounded-full bg-transparent px-0 text-sm font-semibold text-secondary dark:text-[#ff9b76] md:!h-9 md:bg-[#30302e] md:px-3 md:text-xs md:text-[#faf9f5] dark:md:bg-[#faf9f5] dark:md:text-[#141413]"
+        >
+          <span className={`flex min-w-0 items-center justify-center gap-1 md:gap-1.5 ${isAiProcessing ? 'opacity-0' : 'opacity-100'}`}>
+            <Icon icon={askActionIcon} className={`h-4 w-4 shrink-0 ${isAgentRunning ? '' : 'hidden md:block'}`} />
+            {!isAgentRunning && <span className="md:hidden">{isCodexCodeAgent ? '@Codex' : '@AI'}</span>}
+            <span className={isAgentRunning ? 'whitespace-normal text-xs leading-tight' : 'hidden md:inline'}>{askActionLabel}</span>
+          </span>
+          {isAiProcessing && (
+            <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
             </span>
-            {isAiProcessing && (
-              <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
-              </span>
-            )}
-          </Button>
-        </HoverTooltip>
+          )}
+        </Button>
+      </HoverTooltip>
 
-        <HoverTooltip content={`${t('send')} (Enter)`} placement="top">
-          <Button
-            type="button"
-            onPress={onSend}
-            color="primary"
-            size="sm"
-            isDisabled={isControlLocked || !hasInputContent}
-            aria-label={t('send')}
-            data-testid="send-button"
-            className="relative !h-10 !w-[min(13cqi,40px)] !min-w-0 overflow-hidden rounded-full bg-secondary px-0 text-secondary-foreground shadow-[0_0_0_1px_rgba(201,100,66,0.7)] hover:bg-[#94462f] dark:hover:bg-[#e08a6a] sm:!h-9 sm:!w-auto sm:!min-w-9 sm:px-3"
-          >
-            <span className={`flex items-center justify-center gap-1.5 ${isSending ? 'opacity-0' : 'opacity-100'}`}>
-              <Icon icon="lucide:arrow-up" className="h-4 w-4" />
-              <span className="hidden sm:inline">{t('send')}</span>
+      <HoverTooltip content={`${t('send')} (Enter)`} placement="top">
+        <Button
+          type="button"
+          onPress={onSend}
+          color="primary"
+          size="sm"
+          isDisabled={isControlLocked || !hasInputContent}
+          aria-label={t('send')}
+          aria-describedby={roomSendHintId}
+          aria-keyshortcuts="Enter"
+          aria-busy={isSending}
+          data-testid="send-button"
+          className="[grid-area:send] relative !h-11 !w-11 !min-w-0 justify-self-end overflow-hidden rounded-full bg-secondary px-0 text-secondary-foreground hover:bg-[#94462f] dark:hover:bg-[#e08a6a] md:!h-9 md:!w-auto md:!min-w-9 md:px-3"
+        >
+          <span className={`flex items-center justify-center gap-1.5 ${isSending ? 'opacity-0' : 'opacity-100'}`}>
+            <ArrowUp className="h-6 w-6 md:h-4 md:w-4" />
+            <span className="hidden md:inline">{t('send')}</span>
+          </span>
+          {isSending && (
+            <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
             </span>
-            {isSending && (
-              <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
-              </span>
-            )}
-          </Button>
-        </HoverTooltip>
-      </div>
+          )}
+        </Button>
+      </HoverTooltip>
+      <span
+        id={roomSendHintId}
+        className="[grid-area:hint] self-center pr-1 text-right text-xs leading-4 text-[#5e5d59] dark:text-[#b0aea5] md:sr-only"
+      >
+        {t('roomSendOnly')}
+      </span>
 
       <Modal
         isOpen={isSettingsOpen}

@@ -142,11 +142,13 @@ describe('MessageItem replies', () => {
     document.getElementById('root')?.remove();
   });
 
-  it('shows reply context and exposes a touch-accessible reply action', () => {
+  it('links a manual reply to its source without repeating the name or original text', () => {
     const onReply = vi.fn();
+    const onJumpToMessage = vi.fn();
     render(
       <MessageItem
         message={message}
+        onJumpToMessage={onJumpToMessage}
         roomPermissions={null}
         onStartEdit={vi.fn()}
         onDeleteMessage={vi.fn()}
@@ -154,11 +156,40 @@ describe('MessageItem replies', () => {
       />
     );
 
-    expect(screen.getByText('replyingTo:Ada')).toBeTruthy();
-    expect(screen.getByText('original question')).toBeTruthy();
+    expect(screen.queryByText('replyingTo:Ada')).toBeNull();
+    expect(screen.queryByText('original question')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'jumpToOriginal · Ada' }));
+    expect(onJumpToMessage).toHaveBeenCalledWith('quoted');
+    expect(onReply).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByLabelText('replyToMessage'));
     expect(onReply).toHaveBeenCalledWith(message);
+  });
+
+  it('allows a deliberate right swipe to reply without capturing scroll or quoted links', () => {
+    const onReply = vi.fn();
+    render(<MessageItem message={message} roomPermissions={null} onStartEdit={vi.fn()} onDeleteMessage={vi.fn()} onReply={onReply} />);
+    const body = screen.getByText('follow up');
+    const swipe = (target: HTMLElement, x: number, y: number) => {
+      fireEvent.touchStart(target, { touches: [{ clientX: 65, clientY: 56 }] });
+      fireEvent.touchEnd(target, { touches: [], changedTouches: [{ clientX: x, clientY: y }] });
+    };
+    swipe(body, 125, 144);
+    swipe(body, 79, 58);
+    swipe(screen.getByTitle('jumpToOriginal'), 147, 59);
+    expect(onReply).not.toHaveBeenCalled();
+    swipe(body, 147, 59);
+    expect(onReply).toHaveBeenCalledExactlyOnceWith(message);
+  });
+
+  it('keeps AI in the sender column and omits even a stored question reference', () => {
+    render(<MessageItem
+      message={{ ...message, clientId: 'ai_assistant', messageType: 'ai', username: 'Codex' }}
+      roomPermissions={null} onStartEdit={vi.fn()} onDeleteMessage={vi.fn()} onReply={vi.fn()}
+    />);
+    expect(screen.getByText('aiBadge')).toBeTruthy();
+    expect(screen.getByText('follow up').closest('.roomtalk-bubble.roomtalk-answer')).toBeTruthy();
+    expect(screen.queryByTitle('jumpToOriginal')).toBeNull();
   });
 
   it('offers read aloud only for completed AI replies and lets the reader stop it', async () => {
