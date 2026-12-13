@@ -68,6 +68,11 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
   const [delegateOpen,setDelegateOpen]=React.useState(false);
   const [taskId,setTaskId]=React.useState<string>();
   const [pendingNotifications,setPendingNotifications]=React.useState(0);
+  const notificationVersion = React.useRef(0);
+  const updateUnread = React.useCallback((count: number) => {
+    notificationVersion.current += 1;
+    setPendingNotifications(count);
+  }, []);
   const [pendingReviews,setPendingReviews]=React.useState(0);
   const [notificationsOpen,setNotificationsOpen]=React.useState(false);
   const [computerOpen,setComputerOpen]=React.useState(false);
@@ -90,8 +95,9 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
       status => { if (isCurrent()) setConnection(status); },
       () => { if (isCurrent()) setConnection(null); },
     );
-    void readPersonalAgentNotifications(clientId).then(
-      result => { if (isCurrent()) setPendingNotifications(result.unread); },
+    const badgeVersion = notificationVersion.current;
+    void readPersonalAgentNotifications(clientId, true).then(
+      result => { if (isCurrent() && badgeVersion === notificationVersion.current) setPendingNotifications(result.unread); },
       () => {},
     );
     void personalGoogleRequest<{ actions: PersonalGoogleAction[] }>(clientId, '/actions').then(
@@ -240,7 +246,7 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
         <PersonalAgentComputer clientId={clientId} mainRoomId={selectedRoomId || snapshot.profile.mainRoomId} available={isConnected} initialTab={computerTab} isOpen={computerOpen} onClose={()=>setComputerOpen(false)} onFiles={file=>{setFileId(file?.id);setTab('files');}}/>
         <PersonalAgentDelegate clientId={clientId} isOpen={delegateOpen} onClose={()=>setDelegateOpen(false)} onTask={room=>{setSnapshot(previous=>previous?{...previous,rooms:[...previous.rooms,room]}:previous);setTaskId(room.id);}}/>
         {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} isOpen onClose={()=>{setTaskId(undefined);void refresh();}} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}
-        <Modal isOpen={notificationsOpen && !taskId} onClose={()=>setNotificationsOpen(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t('personalUpdates')}</ModalHeader><ModalBody className="pb-6"><p className="text-sm text-default-500">{t('personalTaskNotificationsHint')}</p><PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={notificationsOpen} onRoomSelect={room=>{setNotificationsOpen(false);setTaskId(room.id);}} onOpenUpdates={()=>{}} showError={showError}/></ModalBody></ModalContent></Modal>
+        <Modal isOpen={notificationsOpen && !taskId} onClose={()=>setNotificationsOpen(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t('personalUpdates')}</ModalHeader><ModalBody className="pb-6"><p className="text-sm text-default-500">{t('personalTaskNotificationsHint')}</p><PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={notificationsOpen} onUnreadChange={updateUnread} onRoomSelect={room=>{setNotificationsOpen(false);setTaskId(room.id);}} onOpenUpdates={()=>{}} showError={showError}/></ModalBody></ModalContent></Modal>
         <nav className="shrink-0 pb-[7px] pt-[10px] sm:pb-[22px]" aria-label={t('personalAgentSections')}>
           <div className="mx-auto flex w-full max-w-[370px] rounded-[40px] border border-divider bg-content1 p-[5px] shadow-sm">{tabs.map(item => {
             const active=tab===item.key || (item.key==='apps' && ['files','memory','tracking','mail','calendar'].includes(tab));

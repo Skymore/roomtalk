@@ -104,12 +104,29 @@ describe('PersonalAgentView', () => {
     expect((screen.getByRole('button', { name: 'personalWatchCheckNow' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('ignores a delayed initial badge count after reading the last update', async () => {
+    let finish!: (value: { unread: number }) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const notice = { id: 'done', title: 'Done', body: 'Finished', kind: 'task_complete', createdAt: snapshot.profile.createdAt };
+    api.readPersonalAgentNotifications.mockReturnValueOnce(pending).mockResolvedValue({ notifications: [notice], total: 1, unread: 1 });
+    api.markPersonalAgentNotificationRead.mockResolvedValue({ notification: { ...notice, readAt: snapshot.profile.updatedAt } });
+    render(<PersonalAgentView {...props()} />);
+    const bell = await screen.findByRole('button', { name: 'personalUpdates' });
+    fireEvent.click(bell);
+    fireEvent.click(await screen.findByRole('button', { name: 'personalUpdateRead' }));
+    await screen.findByRole('button', { name: 'personalNotificationRead' });
+    await act(async () => finish({ unread: 1 }));
+    expect(bell.nextElementSibling).toBeNull();
+  });
+
   it('retains failed notification reads and saves display preferences', async () => {
     const callbacks = props();
     const notice = { id: 'notice', title: 'Completed', body: 'Actual finished response', kind: 'task_complete', createdAt: snapshot.profile.createdAt };
     api.readPersonalAgentNotifications.mockResolvedValue({ notifications: [notice], total: 1, unread: 1 });
     api.markPersonalAgentNotificationRead.mockRejectedValueOnce(new Error('Read failed'));
     render(<PersonalAgentView {...callbacks} />);await screen.findByText('Muse');fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));await screen.findByText('Actual finished response');
+    const bell = screen.getByRole('button', { name: 'personalUpdates' });
+    expect(bell.nextElementSibling).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'personalUpdateRead' }));
     await waitFor(() => expect(callbacks.showError).toHaveBeenCalledWith('Read failed'));
     expect(screen.getByTestId('personal-update-card')).toBeTruthy();
@@ -117,6 +134,8 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'personalUpdateRead' }));
     await screen.findByRole('button',{name:'personalNotificationRead'});
     expect(screen.getByTestId('personal-update-card')).toBeTruthy();
+    expect(bell.nextElementSibling).toBeNull();
+    expect((screen.getByRole('button', { name: 'personalNotificationRead' }) as HTMLButtonElement).disabled).toBe(true);
     openMemorySettings();
     fireEvent.click(screen.getByLabelText('personalShowUpdates'));
     api.updatePersonalAgentProfile.mockResolvedValue({ profile: { ...snapshot.profile, showUpdates: false, pushEnabled: true } });

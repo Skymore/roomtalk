@@ -2,6 +2,8 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
+import * as personalApi from '../utils/personalAgent';
+import * as personalChoices from '../utils/personalChoiceTranscript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message, RoomPermissions } from '../utils/types';
 import { buildMessageTimeline, MessageList, MessageListHandle } from './MessageList';
@@ -429,6 +431,44 @@ describe('MessageList optimistic messages', () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('does not parse the choice history for each ordinary personal chat row', async ({ onTestFinished }) => {
+    const transcript = vi.spyOn(personalChoices, 'personalChoiceTranscript');
+    onTestFinished(() => { transcript.mockRestore(); });
+    const messages = Array.from({ length: 80 }, (_, index) => message({ id: `m-${index}`, content: `Text ${index}` }));
+    render(<MessageList roomId="room-1" presentation="personal-agent" />);
+    await resolveNextHistory({ roomId: 'room-1', messages, snapshotSeq: 0, hasMore: false, mode: 'replace' });
+    await screen.findByText('Text 79');
+    expect(transcript).not.toHaveBeenCalled();
+  });
+
+  it('loads saved results and browser history only as past turns approach the viewport', async ({ onTestFinished }) => {
+    const results = vi.spyOn(personalApi, 'readPersonalAgentResults').mockResolvedValue({ results: [], total: 0 });
+    const visits = vi.spyOn(personalApi, 'readPersonalBrowserObservations').mockResolvedValue({ observations: [], total: 0 });
+    onTestFinished(() => { results.mockRestore(); visits.mockRestore(); });
+    const observers = new Map<Element, (visible: boolean) => void>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private callback: IntersectionObserverCallback;
+      constructor(callback: IntersectionObserverCallback) { this.callback = callback; }
+      observe(target: Element) {
+        observers.set(target, isIntersecting => this.callback([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+      }
+      disconnect() {}
+    });
+    const messages = ['old', 'running'].map(id => message({ id, turnId: id, content: id }));
+    const turns = messages.map(item => ({
+      id: item.id, roomId: 'room-1', status: item.id === 'old' ? 'complete' : 'running',
+      backend: 'codex-app-server', assistantName: 'Codex', startedAt: item.timestamp, updatedAt: item.timestamp,
+    }));
+    render(<MessageList roomId="room-1" presentation="personal-agent" />);
+    await resolveNextHistory({ roomId: 'room-1', messages, turns, snapshotSeq: 0, hasMore: false, mode: 'replace' });
+    const first = screen.getAllByTestId('personal-agent-turn')[0];
+    for (const api of [results, visits]) expect(api.mock.calls.map(call => call[2])).toEqual(['running']);
+    act(() => observers.get(first)!(false));
+    expect(results).toHaveBeenCalledTimes(1);
+    await act(async () => observers.get(first)!(true));
+    for (const api of [results, visits]) expect(api.mock.calls.map(call => call[2])).toEqual(['running', 'old']);
   });
 
   it('does not rerender completed agent turns when another message changes', async () => {

@@ -61,6 +61,7 @@ export const PersonalAgentResults: React.FC<{ clientId: string; turn: RoomAgentT
     } catch (failure) { if (mounted.current) setError(failure instanceof Error ? failure.message : t('personalAgentLoadFailed')); }
     finally { if (mounted.current) setBusy(''); }
   };
+  if (!results.length && !error && !preview) return null;
   return <div className="mx-auto w-full max-w-3xl space-y-3 px-1">
     {results.map(result => <article key={result.id} className="space-y-3 rounded-[22px] bg-content2 p-[18px]" data-testid="personal-result-card">
       {result.kind!=='finance' && <><div className="flex items-start justify-between gap-3"><h3 className="break-words text-base font-semibold">{result.title}</h3><span className="shrink-0 rounded-full bg-default-100 px-2 py-1 text-xs text-default-500">{t(`personalResultKind_${result.kind}`)}</span></div>{result.summary && <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-default-600">{result.summary}</p>}</>}

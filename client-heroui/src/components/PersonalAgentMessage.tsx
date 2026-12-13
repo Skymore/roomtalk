@@ -1,6 +1,6 @@
 import {PersonalInlineTools} from './PersonalInlineTools';
 import type {PersonalWorkspaceOpener} from '../utils/personalToolSteps';
-import type {PersonalChoiceSender} from '../utils/personalChoiceTranscript';
+import { isPersonalChoicesCall, type PersonalChoiceSender } from '../utils/personalChoiceTranscript';
 import {PersonalChoiceCards} from './PersonalChoiceCards';
 import {readPersonalTaskSteps} from '../utils/personalTaskSteps';
 import {PersonalAgentTaskReceipt} from './PersonalAgentTaskReceipt';
@@ -32,22 +32,40 @@ export const PersonalAgentMessage: React.FC<{ message: Message; displayText?:str
 
 export const PersonalAgentTurn: React.FC<{ clientId: string; onOpenWorkspace?:PersonalWorkspaceOpener; transcript?:Message[];busy?:boolean;onChoice?:PersonalChoiceSender;canInteract?: boolean; desktopSteps?:PersonalDesktopStep[];liveDesktopStepId?:string;onOpenComputer?:()=>void;turn: RoomAgentTurn; messages: Message[]; renderMessage: (message: Message) => React.ReactNode }> = ({ clientId, onOpenWorkspace, transcript=[],busy=false,onChoice,canInteract = true, turn, messages, renderMessage, desktopSteps=[],liveDesktopStepId,onOpenComputer }) => {
   const { t } = useTranslation();
+  const turnRef = React.useRef<HTMLDivElement>(null);
+  const [loadDetails, setLoadDetails] = React.useState(() => turn.status === 'running' || typeof IntersectionObserver === 'undefined');
+  // A restored conversation can contain dozens of turns. Load their two
+  // optional histories once, just before the reader reaches each turn.
+  React.useEffect(() => {
+    const row = turnRef.current;
+    if (!row || !canInteract || loadDetails) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) {
+        observer.disconnect();
+        setLoadDetails(true);
+      }
+    }, { root: row.closest('[role="log"]'), rootMargin: '600px 0px' });
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [canInteract, loadDetails]);
   const answers = messages.filter(message => message.messageType === 'ai' && message.content.trim());
   const results=new Map(messages.filter(message=>message.messageType==='tool_result').map(message=>[message.toolCallId,message]));
-  return <div className="space-y-3" data-testid="personal-agent-turn">
+  return <div ref={turnRef} className="space-y-3" data-testid="personal-agent-turn">
     {messages.map(message=>{
       if(message.messageType==='text' || message.messageType==='media' || message.messageType==='ai')return <React.Fragment key={message.id}>{renderMessage(message)}</React.Fragment>;
       if(message.messageType!=='tool_call')return null;
       const receipt=results.get(message.toolCallId),step=receipt?[message,receipt]:[message];
       return <React.Fragment key={message.id}>
         <PersonalInlineTools messages={step} active={turn.status==='running'} open={canInteract?onOpenWorkspace:undefined}/>
-        <PersonalChoiceCards messages={step} transcript={transcript} threadId={turn.roomId} busy={busy} canInteract={canInteract} send={onChoice}/>
+        {isPersonalChoicesCall(message) && <PersonalChoiceCards messages={step} transcript={transcript} threadId={turn.roomId} busy={busy} canInteract={canInteract} send={onChoice}/>}
         {canInteract && readPersonalTaskSteps(step).map(task=><PersonalAgentTaskReceipt key={task.id} clientId={clientId} step={task}/>)}
       </React.Fragment>;
     })}
     {canInteract && desktopSteps.map(step=><DesktopToolCard key={step.id} clientId={clientId} step={step} live={step.id===liveDesktopStepId} onOpen={onOpenComputer}/>)}
-    <PersonalAgentBrowserVisits clientId={clientId} turn={turn} canInteract={canInteract} />
-    <PersonalAgentResults clientId={clientId} turn={turn} canInteract={canInteract} />
+    {canInteract && (loadDetails || turn.status === 'running') && <>
+      <PersonalAgentBrowserVisits clientId={clientId} turn={turn} canInteract />
+      <PersonalAgentResults clientId={clientId} turn={turn} canInteract />
+    </>}
     {turn.status === 'running' && <p className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-2 text-sm text-default-500" role="status"><Icon icon="lucide:ellipsis" className="h-5 w-5 motion-safe:animate-pulse" />{t('personalAgentThinking')}</p>}
     {turn.status === 'error' && answers.length === 0 && <p className="mx-auto max-w-3xl text-sm text-danger" role="alert">{t('personalAgentTaskFailed')}</p>}
     {turn.status === 'cancelled' && <p className="mx-auto max-w-3xl px-4 text-xs text-default-500">{t('personalAgentStopped')}</p>}

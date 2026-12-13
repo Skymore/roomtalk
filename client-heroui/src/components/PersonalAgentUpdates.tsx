@@ -32,8 +32,9 @@ import type { Room } from '../utils/types';
 
 export const PersonalAgentUpdates: React.FC<{
   clientId: string; rooms: Room[]; mode: 'banner'|'list'; enabled: boolean;
+  onUnreadChange: (count: number) => void;
   onRoomSelect: (room: Room)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
-}> = ({clientId,rooms,mode,enabled,onRoomSelect,onOpenUpdates,showError})=>{
+}> = ({clientId,rooms,mode,enabled,onUnreadChange,onRoomSelect,onOpenUpdates,showError})=>{
   const {t}=useTranslation();
   const [updates,setUpdates]=React.useState<PersonalAgentNotification[]>([]),[total,setTotal]=React.useState(0),[unread,setUnread]=React.useState(0);
   const [busy,setBusy]=React.useState<string>();
@@ -44,6 +45,7 @@ export const PersonalAgentUpdates: React.FC<{
   const refresh=React.useCallback(async(offset=0,background=false)=>{
     if(!enabled||pending.current)return;pending.current=true;if(!background)setLoading(true);
     try {
+      const readCount = receipts.current.size;
       const found=await readPersonalAgentNotifications(clientId,mode==='banner',offset);
       if(background&&mode==='list')while(found.notifications.length<loaded.current&&found.notifications.length<found.total){
         const next=await readPersonalAgentNotifications(clientId,false,found.notifications.length);if(!next.notifications.length)break;found.notifications.push(...next.notifications);found.total=next.total;
@@ -51,17 +53,26 @@ export const PersonalAgentUpdates: React.FC<{
       if(!live.current)return;
       found.notifications=found.notifications.map(notice=>receipts.current.get(notice.id)||notice).filter(notice=>mode!=='banner'||!notice.readAt);
       setUpdates(previous=>offset ? [...previous,...found.notifications.filter(notice=>!previous.some(item=>item.id===notice.id))] : found.notifications);
-      setTotal(found.total);setUnread(found.unread);
+      setTotal(found.total);
+      // Keep a late background read from restoring a badge just cleared here.
+      if (receipts.current.size === readCount) {
+        setUnread(found.unread);
+        onUnreadChange(found.unread);
+      }
     }catch(error){if(live.current&&!background)showError(error instanceof Error ? error.message : String(error));}
     finally{pending.current=false;if(live.current&&!background)setLoading(false)}
-  },[clientId,mode,enabled,showError]);
+  },[clientId,mode,enabled,showError,onUnreadChange]);
   React.useEffect(()=>{void refresh();if(!enabled)return;const timer=window.setInterval(()=>{if(!document.hidden)void refresh(0,true)},15000);return()=>window.clearInterval(timer)},[enabled,refresh]);
   const markRead=async(notice:PersonalAgentNotification)=>{
-    if(busy)return false;setBusy(notice.id);
+    if(busy)return false;
+    if(notice.readAt)return true;
+    setBusy(notice.id);
     try {const saved=await markPersonalAgentNotificationRead(clientId,notice.id);if(!live.current)return false;
       receipts.current.set(notice.id,saved.notification);
       setUpdates(previous=>mode==='banner' ? previous.filter(item=>item.id!==notice.id) : previous.map(item=>item.id===notice.id ? saved.notification : item));
-      setUnread(previous=>Math.max(0,previous-(notice.readAt ? 0 : 1)));
+      const remaining = Math.max(0, unread - 1);
+      setUnread(remaining);
+      onUnreadChange(remaining);
       return true;
     }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));return false;}finally{if(live.current)setBusy(undefined)}
   };
@@ -75,7 +86,7 @@ export const PersonalAgentUpdates: React.FC<{
       <div className="flex items-start justify-between gap-3"><h4 className="break-words font-semibold">{notice.title}</h4>{!notice.readAt && <span className="shrink-0 rounded-full bg-content1/60 px-2 py-1 text-xs dark:bg-black/20">{t('personalNotificationNew')}</span>}</div>
       <p className="whitespace-pre-wrap break-words text-sm text-default-500">{notice.body}</p>
       <time className="block text-xs text-default-500">{new Date(notice.createdAt).toLocaleString()}</time>
-      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy)} onPress={()=>{void markRead(notice).then(saved=>{if(saved && room)onRoomSelect(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
+      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy || (notice.readAt && !room))} onPress={()=>{void markRead(notice).then(saved=>{if(saved && room)onRoomSelect(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
         {mode==='banner'&&unread>1&&<Button size="sm" variant="light" onPress={onOpenUpdates}>{t('personalUpdateMore',{count:unread-1})}</Button>}
       </div>
     </article>})}

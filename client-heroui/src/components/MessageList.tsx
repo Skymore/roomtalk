@@ -1,7 +1,8 @@
 import { createPortal } from 'react-dom';
 import type {PersonalWorkspaceOpener} from '../utils/personalToolSteps';
 import type {PersonalChoiceSender} from '../utils/personalChoiceTranscript';
-import {displayJevUserMessage} from '../utils/personalChoiceActions';
+import { displayJevUserMessage } from '../utils/personalChoiceActions';
+import { jevActionPrefix } from '../utils/personalChoiceDomain';
 import {personalChoiceTranscript} from '../utils/personalChoiceTranscript';
 import {readPersonalDesktopSteps} from '../utils/personalDesktopSteps';
 import React, { useEffect, useState, useRef, useCallback, useImperativeHandle } from 'react';
@@ -1244,7 +1245,16 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
 
   const personalChoiceMessages=presentation==='personal-agent'?messages:EMPTY_PERSONAL_CHOICE_MESSAGES;
   const renderMessage = useCallback((message: Message, turnGrouped = false, continuation = false) => presentation === 'personal-agent' ? (
-    <PersonalAgentMessage key={messageRowKey(message)} message={message} displayText={displayJevUserMessage(message.content,personalChoiceTranscript(personalChoiceMessages.slice(0,personalChoiceMessages.indexOf(message))))} onRetry={onRetryPersonalMessage} onOpenFile={onOpenWorkspaceFile} canInteract={canUseRetainedRoomAccess} />
+    <PersonalAgentMessage
+      key={messageRowKey(message)}
+      message={message}
+      displayText={message.messageType === 'text' && message.content.startsWith(jevActionPrefix)
+        ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages.slice(0, personalChoiceMessages.indexOf(message))))
+        : undefined}
+      onRetry={onRetryPersonalMessage}
+      onOpenFile={onOpenWorkspaceFile}
+      canInteract={canUseRetainedRoomAccess}
+    />
   ) : (
     <MessageItem
       key={turnGrouped ? undefined : messageRowKey(message)}
@@ -1454,7 +1464,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
             {presentation==='personal-agent' && <p className="text-[11px] text-default-500">{t('personalQueueUpNext')}</p>}
             {pendingQueueMessages.map(message => {
               if(presentation === 'personal-agent')return <div key={message.id} className="flex items-center gap-2" data-testid="personal-pending-message">
-              <p className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-default-500">{displayJevUserMessage(message.content,personalChoiceTranscript(personalChoiceMessages))}</p>
+              <p className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-default-500">{message.content.startsWith(jevActionPrefix) ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages)) : message.content}</p>
               <button type="button" className="p-2 text-default-500" aria-label={t('personalQueueRemove',{message:message.content})} disabled={!canUseRetainedRoomAccess || roomPermissions?.canPost!==true || message.clientId!==clientId || message.codeAgentQueuedInput?.state!=='queued'} onClick={()=>void handleCancelQueuedMessage(message.id)}><Icon icon="lucide:x" width={16}/></button>
             </div>;
               return (
