@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, KeyboardEventHandler } from 'react';
+import React, { useState, useLayoutEffect, useRef, KeyboardEventHandler } from 'react';
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea } from '@heroui/react';
 import { Icon } from '@iconify/react';
 import { Message } from '../utils/types'; // Import Message type
@@ -29,27 +29,20 @@ export const EditMessageModal: React.FC<EditMessageModalProps> = ({
   showSaveAndAskAI = true,
 }) => {
   const { t } = useTranslation(); // Get t function
-  const [editedContent, setEditedContent] = useState('');
+  const [draft, setEditedContent] = useState<string>();
+  const editedContent = draft ?? message?.content ?? '';
+  const messageKey = message?.clientMessageId ?? message?.id;
   const editInputRef = useRef<HTMLTextAreaElement>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
 
-  // Update text area when message changes or modal opens
-  useEffect(() => {
-    let focusTimer: ReturnType<typeof setTimeout> | undefined;
-
-    if (isOpen && message) {
-      setEditedContent(message.content);
-      // Auto-focus
-      focusTimer = setTimeout(() => editInputRef.current?.focus(), 50);
-    }
-
-    return () => {
-      if (focusTimer) {
-        clearTimeout(focusTimer);
-      }
-    };
-  }, [isOpen, message?.content]);
+  // Acknowledgement changes the temporary ID but keeps the same client message.
+  useLayoutEffect(() => {
+    if (!isOpen || !messageKey) return;
+    setEditedContent(undefined);
+    const timer = setTimeout(() => editInputRef.current?.focus(), 50);
+    return () => clearTimeout(timer);
+  }, [isOpen, messageKey, message?.roomId, message?.clientId]);
 
   const handleSaveClick = () => {
     if (!message) return;

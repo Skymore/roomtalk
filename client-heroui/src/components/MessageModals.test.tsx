@@ -37,6 +37,24 @@ describe('message modals', () => {
     document.getElementById('root')?.remove();
   });
 
+  it('resets edits when switching between messages with identical text', async () => {
+    const props = { isOpen: true, onClose: vi.fn(), onSave: vi.fn(), onSaveAndAskAI: vi.fn() };
+    const view = render(<EditMessageModal {...props} message={message} />);
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'private draft' } });
+    view.rerender(<EditMessageModal {...props} message={{ ...message, id: 'another' }} />);
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(message.content);
+  });
+
+  it('keeps edits during a parent refresh and saves using the acknowledged ID', async () => {
+    const props = { isOpen: true, onClose: vi.fn(), onSave: vi.fn(), onSaveAndAskAI: vi.fn() };
+    const local = { ...message, id: 'temporary', clientMessageId: 'request' };
+    const view = render(<EditMessageModal {...props} message={local} />);
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'my edit' } });
+    view.rerender(<EditMessageModal {...props} message={{ ...local, id: 'saved', content: 'server text' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    expect(props.onSave).toHaveBeenCalledWith('saved', 'my edit');
+  });
+
   it('hides the app from assistive technology and restores focus for edit', async () => {
     const appRoot = createAppRoot();
     const Harness = () => {

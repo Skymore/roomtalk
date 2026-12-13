@@ -139,7 +139,7 @@ const readAllMediaIndexEntries = async (ownerId = getBrowserCacheOwnerId()): Pro
   return withMediaIndexStore<MediaCacheEntry[]>("readonly", store => store.getAll(), ownerId);
 };
 
-const rememberObjectUrl = (key: string, objectUrl: string) => {
+const rememberObjectUrl = (key: string, blob: Blob) => {
   const existing = objectUrls.get(key);
   if (existing) {
     objectUrls.delete(key);
@@ -147,6 +147,7 @@ const rememberObjectUrl = (key: string, objectUrl: string) => {
     return existing;
   }
 
+  const objectUrl = URL.createObjectURL(blob);
   objectUrls.set(key, objectUrl);
   while (objectUrls.size > MAX_OBJECT_URLS) {
     const [oldestKey, oldestUrl] = objectUrls.entries().next().value as [string, string];
@@ -257,7 +258,7 @@ const getBlobObjectUrlFromCache = async (
     }).catch(() => undefined);
   }
 
-  return rememberObjectUrl(objectUrlKey, URL.createObjectURL(blob));
+  return rememberObjectUrl(objectUrlKey, blob);
 };
 
 export const getCachedMediaObjectUrlFromCache = async (input: {
@@ -422,7 +423,7 @@ export const getCachedMediaObjectUrl = async (input: {
       }
 
       await putBlobInCache(MEDIA_BODY_CACHE_NAME, assetId, key, blob, mimeType, roomId);
-      return rememberObjectUrl(getCacheObjectUrlKey(resolveCacheName(MEDIA_BODY_CACHE_NAME), key), URL.createObjectURL(blob));
+      return rememberObjectUrl(getCacheObjectUrlKey(resolveCacheName(MEDIA_BODY_CACHE_NAME), key), blob);
     } catch (error) {
       console.warn("Media body cache skipped:", error);
       return null;
@@ -560,7 +561,7 @@ export const getCachedVideoPosterUrl = async (input: {
       }
 
       await putBlobInCache(VIDEO_POSTER_CACHE_NAME, assetId, key, blob, "image/jpeg", roomId);
-      return rememberObjectUrl(getCacheObjectUrlKey(resolveCacheName(VIDEO_POSTER_CACHE_NAME), key), URL.createObjectURL(blob));
+      return rememberObjectUrl(getCacheObjectUrlKey(resolveCacheName(VIDEO_POSTER_CACHE_NAME), key), blob);
     } catch (error) {
       console.warn("Video poster cache skipped:", error);
       return null;

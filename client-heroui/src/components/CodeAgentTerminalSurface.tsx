@@ -23,10 +23,6 @@ export function CodeAgentTerminalSurface({
   terminalId = DEFAULT_TERMINAL_ID,
 }: CodeAgentTerminalSurfaceProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const terminalRef = useRef<XTermTerminal | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
-  const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null);
-  const resizeFrameRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -35,6 +31,10 @@ export function CodeAgentTerminalSurface({
       return;
     }
 
+    let disposed = false;
+    let lastSize: { cols: number; rows: number } | null = null;
+    let resizeFrame: number | null = null;
+    setError(null);
     const terminal = new XTermTerminal({
       allowProposedApi: false,
       cursorBlink: true,
@@ -52,14 +52,13 @@ export function CodeAgentTerminalSurface({
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     terminal.open(container);
-    terminalRef.current = terminal;
-    fitAddonRef.current = fitAddon;
     const localEcho = createTerminalLocalEchoController({
       write: (data) => terminal.write(data),
     });
     const inputBuffer = createTerminalInputBuffer({
       send: (data) => inputCodeWorkspaceTerminalSession({ roomId, terminalId, data }),
       onError: (nextError) => {
+        if (disposed) return;
         setError(nextError instanceof Error ? nextError.message : 'Terminal input failed');
       },
     });
@@ -71,11 +70,10 @@ export function CodeAgentTerminalSurface({
         return;
       }
       const size = { cols: terminal.cols, rows: terminal.rows };
-      const previous = lastSizeRef.current;
-      if (previous && previous.cols === size.cols && previous.rows === size.rows) {
+      if (lastSize && lastSize.cols === size.cols && lastSize.rows === size.rows) {
         return;
       }
-      lastSizeRef.current = size;
+      lastSize = size;
       void resizeCodeWorkspaceTerminalSession({
         roomId,
         terminalId,
@@ -85,11 +83,11 @@ export function CodeAgentTerminalSurface({
     };
 
     const scheduleResize = () => {
-      if (resizeFrameRef.current !== null) {
+      if (resizeFrame !== null) {
         return;
       }
-      resizeFrameRef.current = window.requestAnimationFrame(() => {
-        resizeFrameRef.current = null;
+      resizeFrame = window.requestAnimationFrame(() => {
+        resizeFrame = null;
         sendResize();
       });
     };
@@ -121,42 +119,43 @@ export function CodeAgentTerminalSurface({
       : null;
     observer?.observe(container);
 
-    window.setTimeout(() => {
+    const openTimer = window.setTimeout(() => {
       try {
         fitAddon.fit();
       } catch {
         // A hidden or zero-size terminal will be fitted on the next resize.
       }
       const size = { cols: terminal.cols, rows: terminal.rows };
-      lastSizeRef.current = size;
+      lastSize = size;
       openCodeWorkspaceTerminalSession({
         roomId,
         terminalId,
         cols: size.cols,
         rows: size.rows,
       }).then((session) => {
+        if (disposed) return;
         setError(null);
         if (session.output) {
           localEcho.reset();
           terminal.write(session.output);
         }
       }).catch((nextError) => {
+        if (disposed) return;
         setError(nextError instanceof Error ? nextError.message : 'Terminal failed to open');
       });
     }, 0);
 
     return () => {
-      if (resizeFrameRef.current !== null) {
-        window.cancelAnimationFrame(resizeFrameRef.current);
+      disposed = true;
+      window.clearTimeout(openTimer);
+      if (resizeFrame !== null) {
+        window.cancelAnimationFrame(resizeFrame);
       }
       observer?.disconnect();
       unsubscribeEvents();
       dataSubscription.dispose();
       inputBuffer.dispose();
       terminal.dispose();
-      terminalRef.current = null;
-      fitAddonRef.current = null;
-      lastSizeRef.current = null;
     };
   }, [roomId, terminalId]);
 

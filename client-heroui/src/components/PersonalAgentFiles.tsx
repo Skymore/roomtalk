@@ -18,25 +18,41 @@ export const PersonalAgentFiles: React.FC<{ clientId: string; initialFileId?:str
   React.useEffect(() => () => { version.current++; },[]);
   React.useEffect(() => () => { if (url) URL.revokeObjectURL(url); },[url]);
   React.useEffect(() => {
-    const current = ++version.current;
+    if (detailOnly) return;
+    let active = true;
     void readPersonalAgentFiles(clientId).then(result => {
-      if (current === version.current) { setFiles(result.files); setTotal(result.total); }
-    }).catch(error => { if (current === version.current) showError(error.message); });
-    return () => { version.current++; };
-  },[clientId,showError]);
-  const open = React.useCallback(async (file: PersonalAgentFile) => {
-    const current = version.current;
-    const blob = await readPersonalAgentFile(clientId,file.id);
+      if (active) { setFiles(result.files); setTotal(result.total); }
+    }).catch(error => { if (active) showError(error.message); });
+    return () => { active = false; };
+  }, [clientId, detailOnly, showError]);
+
+  const open = React.useCallback(async (file: PersonalAgentFile, current = ++version.current) => {
+    const blob = await readPersonalAgentFile(clientId, file.id);
     if (current !== version.current) return;
-    setSelected(file);setUrl(URL.createObjectURL(blob));
+    setSelected(file);
+    setUrl(URL.createObjectURL(blob));
     setValues(Object.fromEntries(file.fields.filter(field => field.type !== 'unsupported')
       .map(field => [field.name,field.type === 'checkbox' ? field.value === 'true' || field.value === 'Yes' : field.value])));
-  },[clientId]);
-  React.useEffect(()=>{
-    if(!initialFileId)return;let alive=true;
-    void readPersonalAgentFiles(clientId,0,initialFileId).then(value=>{const file=value.files.find(file=>file.id===initialFileId);if(file && alive)return open(file);}).catch(error=>{if(alive)showError(error.message);});
-    return()=>{alive=false;};
-  },[clientId,initialFileId,open,showError]);
+  }, [clientId]);
+
+  React.useEffect(() => {
+    // Keep the metadata and PDF reads bound to the same selection.
+    const current = ++version.current;
+    setSelected(undefined);
+    setUrl('');
+    if (!initialFileId) return;
+    void readPersonalAgentFiles(clientId, 0, initialFileId).then(result => {
+      const file = result.files.find(item => item.id === initialFileId);
+      if (file && current === version.current) return open(file, current);
+    }).catch(error => { if (current === version.current) showError(error.message); });
+  }, [clientId, initialFileId, open, showError]);
+
+  const close = () => {
+    version.current++;
+    setSelected(undefined);
+    setUrl('');
+    onFileClose?.();
+  };
   const act = async (action: FileAction) => {
     if (busy) return;setBusy(true);
     try { await action(); } catch (error) { showError(error instanceof Error ? error.message : t('personalAgentUpdateFailed')); }
@@ -64,7 +80,7 @@ export const PersonalAgentFiles: React.FC<{ clientId: string; initialFileId?:str
     </button>)}</div>
     {files.length < total && <Button variant="light" isLoading={busy} onPress={() => void act(async () => { const found=await readPersonalAgentFiles(clientId,files.length);setFiles(previous=>[...previous,...found.files]);setTotal(found.total); })}>{t('loadMore')}</Button>}
     </div>
-    <Modal isOpen={Boolean(selected)} onClose={() => { setSelected(undefined);setUrl('');onFileClose?.(); }} isDismissable={!busy} scrollBehavior="inside" size="4xl" classNames={{base:'max-h-[90dvh] bg-content1'}}>
+    <Modal isOpen={Boolean(selected)} onClose={close} isDismissable={!busy} scrollBehavior="inside" size="4xl" classNames={{base:'max-h-[90dvh] bg-content1'}}>
       <ModalContent className="personal-agent-theme">{selected && <><ModalHeader className="break-words">{selected.name}</ModalHeader><ModalBody>
         {url && <iframe src={url} title={selected.name} className="h-[50dvh] w-full rounded-xl border border-default-200" />}
         <Button variant="flat" onPress={() => { const link=document.createElement('a');link.href=url;link.download=selected.name;link.click(); }} startContent={<Icon icon="lucide:download" />}>{t('personalFilesDownload')}</Button>
@@ -78,7 +94,7 @@ export const PersonalAgentFiles: React.FC<{ clientId: string; initialFileId?:str
             const saved=await fillPersonalAgentFile(clientId,selected.id,values);setFiles(previous=>[saved.file,...previous]);setTotal(previous=>previous+1);await open(saved.file);
           })}>{t('personalFilesSaveCopy')}</Button>}
         </section>}
-      </ModalBody><ModalFooter><Button variant="light" onPress={() => { setSelected(undefined);setUrl('');onFileClose?.(); }}>{t('close')}</Button></ModalFooter></> }</ModalContent>
+      </ModalBody><ModalFooter><Button variant="light" onPress={close}>{t('close')}</Button></ModalFooter></> }</ModalContent>
     </Modal>
   </section>;
 };

@@ -163,6 +163,7 @@ const payload: A2UIPayload = {
 describe('A2UIRenderer', () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it('keeps generated action labels at WCAG AA contrast in both themes', () => {
@@ -176,6 +177,63 @@ describe('A2UIRenderer', () => {
     expect(contrastRatio('#b55335', '#faf9f5')).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#d97757', '#141413')).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#df7653', '#141413')).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('waits for the complete snapshot when joining after createSurface', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const renderStream = (messages: unknown[]) => (
+      <A2UIRenderer payload={{ ...payload, messages }} roomId="room-1" messageId="stream" />
+    );
+    const { rerender } = render(renderStream([payload.messages[2]]));
+    rerender(renderStream([payload.messages[2], payload.messages[1]]));
+    expect(screen.queryByTestId('a2ui-surface')).toBeNull();
+    rerender(renderStream(payload.messages));
+    expect(await screen.findByText('A2UI summary')).toBeTruthy();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('renders other available surfaces despite missing updates for an earlier surface', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const messages = [
+      { version: 'v0.9', updateDataModel: { surfaceId: 'missing', path: '/', value: {} } },
+      ...payload.messages,
+    ];
+    render(<A2UIRenderer payload={{ ...payload, messages }} roomId="room-1" messageId="mixed" />);
+    expect(await screen.findByText('A2UI summary')).toBeTruthy();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('replaces an equally long snapshot and removes stale surfaces on truncation', async () => {
+    const view = (messages: unknown[]) => (
+      <A2UIRenderer payload={{ ...payload, messages }} roomId="room-1" messageId="same" />
+    );
+    const { rerender } = render(view(payload.messages));
+    expect(await screen.findByText('A2UI summary')).toBeTruthy();
+    rerender(view([...payload.messages.slice(0, 2), {
+      version: 'v0.9', updateDataModel: { surfaceId: 'surface-1', path: '/', value: { title: 'Corrected title' } },
+    }]));
+    expect(await screen.findByText('Corrected title')).toBeTruthy();
+    rerender(view([]));
+    expect(screen.queryByTestId('a2ui-surface')).toBeNull();
+  });
+
+  it('retains form state across appended updates without changing the incoming snapshot', async () => {
+    const initial = JSON.parse(JSON.stringify(payload.messages));
+    const view = (messages: unknown[]) => (
+      <A2UIRenderer payload={{ ...payload, messages }} roomId="room-1" messageId="input" />
+    );
+    const { rerender } = render(view(initial));
+    const input = screen.getByDisplayValue('RoomTalk');
+    fireEvent.change(input, { target: { value: 'edited locally' } });
+    const change = { version: 'v0.9', updateDataModel: { surfaceId: 'surface-1', path: '/title', value: 'Update' } };
+    rerender(view([...initial, change]));
+    expect(await screen.findByText('Update')).toBeTruthy();
+    expect(screen.getByDisplayValue('edited locally')).toBe(input);
+    expect(initial).toEqual(payload.messages);
+    // PostgreSQL jsonb may return a full snapshot with different object-key order.
+    const replay = initial.map((message: Record<string, unknown>) => Object.fromEntries(Object.entries(message).reverse()));
+    rerender(view([...replay, change]));
+    expect(screen.queryByDisplayValue('edited locally')).toBe(input);
   });
 
   it('renders the full official A2UI basic catalog and sends actions through the callback', async () => {

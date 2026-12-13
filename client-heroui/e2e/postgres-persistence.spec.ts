@@ -109,12 +109,20 @@ test('persists fake AI, image messages, and shared room joins in PostgreSQL mode
   await openRoomsPage(page);
   await openRoomFromCard(page, room);
 
+  const surfaceErrors: string[] = [];
+  page.on('console', entry => {
+    if (entry.type() === 'error' && /Surface not found for message|Failed to process A2UI/.test(entry.text())) {
+      surfaceErrors.push(entry.text());
+    }
+  });
   const prompt = uniqueName('pg-ai-prompt');
   const responseText = fakeAIResponseText(prompt);
   await askAI(page, prompt);
   await page.reload();
   await expectChatRoom(page, room.name);
   await expectMessage(page, responseText).toBeVisible();
+  await expect(page.getByTestId('a2ui-surface')).toContainText('Ready for client actions.');
+  expect(surfaceErrors).toEqual([]);
 
   await page.getByTestId('message-editor').click();
   await page.getByTestId('image-upload-input').setInputFiles(tinyPng);

@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {cleanup, fireEvent, render, screen, within} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, within} from '@testing-library/react';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
 import type {PersonalAgentTaskDetail} from '../utils/personalAgent';
 
@@ -35,6 +35,39 @@ beforeEach(()=>{vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(d
 afterEach(cleanup);
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
 describe('OpenMuse task detail layout',()=>{
+  it('never shows another task’s result or actions while loading a new task', async () => {
+    const view = open();
+    await screen.findByTestId('personal-task-outcome');
+    api.readPersonalAgentTask.mockReturnValueOnce(new Promise(() => {}));
+    view.rerender(<PersonalAgentTaskDetailView clientId="owner" roomId="second" isOpen onClose={() => {}} onSubmit={vi.fn()} />);
+    expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
+    expect(screen.queryByText('December ski trip')).toBeNull();
+  });
+
+  it('does not undo a successful pause when a slower poll finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const active = detail();
+      active.room.personalAgentTaskStatus = 'scheduled';
+      const paused = detail();
+      paused.room.personalAgentTaskStatus = 'paused';
+      let resolvePoll!: (value: PersonalAgentTaskDetail) => void;
+      api.readPersonalAgentTask.mockResolvedValueOnce(active)
+        .mockReturnValueOnce(new Promise(resolve => { resolvePoll = resolve; }))
+        .mockResolvedValue(paused);
+      api.controlPersonalAgentTask.mockResolvedValue({ room: paused.room });
+      await act(async () => { open(); });
+      await act(async () => { vi.advanceTimersByTime(5000); });
+      expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(2);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'personalAgentPause' })); });
+      expect(screen.getByRole('button', { name: 'personalAgentResume' })).toBeTruthy();
+      await act(async () => resolvePoll(active));
+      expect(screen.getByRole('button', { name: 'personalAgentResume' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows the final outcome and deliverables before sources and timeline without duplicating chat search cards',async()=>{
     const data=detail();
     data.messages.push({...data.messages[1],id:'second-search',toolCallId:'second-call'}, {...data.messages[2],id:'second-receipt',toolCallId:'second-call',content:JSON.stringify({...searchResult,results:[{...searchResult.results[0],title:'Repeated source'}]})});

@@ -123,6 +123,19 @@ describe("mediaCache", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("keeps only one live object URL when two views read the same cached photo concurrently", async () => {
+    const blob = new Blob(["photo"], { type: "image/jpeg" });
+    vi.spyOn(caches, "open").mockResolvedValue({
+      match: async () => new Response(blob),
+    } as unknown as Cache);
+    const read = () => getCachedMediaObjectUrlFromCache({ assetId: "two-views", kind: "image" });
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first).toBe("blob:cached-0");
+    expect(first).toBe(second);
+    expect(vi.mocked(URL.createObjectURL).mock.calls.length - vi.mocked(URL.revokeObjectURL).mock.calls.length).toBe(1);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(first);
+  });
+
   it("waits for a concurrent sender cache write before reading the canonical message", async () => {
     const cacheWrite = cacheMediaBlob({
       assetId: "sending-image-asset",

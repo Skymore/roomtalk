@@ -167,14 +167,14 @@ const ViewerButton: React.FC<ViewerButtonProps> = ({ label, icon, onPress, class
 const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isActive, imageZoom, imagePan, videoGestureHandlers }) => {
   const { t } = useTranslation();
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
-  const [videoPreviewError, setVideoPreviewError] = React.useState(false);
   const [videoSource, setVideoSource] = React.useState<string>();
   const [loadedUrl, setLoadedUrl] = React.useState<string>();
   const [retryUrl, setRetryUrl] = React.useState<string>();
-  const [imageError, setImageError] = React.useState(false);
+  const [loadError, setLoadError] = React.useState(false);
   const [retrying, setRetrying] = React.useState(false);
   const source = retryUrl || item.src;
   const { mediaUrl, posterUrl } = useCachedMedia({
+    roomId,
     assetId: item.assetId,
     url: source,
     kind: item.kind,
@@ -189,10 +189,6 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
   };
 
   React.useEffect(() => {
-    setVideoPreviewError(false);
-  }, [displayUrl, item.kind]);
-
-  React.useEffect(() => {
     if (item.kind !== "video" || isActive) return;
     try {
       videoRef.current?.pause();
@@ -205,23 +201,25 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
     return isActive ? <LivePhoto key={displayUrl} src={displayUrl} className="block max-h-[80dvh] max-w-full object-contain" /> : null;
   }
 
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      if (item.assetId) {
+        const { url } = await getMediaDownloadUrl({ roomId, assetId: item.assetId });
+        setRetryUrl(url);
+      }
+      setLoadedUrl(undefined);
+      setVideoSource(undefined);
+      setLoadError(false);
+    } catch {
+      // Keep the retry action available while offline.
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   if (item.kind === "image") {
-    if (imageError) {
-      const retry = async () => {
-        setRetrying(true);
-        try {
-          if (item.assetId) {
-            const { url } = await getMediaDownloadUrl({ roomId, assetId: item.assetId });
-            setRetryUrl(url);
-          }
-          setLoadedUrl(undefined);
-          setImageError(false);
-        } catch {
-          // Keep the retry action available while offline.
-        } finally {
-          setRetrying(false);
-        }
-      };
+    if (loadError) {
       return (
         <div className="text-center text-sm text-white/80">
           <p>{t("imageLoadFailed")}</p>
@@ -244,7 +242,7 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
             transition: "transform 160ms ease-out",
           } : undefined}
           onLoad={handleLoad}
-          onError={() => setImageError(true)}
+          onError={() => setLoadError(true)}
           draggable={false}
         />
         {!loadedUrl && isActive && (
@@ -261,7 +259,7 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
     );
   }
 
-  if (videoPreviewError) {
+  if (loadError) {
     return (
       <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border border-white/10 bg-white/[0.06] px-6 py-8 text-center text-white shadow-2xl">
         <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10 text-white">
@@ -271,16 +269,19 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
           <p className="text-sm font-semibold text-white">{t("videoPreviewUnsupported")}</p>
           <p className="text-xs text-white/60">{item.mimeType || t("videoMessage")}</p>
         </div>
-        <a
-          href={displayUrl}
-          download={getMediaFileName(item)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex h-10 items-center gap-2 rounded-full bg-white px-4 text-sm font-semibold text-[#141413] transition hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
-        >
-          <Icon icon="lucide:download" className="h-4 w-4" />
-          {t("downloadMedia")}
-        </a>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <Button className="h-11 rounded-full" isLoading={retrying} onPress={retry}>{t("retry")}</Button>
+          <a
+            href={displayUrl}
+            download={getMediaFileName(item)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+          >
+            <Icon icon="lucide:download" className="h-4 w-4" />
+            {t("downloadMedia")}
+          </a>
+        </div>
       </div>
     );
   }
@@ -298,7 +299,7 @@ const MediaStageItem: React.FC<MediaStageItemProps> = ({ roomId, item, alt, isAc
       preload={isActive ? "metadata" : "none"}
       onLoadedMetadata={() => setVideoSource(displayUrl)}
       onLoadedData={handleLoad}
-      onError={() => setVideoPreviewError(true)}
+      onError={() => setLoadError(true)}
       {...(isActive ? videoGestureHandlers : undefined)}
     />
   );
@@ -356,6 +357,7 @@ const MediaHistoryGridItem = React.memo(function MediaHistoryGridItem({
     <button
       type="button"
       ref={cellRef}
+      data-media-cell=""
       style={{ aspectRatio: "1 / 1" }}
       aria-current={isActive ? "true" : undefined}
       aria-label={openMediaLabel}
@@ -900,6 +902,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
     }
 
     clearTapTimer();
+    lastTapRef.current = null;
     const metrics = getStageMetrics();
     applyTrackOffset(0, true, metrics);
     applyVerticalOffset(0, true, metrics);
@@ -1106,8 +1109,23 @@ const MediaStage: React.FC<MediaStageProps> = ({
     const state = gestureRef.current;
     if (!state || state.mode !== "pinch") return;
 
-    gestureRef.current = null;
-    commitImageTransform(state.currentZoom, state.currentPan, true, state.metrics);
+    const [remaining] = pointerPositionsRef.current;
+    // Continue the gesture without requiring the user to lift and re-touch the photo.
+    if (remaining && state.currentZoom > MIN_IMAGE_ZOOM) {
+      const [pointerId, point] = remaining;
+      gestureRef.current = {
+        ...state,
+        mode: "pan",
+        pointerId,
+        startX: point.x,
+        startY: point.y,
+        startZoom: state.currentZoom,
+        startPan: state.currentPan,
+      };
+    } else {
+      gestureRef.current = null;
+    }
+    commitImageTransform(state.currentZoom, state.currentPan, !remaining, state.metrics);
   }, [commitImageTransform]);
 
   React.useLayoutEffect(() => {
@@ -1196,6 +1214,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLElement>) => {
+    pointerPositionsRef.current.delete(event.pointerId);
     const state = gestureRef.current;
     if (state?.mode === "pinch") {
       finishPinchGesture();
@@ -1203,7 +1222,6 @@ const MediaStage: React.FC<MediaStageProps> = ({
       finishSinglePointGesture(event.clientX, event.clientY);
     }
 
-    pointerPositionsRef.current.delete(event.pointerId);
     if (capturedPointerIdsRef.current.has(event.pointerId)) {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
       capturedPointerIdsRef.current.delete(event.pointerId);
@@ -1373,8 +1391,13 @@ const MediaStage: React.FC<MediaStageProps> = ({
   );
 };
 
-export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
-  isOpen,
+export const MediaViewerModal: React.FC<MediaViewerModalProps> = (props) => {
+  // Each message owns a trigger. Mount history, gesture state and focus isolation only while viewing.
+  if (!props.isOpen || !props.src || typeof document === "undefined") return null;
+  return <OpenMediaViewer key={props.roomId + ":" + (props.assetId || props.src)} {...props} src={props.src} />;
+};
+
+const OpenMediaViewer: React.FC<MediaViewerModalProps & { src: string }> = ({
   src,
   kind,
   title,
@@ -1399,9 +1422,12 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const historyScrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const historyLoadMoreSentinelRef = React.useRef<HTMLDivElement | null>(null);
   const historyMoreInFlightRef = React.useRef(false);
-  const historyScrollRestoreRef = React.useRef<number | null>(null);
+  const historyScrollRestoreRef = React.useRef<{ anchor: HTMLElement | null; offset: number } | null>(null);
   const positionHistoryRef = React.useRef(false);
-  const [activeMedia, setActiveMedia] = React.useState<ActiveMedia | null>(null);
+  // Cache resolution may change the trigger URL for the same asset mid-swipe.
+  const [activeMedia, setActiveMedia] = React.useState<ActiveMedia>(() => ({
+    assetId, src, kind, mimeType, byteSize, createdAt,
+  }));
   const [downloadStatus, setDownloadStatus] = React.useState<"idle" | "done" | "error">("idle");
   const [shareStatus, setShareStatus] = React.useState<"idle" | "done" | "error">("idle");
   const [immersive, setImmersive] = React.useState(false);
@@ -1434,7 +1460,6 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     hasError: historyError,
   };
   onCloseRef.current = onClose;
-  const isDialogReady = isOpen && Boolean(activeMedia);
 
   const toggleControls = React.useCallback(() => setImmersive(hidden => !hidden), []);
   const resetImageZoom = React.useCallback(() => {
@@ -1455,9 +1480,17 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   ) => {
     if (!historyEnabled) return null;
     if (mode === "more" && (isHistoryLoading || historyMoreInFlightRef.current)) return null;
-    if (mode === "more") {
-      historyMoreInFlightRef.current = true;
-      historyScrollRestoreRef.current = historyScrollContainerRef.current?.scrollHeight ?? null;
+    historyMoreInFlightRef.current = mode === "more";
+    const grid = historyScrollContainerRef.current;
+    if (mode === "more" && grid) {
+      // A partial row can grow at the bottom even when a photo near the top never moved.
+      const top = grid.getBoundingClientRect().top;
+      const anchor = Array.from(grid.querySelectorAll<HTMLElement>("[data-media-cell]"))
+        .find(cell => cell.getBoundingClientRect().bottom > top) ?? null;
+      historyScrollRestoreRef.current = {
+        anchor,
+        offset: anchor ? anchor.getBoundingClientRect().top + grid.scrollTop - top : grid.scrollHeight,
+      };
     }
 
     const requestSequence = historyRequestSequenceRef.current + 1;
@@ -1496,10 +1529,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       setHistoryError(true);
       return null;
     } finally {
-      if (mode === "more") {
-        historyMoreInFlightRef.current = false;
-      }
       if (historyRequestSequenceRef.current === requestSequence) {
+        historyMoreInFlightRef.current = false;
         setIsHistoryLoading(false);
       }
     }
@@ -1527,7 +1558,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   React.useLayoutEffect(() => {
     const grid = historyScrollContainerRef.current;
     if (!grid || !historyItems.length) return;
-    const previousHeight = historyScrollRestoreRef.current;
+    const restore = historyScrollRestoreRef.current;
     if (positionHistoryRef.current) {
       // The history runs oldest to newest. Start at the current photo or the latest row.
       const selected = grid.querySelector<HTMLElement>('[aria-current="true"]');
@@ -1536,9 +1567,12 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
           - (grid.clientHeight - selected.offsetHeight) / 2
         : grid.scrollHeight;
       positionHistoryRef.current = false;
-    } else if (previousHeight !== null) {
-      // Use the current scroll position: the user can keep scrolling while the page loads.
-      grid.scrollTop += grid.scrollHeight - previousHeight;
+    } else if (restore) {
+      // Preserve further scrolling during the request, including in the hidden preview grid.
+      const offset = restore.anchor
+        ? restore.anchor.getBoundingClientRect().top + grid.scrollTop - grid.getBoundingClientRect().top
+        : grid.scrollHeight;
+      grid.scrollTop += offset - restore.offset;
     }
     historyScrollRestoreRef.current = null;
   }, [historyItems, isHistoryOpen]);
@@ -1570,50 +1604,6 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     if (event.currentTarget.scrollTop <= MEDIA_HISTORY_PREFETCH_PX) requestMoreHistory();
   }, [requestMoreHistory]);
 
-  const openingAssetRef = React.useRef<string>();
-  React.useEffect(() => {
-    if (!isOpen || !src) {
-      openingAssetRef.current = undefined;
-      setActiveMedia(null);
-      return;
-    }
-
-    // The message may switch from a signed URL to a cached blob while browsing.
-    if (assetId && openingAssetRef.current === assetId) return;
-    openingAssetRef.current = assetId;
-    setActiveMedia({
-      assetId,
-      src,
-      kind,
-      mimeType,
-      byteSize,
-      createdAt,
-    });
-  }, [assetId, byteSize, createdAt, isOpen, kind, mimeType, src]);
-
-  React.useEffect(() => {
-    initialHistoryRequestKeyRef.current = null;
-    historyRequestSequenceRef.current += 1;
-    historyScrollRestoreRef.current = null;
-    setIsHistoryOpen(false);
-    setIsHistoryPreviewOpen(false);
-    setHasViewedHistoryItem(false);
-    setHistoryItems([]);
-    setHistoryCursor(null);
-    setHasMoreHistory(false);
-    setHistoryError(false);
-    setHistoryFilter("all");
-    setIsHistoryLoading(false);
-  }, [roomId]);
-
-  React.useEffect(() => {
-    if (!isOpen) {
-      setIsHistoryOpen(false);
-      setIsHistoryPreviewOpen(false);
-      resetImageZoom();
-    }
-  }, [isOpen, resetImageZoom]);
-
   React.useEffect(() => {
     if (statusResetTimerRef.current) {
       clearTimeout(statusResetTimerRef.current);
@@ -1621,14 +1611,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     }
     setDownloadStatus("idle");
     setShareStatus("idle");
-  }, [activeMedia?.assetId, activeMedia?.src, isOpen]);
+  }, [activeMedia.assetId, activeMedia.src]);
 
   React.useEffect(() => {
-    // Never isolate the application unless the portal can render a dialog.
-    // A caller can transiently request open before its media source resolves;
-    // locking #root in that state leaves the entire app inert with no close UI.
-    if (!isDialogReady) return undefined;
-
     previouslyFocusedElementRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
@@ -1723,7 +1708,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
       });
     };
-  }, [isDialogReady]);
+  }, []);
 
   React.useEffect(() => {
     if (!isHistoryOpen) {
@@ -1734,13 +1719,13 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
   React.useEffect(() => {
     const requestKey = `${roomId}:${historyFilter}`;
-    if (!historyEnabled || !isOpen || !activeMedia || initialHistoryRequestKeyRef.current === requestKey) {
+    if (!historyEnabled || initialHistoryRequestKeyRef.current === requestKey) {
       return;
     }
 
     initialHistoryRequestKeyRef.current = requestKey;
     void loadHistory("reset");
-  }, [activeMedia, historyEnabled, historyFilter, isOpen, loadHistory, roomId]);
+  }, [historyEnabled, historyFilter, loadHistory, roomId]);
 
   React.useEffect(() => {
     return () => {
@@ -1753,12 +1738,12 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const carouselItems = React.useMemo(() => {
     if (localItems) return localItems;
     if (!historyEnabled) {
-      return activeMedia ? [activeMedia] : [];
+      return [activeMedia];
     }
     const nextItems = historyItems.map(item =>
-      activeMedia?.assetId === item.assetId ? { ...historyItemToActiveMedia(item), src: activeMedia.src, thumbnailUrl: activeMedia.thumbnailUrl } : historyItemToActiveMedia(item)
+      activeMedia.assetId === item.assetId ? { ...historyItemToActiveMedia(item), src: activeMedia.src, thumbnailUrl: activeMedia.thumbnailUrl } : historyItemToActiveMedia(item)
     );
-    if (activeMedia && !nextItems.some(item => isSameMedia(item, activeMedia))) {
+    if (!nextItems.some(item => isSameMedia(item, activeMedia))) {
       nextItems.push(activeMedia);
     }
 
@@ -1778,13 +1763,12 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   ), [historyItems, i18n.language]);
 
   const activeMediaIndex = React.useMemo(() => {
-    if (!activeMedia) return -1;
     return carouselItems.findIndex(item => isSameMedia(item, activeMedia));
   }, [activeMedia, carouselItems]);
 
-  const activeMediaKey = activeMedia ? getMediaKey(activeMedia) : "";
+  const activeMediaKey = getMediaKey(activeMedia);
 
-  const canZoom = activeMedia?.kind === "image" && activeMedia.mimeType !== LIVE_PHOTO_MIME;
+  const canZoom = activeMedia.kind === "image" && activeMedia.mimeType !== LIVE_PHOTO_MIME;
 
   React.useLayoutEffect(() => {
     resetImageZoom();
@@ -1795,12 +1779,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   }, [canZoom, isHistoryOpen, isHistoryPreviewOpen]);
 
   const goToMedia = React.useCallback(async (offset: -1 | 1) => {
-    if (!activeMedia) return;
-
-    const currentIndex = carouselItems.findIndex(item => isSameMedia(item, activeMedia));
-    if (currentIndex < 0) return;
-
-    const nextMedia = carouselItems[currentIndex + offset];
+    if (activeMediaIndex < 0) return;
+    const nextMedia = carouselItems[activeMediaIndex + offset];
     if (nextMedia) {
       setActiveMedia(nextMedia);
       return;
@@ -1810,10 +1790,10 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       const loadedItems = await loadHistory("more");
       const firstLoadedItem = loadedItems?.[0];
       if (firstLoadedItem) {
-        setActiveMedia(current => current && isSameMedia(current, activeMedia) ? historyItemToActiveMedia(firstLoadedItem) : current);
+        setActiveMedia(current => isSameMedia(current, activeMedia) ? historyItemToActiveMedia(firstLoadedItem) : current);
       }
     }
-  }, [activeMedia, carouselItems, hasMoreHistory, historyEnabled, isHistoryLoading, loadHistory]);
+  }, [activeMedia, activeMediaIndex, carouselItems, hasMoreHistory, historyEnabled, isHistoryLoading, loadHistory]);
 
   const handlePreviousMedia = React.useCallback(() => {
     void goToMedia(-1);
@@ -1824,7 +1804,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   }, [goToMedia]);
 
   React.useEffect(() => {
-    if (!isOpen || (isHistoryOpen && !isHistoryPreviewOpen)) return;
+    if (isHistoryOpen && !isHistoryPreviewOpen) return;
 
     const handleViewerKey = (event: KeyboardEvent) => {
       const target = event.target;
@@ -1847,7 +1827,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
     window.addEventListener("keydown", handleViewerKey);
     return () => window.removeEventListener("keydown", handleViewerKey);
-  }, [canZoom, handleImageTransformChange, handleNextMedia, handlePreviousMedia, imagePan, imageZoom, isOpen, isHistoryOpen, isHistoryPreviewOpen, resetImageZoom]);
+  }, [canZoom, handleImageTransformChange, handleNextMedia, handlePreviousMedia, imagePan, imageZoom, isHistoryOpen, isHistoryPreviewOpen, resetImageZoom]);
 
   const showTemporaryStatus = (type: "download" | "share", value: "done" | "error") => {
     if (type === "download") {
@@ -1901,7 +1881,6 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   }, []);
 
   const handleDownload = async () => {
-    if (!activeMedia) return;
     try {
       const fileName = getMediaFileName(activeMedia);
       const cachedBlob = await getCachedMediaBlob(activeMedia.assetId);
@@ -1918,40 +1897,32 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   };
 
   const handleShare = async () => {
-    if (!activeMedia) return;
-
     const navigatorWithShare = navigator as NavigatorWithMediaShare;
     const shareTitle = activeMedia.kind === "video" ? t("videoMessage") : t("sharedImage");
 
     try {
-      const cachedBlob = await getCachedMediaBlob(activeMedia.assetId);
-      if (cachedBlob && typeof File !== "undefined") {
-        const file = new File([cachedBlob], getMediaFileName(activeMedia), {
-          type: cachedBlob.type || activeMedia.mimeType || "application/octet-stream",
-        });
-        if (
-          typeof navigatorWithShare.share === "function"
-          && typeof navigatorWithShare.canShare === "function"
-          && navigatorWithShare.canShare({ files: [file] })
-        ) {
-          await navigatorWithShare.share({
-            title: shareTitle,
-            text: shareTitle,
-            files: [file],
+      if (typeof navigatorWithShare.share === "function" && typeof navigatorWithShare.canShare === "function" && typeof File !== "undefined") {
+        const cachedBlob = await getCachedMediaBlob(activeMedia.assetId);
+        if (cachedBlob) {
+          const file = new File([cachedBlob], getMediaFileName(activeMedia), {
+            type: cachedBlob.type || activeMedia.mimeType || "application/octet-stream",
           });
-          showTemporaryStatus("share", "done");
-          return;
+          if (navigatorWithShare.canShare({ files: [file] })) {
+            await navigatorWithShare.share({ title: shareTitle, text: shareTitle, files: [file] });
+            showTemporaryStatus("share", "done");
+            return;
+          }
         }
       }
 
+      // A blob URL works only in this browser, and history URLs may already have expired.
+      const url = activeMedia.assetId
+        ? (await getMediaDownloadUrl({ roomId, assetId: activeMedia.assetId })).url
+        : activeMedia.src;
       if (typeof navigatorWithShare.share === "function") {
-        await navigatorWithShare.share({
-          title: shareTitle,
-          text: shareTitle,
-          url: activeMedia.src,
-        });
+        await navigatorWithShare.share({ title: shareTitle, text: shareTitle, url });
       } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(activeMedia.src);
+        await navigator.clipboard.writeText(url);
       } else {
         throw new Error("Web Share and Clipboard APIs are unavailable");
       }
@@ -1970,10 +1941,6 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       onClose();
     }
   };
-
-  if (!isDialogReady || !activeMedia || typeof document === "undefined") {
-    return null;
-  }
 
   const downloadIcon = downloadStatus === "done" ? "lucide:check" : downloadStatus === "error" ? "lucide:alert-circle" : "lucide:download";
   const shareIcon = shareStatus === "done"

@@ -50,17 +50,63 @@ const InputRequest:React.FC<{request:PersonalAgentInputRequest;onSubmit:SubmitIn
 };
 const turnStatus=(turn:RoomAgentTurn) => turn.status==='running' ? 'personalAgentWorking' : turn.status==='complete' ? 'personalTaskSucceeded' : turn.status==='cancelled' ? 'personalAgentStopped' : 'personalAgentTaskFailed';
 const searchEvidenceSchema=z.object({results:z.array(z.object({url:z.url({protocol:/^https?$/}),title:z.string().nullish(),excerpts:z.array(z.string()).optional()}))});
-export const PersonalAgentTaskDetailView:React.FC<{clientId:string;roomId:string;isOpen:boolean;onClose:()=>void;onSubmit:SubmitInput}> = ({clientId,roomId,isOpen,onClose,onSubmit}) => {
+interface TaskDetailProps {
+  clientId: string;
+  roomId: string;
+  isOpen: boolean;
+  onClose: () => void;
+  onSubmit: SubmitInput;
+}
+
+export function PersonalAgentTaskDetailView(props: TaskDetailProps) {
+  if (!props.isOpen) return null;
+  return <TaskDetail key={JSON.stringify([props.clientId, props.roomId])} {...props} />;
+}
+
+function TaskDetail({ clientId, roomId, onClose, onSubmit }: TaskDetailProps) {
   const {t}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
   const [olderMessages,setOlderMessages]=React.useState<PersonalAgentTaskDetail['messages']>([]);
   const [hasMoreOlder,setHasMoreOlder]=React.useState<boolean>();
   const [loadingMore,setLoadingMore]=React.useState(false);
-  React.useEffect(()=>{if(!isOpen){setOlderMessages([]);setHasMoreOlder(undefined);}},[isOpen,roomId]);
-  const load=React.useCallback(async()=>{const value=await readPersonalAgentTask(clientId,roomId);setDetail(value);setError('');},[clientId,roomId]);
-  React.useEffect(()=>{if(!isOpen)return;let live=true;const refresh=()=>{void readPersonalAgentTask(clientId,roomId).then(value=>{if(live){setDetail(value);setError('');}}).catch(failure=>{if(live)setError(failure.message);});};refresh();const timer=window.setInterval(()=>{if(!document.hidden)refresh();},5000);return()=>{live=false;window.clearInterval(timer);};},[clientId,roomId,isOpen]);
-  const messages=[...olderMessages,...(detail?.messages || [])].filter((message,index,all)=>all.findIndex(item=>item.id===message.id)===index);
+  const readVersion = React.useRef(0);
+  const reading = React.useRef(false);
+  const [readError, setReadError] = React.useState('');
+  const load = React.useCallback(async () => {
+    const version = ++readVersion.current;
+    reading.current = true;
+    try {
+      const value = await readPersonalAgentTask(clientId, roomId);
+      if (version !== readVersion.current) return;
+      setDetail(value);
+      setReadError('');
+    } catch (failure) {
+      if (version === readVersion.current) setReadError((failure as Error).message);
+    } finally {
+      if (version === readVersion.current) reading.current = false;
+    }
+  }, [clientId, roomId]);
+
+  React.useEffect(() => {
+    void load();
+    const refresh = () => {
+      if (!document.hidden && !reading.current) void load();
+    };
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [load]);
+
+  const seen = new Set<string>();
+  const messages = [...olderMessages, ...(detail?.messages || [])].filter(message => {
+    if (seen.has(message.id)) return false;
+    seen.add(message.id);
+    return true;
+  });
   const latestPlan=messages.filter(message=>message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan as {step:string;status:string}[]|undefined;
   const latestTurn=detail?.turns.at(-1);
   const finalMessage=messages.find(message=>message.id===latestTurn?.finalMessageId);
@@ -75,10 +121,25 @@ export const PersonalAgentTaskDetailView:React.FC<{clientId:string;roomId:string
   const status=detail?.room.personalAgentTaskStatus;
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
   const cancelled=status==='cancelled',paused=status==='paused';
-  const act=(action:'pause'|'resume'|'retry'|'cancel')=>{setBusy(true);setError('');void controlPersonalAgentTask(clientId,roomId,action).then(()=>load()).catch(failure=>setError(failure.message)).finally(()=>setBusy(false));};
+  const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
+    // A poll started before the action must not undo the control response.
+    readVersion.current++;
+    reading.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await controlPersonalAgentTask(clientId, roomId, action);
+      await load();
+    } catch (failure) {
+      setError((failure as Error).message);
+      reading.current = false;
+    } finally {
+      setBusy(false);
+    }
+  };
   const requests=status!=='waiting_input'?[]:detail?.requests.filter(request=>!request.answeredAt) || [];
-  return <><Modal isOpen={isOpen && !review} onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader>{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6">
-    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+  return <><Modal isOpen={!review} onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader>{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6">
+    {(error || readError) && <p role="alert" className="text-sm text-danger">{error || readError}</p>}
     {detail && <><p className="text-xs text-default-500"><span>{t(status==='scheduled'?'personalWatchActive':status==='paused'?'personalAgentPaused':status==='queued'?'personalTaskQueued':status==='waiting_input'?'personalTaskWaitingInput':status==='waiting_review'?'personalGoogleNeedsReview':status==='complete'?'personalTaskSucceeded':status==='error'?'personalAgentTaskFailed':status==='cancelled'?'personalAgentStopped':'personalAgentWorking')}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString()}</time></p><p className="whitespace-pre-wrap text-sm">{detail.task?.prompt || messages.find(message=>message.messageType==='text')?.content}</p>
       <div className="flex flex-wrap gap-2">
         {status && ['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
