@@ -851,6 +851,47 @@ describe('MessageInput optimistic send flow', () => {
     expect(disclosureMocks.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('resumes only one AI shortcut during reconnect (running agent=%s)', async runningAgent => {
+    let recover!: () => void;
+    const { editor } = renderMessageInput({
+      isRoomSessionReady: false,
+      canUseRetainedRoomAccess: true,
+      ensureRoomSessionReady: () => new Promise<void>(resolve => { recover = resolve; }),
+      isCodeAgentRoom: runningAgent,
+      isRoomAIProcessing: runningAgent,
+    });
+    setEditorText(editor, 'ask once');
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    await act(async () => recover());
+
+    const send = runningAgent ? socketMocks.queueCodeAgentInput : socketMocks.sendMessageAndAskAI;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ content: 'ask once' }));
+    expect(socketMocks.requestAIResponse).not.toHaveBeenCalled();
+    expect(socketMocks.interruptCodeAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cancelled prompt', ''],
+    ['', 'new draft'],
+  ])('does not submit changed AI input during reconnect (%s → %s)', async (before, after) => {
+    let recover!: () => void;
+    const { editor } = renderMessageInput({
+      isRoomSessionReady: false,
+      canUseRetainedRoomAccess: true,
+      ensureRoomSessionReady: () => new Promise<void>(resolve => { recover = resolve; }),
+    });
+    setEditorText(editor, before);
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    setEditorText(editor, after);
+    await act(async () => recover());
+
+    expect(socketMocks.sendMessageAndAskAI).not.toHaveBeenCalled();
+    expect(socketMocks.requestAIResponse).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe(after);
+  });
+
   it('keeps AI settings open during a transient reconnect with retained access', () => {
     disclosureMocks.isOpen = true;
     const rendered = renderMessageInput({
@@ -1205,6 +1246,22 @@ describe('MessageInput optimistic send flow', () => {
       replyToMessageId: undefined,
     });
     expect(socketMocks.uploadMediaMessage.mock.calls[0][0].file).toBeInstanceOf(Blob);
+  });
+
+  it('restores the destination draft when switching rooms from voice mode', async () => {
+    const rendered = renderMessageInput();
+    setEditorText(rendered.editor, 'first room draft');
+    rendered.rerender(<MessageInput {...rendered.props} roomId="room-2" />);
+    setEditorText(rendered.editor, 'second room draft');
+    fireEvent.click(screen.getByLabelText('voiceInput'));
+    rendered.rerender(<MessageInput {...rendered.props} />);
+
+    expect(screen.getByTestId('message-editor').textContent).toBe('first room draft');
+    fireEvent.click(screen.getByText('send-message'));
+    await waitFor(() => expect(socketMocks.sendMessage).toHaveBeenCalledTimes(1));
+    expect(socketMocks.sendMessage.mock.calls[0].slice(0, 2)).toEqual(['first room draft', 'room-1']);
+    rendered.rerender(<MessageInput {...rendered.props} roomId="room-2" />);
+    expect(screen.getByTestId('message-editor').textContent).toBe('second room draft');
   });
 
   it('keeps saving text after returning from voice mode', async () => {

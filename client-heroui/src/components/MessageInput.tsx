@@ -235,7 +235,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   }, [isRoomAIProcessing]);
 
   // Voice recording state
-  const [isVoiceMode, setIsVoiceMode] = useState(false);
+  // Mount the destination editor in time for its draft restoration layout effect.
+  const [voiceModeRoomId, setVoiceModeRoomId] = useState<string | null>(null);
+  const isVoiceMode = voiceModeRoomId === roomId;
   const [voiceWorkflow, setVoiceWorkflow] = useState<VoiceWorkflow>('choice');
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -317,6 +319,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   }, []);
 
   const ensureRoomOperationReady = useCallback(async (): Promise<boolean> => {
+    // The editor stays editable during recovery. Only the first submission
+    // should resume, even if the user repeats a keyboard shortcut.
+    if (roomSessionRecoveryPromiseRef.current) return false;
     if (!canUseRetainedRoomAccess) {
       showPersistentError(t('errorRestoringRoom'));
       return false;
@@ -331,12 +336,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({
 
     const requestRoomId = roomId;
     const requestRoomGeneration = attachmentRoomGenerationRef.current;
-    let recovery = roomSessionRecoveryPromiseRef.current;
-    if (!recovery) {
-      setIsRecoveringRoomSessionForOperation(true);
-      recovery = ensureRoomSessionReady(requestRoomId);
-      roomSessionRecoveryPromiseRef.current = recovery;
-    }
+    const recovery = ensureRoomSessionReady(requestRoomId);
+    roomSessionRecoveryPromiseRef.current = recovery;
+    setIsRecoveringRoomSessionForOperation(true);
 
     try {
       await recovery;
@@ -414,7 +416,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       recordedVoiceUrlRef.current = null;
     }
     voiceEditorSnapshotRef.current = '';
-    setIsVoiceMode(false);
+    setVoiceModeRoomId(null);
     setVoiceWorkflow('choice');
     setIsRecording(false);
     setRecordingSeconds(0);
@@ -830,8 +832,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   }, [isVoiceMode, saveDraft]);
 
   const handleAskAI = async (requestedAction?: MessageInputAIAction) => {
-    if (!canUseRetainedRoomAccess) return;
-    if (!(await ensureRoomOperationReady())) return;
+    if (!canUseRetainedRoomAccess || isSending || isAIInputLocked) return;
     const latestContentItems = parseEditorContent();
     const prompt = buildAIPrompt(latestContentItems);
     const drafts = attachmentDraftsRef.current;
@@ -845,7 +846,12 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       return;
     }
 
-    if (isSending || isAIInputLocked) return;
+    if (!(await ensureRoomOperationReady())) return;
+    // An empty prompt can start a new answer or interrupt a running agent.
+    // If the draft changed while offline, leave it for the next explicit send.
+    if (!isRoomSessionReady && agentAction !== 'stop' && (
+      drafts !== attachmentDraftsRef.current || prompt !== buildAIPrompt(parseEditorContent())
+    )) return;
     if (agentAction !== 'stop' && drafts.length && !hasMessageContent(latestContentItems)
       && !drafts.some(draft => draft.kind === 'image') && !reviewComments.length) {
       showTransientError(t('aiImageAttachmentsOnly'));
@@ -1248,7 +1254,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     setVoiceWorkflow('choice');
 
     if (action === 'insert') {
-      setIsVoiceMode(false);
+      setVoiceModeRoomId(null);
       insertTranscriptIntoEditor(recognizedTextRef.current.trim());
     }
   }, [insertTranscriptIntoEditor]);
@@ -1335,7 +1341,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
           const text = transcriber?.getText().trim() || recognizedTextRef.current.trim();
           setLiveTranscript('');
           setVoiceWorkflow('choice');
-          setIsVoiceMode(false);
+          setVoiceModeRoomId(null);
           insertTranscriptIntoEditor(text);
           return;
         }
@@ -1416,7 +1422,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
   const handleDiscardVoiceDraft = useCallback(() => {
     resetVoiceDraft();
     setVoiceWorkflow('choice');
-    setIsVoiceMode(false);
+    setVoiceModeRoomId(null);
     restoreEditorSnapshot();
   }, [resetVoiceDraft, restoreEditorSnapshot]);
 
@@ -1459,7 +1465,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       if (!isRequestRoomCurrent() || controller.signal.aborted) return;
       resetVoiceDraft();
       setVoiceWorkflow('choice');
-      setIsVoiceMode(false);
+      setVoiceModeRoomId(null);
       onCancelReply();
       restoreEditorSnapshot();
     } catch {
@@ -1521,8 +1527,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
       voiceEditorSnapshotRef.current = currentInputText;
     }
     setVoiceWorkflow('choice');
-    setIsVoiceMode(!isVoiceMode);
-  }, [currentInputText, isRecording, isVoiceMode, resetVoiceDraft, restoreEditorSnapshot, stopVoiceRecording]);
+    setVoiceModeRoomId(isVoiceMode ? null : roomId);
+  }, [currentInputText, isRecording, isVoiceMode, resetVoiceDraft, restoreEditorSnapshot, roomId, stopVoiceRecording]);
 
   const stageAttachments = (files: File[], source: 'media' | 'file') => {
     if (!canUseRetainedRoomAccess || !canPost) {

@@ -539,6 +539,7 @@ export const useRoomMessageEvents = ({
         applySnapshot(snapshot);
         return true;
       } catch (error) {
+        if (cancelled || !syncState.isSnapshotCurrent(snapshotToken)) return false;
         if (error instanceof SocketRequestError && error.code === 'PAGINATION_BOUNDARY_EXPIRED') {
           return loadSnapshot({ reason: 'pagination-boundary-expired' });
         }
@@ -552,20 +553,18 @@ export const useRoomMessageEvents = ({
         ) {
           scheduleReplayRetry(error.code);
         }
-        if (!cancelled) {
-          setIsLoading(false);
-          setIsLoadingMore(false);
-          logRoomMessageDiagnostic('snapshot-request-failed', {
-            requestId,
-            roomId,
-            mode,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        setIsLoading(false);
+        setIsLoadingMore(false);
+        logRoomMessageDiagnostic('snapshot-request-failed', {
+          requestId,
+          roomId,
+          mode,
+          error: error instanceof Error ? error.message : String(error),
+        });
         return false;
       } finally {
         syncState.finishSnapshot(snapshotToken);
-        if (mode === 'prepend') setIsLoadingMore(false);
+        if (!cancelled && mode === 'prepend') setIsLoadingMore(false);
       }
     };
 
@@ -745,6 +744,8 @@ export const useRoomMessageEvents = ({
                 limit: ROOM_EVENT_PAGE_LIMIT,
                 maxBytes: ROOM_EVENT_PAGE_MAX_BYTES,
               });
+              // A replacement subscription can already have a newer cursor for this room.
+              if (cancelled) return;
               clearReplayRetry();
               syncState.notifyHead(page.headSeq);
               if (page.events.length === 0) {
@@ -784,6 +785,7 @@ export const useRoomMessageEvents = ({
               }
               keepReading = page.hasMore || syncState.needsReplay;
             } catch (error) {
+              if (cancelled) return;
               if (error instanceof SocketRequestError && error.code === 'CURSOR_AHEAD') {
                 // The database may have been restored to an older sequence. Drop
                 // the stale target before requesting the replacement snapshot.
@@ -837,9 +839,11 @@ export const useRoomMessageEvents = ({
         }
       } finally {
         const replayRequested = syncState.finishReplay();
-        setIsLoading(false);
-        setIsLoadingMore(false);
-        if (replayRequested && !cancelled) void syncFromCursor();
+        if (!cancelled) {
+          setIsLoading(false);
+          setIsLoadingMore(false);
+          if (replayRequested) void syncFromCursor();
+        }
       }
     };
 

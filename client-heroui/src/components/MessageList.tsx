@@ -1137,18 +1137,22 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     requestHistoryRef,
   });
 
-  // ... handleScroll ...
+  const syncBottomState = useCallback((container: HTMLDivElement) => {
+    const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 150;
+    isNearBottomRef.current = isAtBottom;
+    setShowScrollButton(!isAtBottom && messagesRef.current.length > 0);
+    return isAtBottom;
+  }, []);
+
   const handleScroll = () => {
     const container = containerRef.current;
     if (container) {
-      const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 150;
-      isNearBottomRef.current = isAtBottom;
+      const isAtBottom = syncBottomState(container);
       const anchor = readingAnchorRef.current;
       if (anchor && Math.abs(anchor.scrollTop - container.scrollTop) >= 1) {
         readingAnchorRef.current = null;
         if (loadMoreInFlightRef.current && !isAtBottom) captureReadingAnchor(container);
       }
-      setShowScrollButton(!isAtBottom && messages.length > 0);
       if (container.scrollTop <= LOAD_MORE_SCROLL_THRESHOLD_PX) {
         handleLoadMore();
       }
@@ -1211,9 +1215,6 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
   }, [ensureRoomOperationReady, isExporting, loadMessagesForExport, resolveExportMediaUrl, room, roomId, showTimelineNotice, t]);
 
-  // ... loading/empty states ...
-  // ... return statement with JSX ...
-
   const jumpToMessage = useCallback((messageId: string) => {
     const timeline = timelineRef.current;
     const container = containerRef.current;
@@ -1226,15 +1227,20 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
 
     // Move only the chat viewport. Scrolling the page can displace the mobile composer.
-    readingAnchorRef.current = null;
-    isNearBottomRef.current = false;
-    const delta = item.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    const viewportTop = container.getBoundingClientRect().top;
+    const delta = item.getBoundingClientRect().top - viewportTop;
     container.scrollTop += delta - Math.min(100, container.clientHeight / 4);
+    // A clamped jump may fire no scroll event. Anchor the actual position before older rows arrive.
+    readingAnchorRef.current = syncBottomState(container) ? null : {
+      row: item,
+      offset: item.getBoundingClientRect().top - viewportTop,
+      scrollTop: container.scrollTop,
+    };
     item.focus({ preventScroll: true });
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       item.animate?.([{ backgroundColor: 'rgba(201, 100, 66, .2)' }, { backgroundColor: 'transparent' }], 1400);
     }
-  }, [showTimelineNotice, t]);
+  }, [showTimelineNotice, syncBottomState, t]);
 
   const personalChoiceMessages=presentation==='personal-agent'?messages:EMPTY_PERSONAL_CHOICE_MESSAGES;
   const renderMessage = useCallback((message: Message, turnGrouped = false, continuation = false) => presentation === 'personal-agent' ? (

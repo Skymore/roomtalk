@@ -246,6 +246,7 @@ vi.mock('./MessageItem', () => ({
     aiRequestRoomKind,
     onRefreshAI,
     onRetryDelivery,
+    onJumpToMessage,
     onStartEdit,
     onEditQueuedMessage,
     onSteerQueuedMessage,
@@ -261,6 +262,7 @@ vi.mock('./MessageItem', () => ({
     aiRequestRoomKind?: string;
     onRefreshAI?: (messageId: string) => void;
     onRetryDelivery?: (message: Message) => void;
+    onJumpToMessage?: (messageId: string) => void;
     onStartEdit?: (messageId: string) => void;
     onEditQueuedMessage?: (messageId: string) => void;
     onSteerQueuedMessage?: (messageId: string) => void;
@@ -272,10 +274,12 @@ vi.mock('./MessageItem', () => ({
     isInteractionDisabled?: boolean;
   }) => {
     messageRenderMock(message.id);
+    const originalId = message.replyTo?.messageId;
     return (
     <div
       data-testid="message-item"
       data-message-id={message.id}
+      tabIndex={-1}
       data-continuation={continuesSender || undefined}
       data-client-message-id={message.clientMessageId || ''}
       data-delivery-status={message.deliveryStatus || ''}
@@ -286,6 +290,7 @@ vi.mock('./MessageItem', () => ({
       data-reactions={JSON.stringify(message.reactions || [])}
     >
       {message.content}
+      {originalId && <button type="button" onClick={() => onJumpToMessage?.(originalId)}>jump-{message.id}</button>}
       <button type="button" onClick={() => onRefreshAI?.(message.id)}>retry-{message.id}</button>
       <button type="button" onClick={() => onRetryDelivery?.(message)}>retry-delivery-{message.id}</button>
       <button type="button" onClick={() => onStartEdit?.(message.id)}>edit-{message.id}</button>
@@ -1082,6 +1087,65 @@ describe('MessageList optimistic messages', () => {
       expect(screen.getAllByTestId('message-item')).toHaveLength(85);
     });
     expect(screen.getByText('message 1')).toBeTruthy();
+  });
+
+  const renderQuotedConversation = async (hasMore: boolean) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1; });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    render(<MessageList roomId="room-1" />);
+    const container = screen.getByTestId('message-list-scroll');
+    const layout = { height: hasMore ? 2000 : 400, offset: 36 };
+    let top = 0;
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, get: () => layout.height });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+    // Browsers clamp jumps to the scrollable range and emit no scroll event if unchanged.
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: value => { top = Math.min(layout.height - 400, Math.max(0, value)); },
+    });
+    await resolveNextHistory({
+      roomId: 'room-1', snapshotSeq: 3, hasMore, oldestMessageId: 'original', mode: 'replace',
+      messages: [message({ id: 'original', position: 2 }), message({
+        id: 'reply', position: 3, replyTo: { messageId: 'original', username: 'Ada', preview: 'quoted', messageType: 'text' },
+      })],
+    });
+    const original = screen.getAllByTestId('message-item')[0];
+    vi.spyOn(original, 'getBoundingClientRect').mockImplementation(() => (
+      new DOMRect(0, layout.offset - container.scrollTop, 400, 120)
+    ));
+    return { container, original, layout };
+  };
+
+  it('keeps following a short room when a quote jump cannot move the viewport', async () => {
+    const { container, original, layout } = await renderQuotedConversation(false);
+    fireEvent.click(screen.getByText('jump-reply'));
+    expect(document.activeElement).toBe(original);
+    expect(container.scrollTop).toBe(0);
+    layout.height = 900;
+    act(() => socketMock.publishEvent('room-1', 'messages.upserted', {
+      messages: [message({ id: 'third', position: 4, content: 'long message' })], messageIds: ['third'],
+    }));
+    await screen.findByText('long message');
+    expect(container.scrollTop).toBe(500);
+  });
+
+  it('keeps the reader on the quoted original when a pending older page arrives', async () => {
+    const { container, original, layout } = await renderQuotedConversation(true);
+    container.scrollTop = 140;
+    fireEvent.scroll(container);
+    await waitFor(() => expect(socketMock.requestHistory).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByText('jump-reply'));
+    fireEvent.scroll(container);
+    expect(original.getBoundingClientRect().top).toBe(36);
+    layout.offset += 600;
+    layout.height += 600;
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'older', position: 1 })], snapshotSeq: 3,
+      hasMore: false, oldestMessageId: 'older', mode: 'prepend',
+    });
+    expect(original.getBoundingClientRect().top).toBe(36);
   });
 
   it('tracks the visible row through prepend and delayed markdown layout until the reader scrolls', async () => {

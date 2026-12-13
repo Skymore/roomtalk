@@ -263,6 +263,48 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     installDefaultProtocolMocks();
   });
 
+  it('does not let an obsolete replay replace a newer snapshot after the room effect rebuilds', async () => {
+    let release!: (value: RoomEventPagePayload) => void;
+    socketMock.requestSnapshot
+      .mockImplementationOnce(async request => snapshot({
+        requestId: request.requestId, snapshotSeq: 1, messages: [message({ id: 'old' })],
+      }))
+      .mockImplementationOnce(async request => snapshot({
+        requestId: request.requestId, snapshotSeq: 9, messages: [message({ id: 'latest' })],
+      }));
+    socketMock.requestEvents.mockImplementationOnce(() => new Promise<RoomEventPagePayload>(resolve => {
+      release = resolve;
+    }));
+    const { rerender } = render(<Harness onRoomDeleted={vi.fn()} />);
+    await waitFor(() => expect(socketMock.requestEvents).toHaveBeenCalledTimes(1));
+    rerender(<Harness onRoomDeleted={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('state').dataset.seq).toBe('9'));
+    const writes = cacheMock.writeCachedRoomMessageWindow.mock.calls.length;
+    await act(async () => release(eventPage('obsolete', 1, { headSeq: 2, events: [event(2)] })));
+    expect(screen.getByTestId('state').dataset.messages).toBe('latest');
+    expect(screen.getByTestId('state').dataset.seq).toBe('9');
+    expect(cacheMock.writeCachedRoomMessageWindow).toHaveBeenCalledTimes(writes);
+  });
+
+  it.each(['snapshot', 'events'])('ignores late %s access denial after leaving and reopening the room', async phase => {
+    const denied = vi.fn();
+    let reject!: (error: Error) => void;
+    const stale = phase === 'snapshot' ? socketMock.requestSnapshot : socketMock.requestEvents;
+    stale.mockImplementationOnce(() => new Promise((_resolve, rejectRequest) => {
+      reject = rejectRequest;
+    }));
+    const previous = render(<Harness onRoomAccessDenied={denied} />);
+    await waitFor(() => expect(stale).toHaveBeenCalledTimes(1));
+    previous.unmount();
+    socketMock.requestSnapshot.mockImplementationOnce(async request => snapshot({
+      requestId: request.requestId, snapshotSeq: 10, messages: [message({ id: 'reopened' })],
+    }));
+    render(<Harness onRoomAccessDenied={denied} />);
+    await waitFor(() => expect(screen.getByTestId('state').dataset.messages).toBe('reopened'));
+    await act(async () => reject(new socketMock.SocketRequestError('ROOM_ACCESS_DENIED', 'stale')));
+    expect(denied).not.toHaveBeenCalled();
+  });
+
   it('loads a consistent snapshot and then drains from snapshotSeq', async () => {
     socketMock.requestSnapshot.mockImplementationOnce(async request => snapshot({
       requestId: request.requestId,
@@ -1033,7 +1075,7 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     expect(screen.getByTestId('state').dataset.seq).toBe('4');
   });
 
-  it('discards an in-flight prepend response after a live deletion mutates the window', async () => {
+  it.each(['page', 'expired boundary'])('discards an in-flight prepend %s after a live deletion mutates the window', async result => {
     const requestHistoryRef = { current: null as RoomMessageHistoryRequest | null };
     cacheMock.memory = {
       roomId: 'room-1',
@@ -1044,6 +1086,7 @@ describe('useRoomMessageEvents event-log synchronization', () => {
       cachedAt: Date.now(),
     };
     let resolvePrepend!: (value: RoomSnapshotPayload) => void;
+    let rejectPrepend!: (error: Error) => void;
     let resolveInitialReplay!: () => void;
     socketMock.requestEvents.mockImplementationOnce(request => new Promise(resolve => {
       resolveInitialReplay = () => resolve(eventPage(request.requestId, request.afterSeq));
@@ -1056,8 +1099,9 @@ describe('useRoomMessageEvents event-log synchronization', () => {
         hasMore: true,
         oldestMessageId: 'delete-me',
       }))
-      .mockImplementationOnce(() => new Promise(resolve => {
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
         resolvePrepend = resolve;
+        rejectPrepend = reject;
       }));
     render(<Harness requestHistoryRef={requestHistoryRef} />);
     await waitFor(() => expect(requestHistoryRef.current).not.toBeNull());
@@ -1082,15 +1126,20 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     await waitFor(() => expect(screen.getByTestId('state').dataset.messages).toBe('survivor'));
 
     await act(async () => {
-      resolvePrepend(snapshot({
-        mode: 'prepend',
-        messages: [message({ id: 'older' }), message({ id: 'delete-me' })],
-        snapshotSeq: 1,
-        hasMore: false,
-      }));
+      if (result === 'expired boundary') {
+        rejectPrepend(new socketMock.SocketRequestError('PAGINATION_BOUNDARY_EXPIRED', 'expired'));
+      } else {
+        resolvePrepend(snapshot({
+          mode: 'prepend',
+          messages: [message({ id: 'older' }), message({ id: 'delete-me' })],
+          snapshotSeq: 1,
+          hasMore: false,
+        }));
+      }
       await prependRequest;
     });
 
+    expect(socketMock.requestSnapshot).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('state').dataset.messages).toBe('survivor');
     expect(screen.getByTestId('state').dataset.seq).toBe('2');
   });
