@@ -85,12 +85,12 @@ const RECONNECT_INDICATOR_DELAY_MS = 400;
 const ERROR_AUTO_DISMISS_MS = 8000;
 
 const applyOwnedRoomDelta = (rooms: Room[], incomingRoom: Room): Room[] => {
-  if (incomingRoom.creatorId !== clientId) {
-    return rooms.filter(room => room.id !== incomingRoom.id);
-  }
   const existing = rooms.find(room => room.id === incomingRoom.id);
   if (existing && !isNewerRoom(incomingRoom, existing)) {
     return rooms;
+  }
+  if (incomingRoom.creatorId !== clientId) {
+    return existing ? rooms.filter(room => room.id !== incomingRoom.id) : rooms;
   }
   return sortRoomsByLastActivityDesc(upsertRoom(rooms, incomingRoom));
 };
@@ -114,11 +114,6 @@ const applySavedRoomAddedDelta = (rooms: Room[], incomingRoom: Room): Room[] => 
 };
 
 type RoomListDelta =
-  | { sequence: number; kind: 'room-updated'; room: Room }
-  | { sequence: number; kind: 'saved-room-added'; room: Room }
-  | { sequence: number; kind: 'room-removed'; roomId: string }
-  | { sequence: number; kind: 'saved-room-removed'; roomId: string };
-type RoomListDeltaInput =
   | { kind: 'room-updated'; room: Room }
   | { kind: 'saved-room-added'; room: Room }
   | { kind: 'room-removed'; roomId: string }
@@ -161,7 +156,8 @@ export const MessagePage: React.FC = () => {
   const roomSession = useRoomSession();
   // Room metadata lookups are their own intent stream. A late response from an
   // older URL/manual lookup must never reopen its modal or start a stale join.
-  const roomLookupGenerationRef = useRef(0);
+  const roomLookupRef = useRef<{ roomId: string } | null>(null);
+  const roomListDeltasRef = useRef<RoomListDelta[] | null>(null);
   const [roomPermissions, setRoomPermissions] = useState<RoomPermissions | null>(() => {
     const storedRoom = getStoredRoom();
     return storedRoom ? getStoredRoomPermissions(storedRoom.id, clientId) : null;
@@ -323,11 +319,28 @@ export const MessagePage: React.FC = () => {
     ));
   }, []);
 
-  const applyServerRoom = useCallback((updatedRoom: Room) => {
-    setRooms((prev) => applyOwnedRoomDelta(prev, updatedRoom));
-    commitNewerCurrentRoom(updatedRoom);
-    setSavedRooms((prev) => applySavedRoomMetadataDelta(prev, updatedRoom));
-  }, [commitNewerCurrentRoom]);
+  const updateRoomLists = useCallback((room: Room) => {
+    roomListDeltasRef.current?.push({ kind: 'room-updated', room });
+    setRooms(previous => applyOwnedRoomDelta(previous, room));
+    setSavedRooms(previous => applySavedRoomMetadataDelta(previous, room));
+  }, []);
+
+  const applyServerRoom = useCallback((room: Room) => {
+    updateRoomLists(room);
+    commitNewerCurrentRoom(room);
+  }, [commitNewerCurrentRoom, updateRoomLists]);
+
+  const applySavedRoom = useCallback((room: Room) => {
+    roomListDeltasRef.current?.push({ kind: 'saved-room-added', room });
+    setSavedRooms(previous => applySavedRoomAddedDelta(previous, room));
+    setIsLoadingSavedRooms(false);
+  }, []);
+
+  const removeSavedRoom = useCallback((roomId: string) => {
+    roomListDeltasRef.current?.push({ kind: 'saved-room-removed', roomId });
+    setSavedRooms(previous => previous.filter(room => room.id !== roomId));
+    setIsLoadingSavedRooms(false);
+  }, []);
 
   const refreshRoomPermissions = useCallback((roomId: string) => {
     const requestGeneration = roomPermissionsRequestGenerationRef.current + 1;
@@ -376,6 +389,7 @@ export const MessagePage: React.FC = () => {
   }, [searchParams, setSearchParams]);
 
   const discardRoom = useCallback((roomId: string) => {
+    roomListDeltasRef.current?.push({ kind: 'room-removed', roomId });
     setRooms(previous => previous.filter(room => room.id !== roomId));
     setSavedRooms(previous => previous.filter(room => room.id !== roomId));
     setPersonalChatId(previous => previous === roomId ? null : previous);
@@ -399,6 +413,8 @@ export const MessagePage: React.FC = () => {
 
     const baseline = currentRoomRef.current?.id === roomId ? currentRoomRef.current : null;
     const roomToApply = pickNewerRoom(joinedRoom, baseline);
+    // A join can be the first fresh metadata after a saved room changed while we were away.
+    if (result.room && !roomToApply.personalAgentOwnerId) updateRoomLists(roomToApply);
     // A rejected switch can rejoin the previous conversation through the controller.
     if (roomToApply.personalAgentOwnerId) setPersonalChatId(roomId);
     currentRoomRef.current = roomToApply;
@@ -425,7 +441,7 @@ export const MessagePage: React.FC = () => {
       setMemberCount(null);
     }
     return joinedRoom;
-  }, [commitRoomPermissions, refreshRoomPermissions]);
+  }, [commitRoomPermissions, refreshRoomPermissions, updateRoomLists]);
 
   // Foreground joins, lifecycle resumes, and socket replacement all converge on
   // the controller snapshot. A result object represents one acknowledged join
@@ -477,7 +493,9 @@ export const MessagePage: React.FC = () => {
     }
 
     const isSwitchingRoom = Boolean(previousRoom && previousRoom.id !== roomId);
-    if (fallbackRoom && !isSwitchingRoom) {
+    // A newly selected room is unverified. Only restore an existing shell before a join succeeds.
+    const firstSelection = !previousRoom && (source === "url" || source === "manual") && !fallbackRoom?.personalAgentOwnerId;
+    if (fallbackRoom && !isSwitchingRoom && !firstSelection) {
       currentRoomRef.current = fallbackRoom;
       setCurrentRoom(fallbackRoom);
     }
@@ -546,6 +564,18 @@ export const MessagePage: React.FC = () => {
         discardRoom(roomId);
       }
 
+      const passwordPrompt = errorCode === "ROOM_PASSWORD_REQUIRED_OR_INCORRECT" && fallbackRoom
+        ? { ...fallbackRoom, hasPassword: true } : null;
+      if (firstSelection && passwordPrompt) {
+        // Forget the rejected credential so reconnect and foreground events cannot retry it.
+        leaveRoom(roomId);
+        if (roomLookupRef.current) return null;
+        roomLookupRef.current = { roomId };
+        setRoomToJoin(passwordPrompt);
+        setError(message);
+        return null;
+      }
+
       if (isSwitchingRoom && previousRoom) {
         try {
           const rollbackResult = await roomSessionController.selectRoom({
@@ -556,9 +586,8 @@ export const MessagePage: React.FC = () => {
         } catch (rollbackError) {
           console.error("Failed to restore the previous room after a rejected room switch:", rollbackError);
         }
-        if (errorCode === "ROOM_PASSWORD_REQUIRED_OR_INCORRECT" && fallbackRoom) {
-          setRoomToJoin(fallbackRoom);
-        }
+        if (roomLookupRef.current) return null;
+        if (passwordPrompt) setRoomToJoin(passwordPrompt);
         clearRoomUrlParam();
         setError(message);
         return null;
@@ -837,38 +866,37 @@ export const MessagePage: React.FC = () => {
 
   // 当组件加载或 URL 参数变化时，如果 URL 包含 room 参数，则先加载房间信息并要求确认
   useEffect(() => {
-    const generation = roomLookupGenerationRef.current + 1;
-    roomLookupGenerationRef.current = generation;
-    let cancelled = false;
-
     if (!roomIdFromUrl || currentRoomId === roomIdFromUrl) {
+      roomLookupRef.current = null;
       setIsLoadingRoom(false);
-      return () => {
-        cancelled = true;
-      };
+      return;
     }
 
+    const lookup = { roomId: roomIdFromUrl };
+    roomLookupRef.current = lookup;
     setRoomToJoin(null);
     setIsLoadingRoom(true);
     getRoomById(roomIdFromUrl)
       .then((roomInfo) => {
-        if (cancelled || roomLookupGenerationRef.current !== generation) return;
+        if (roomLookupRef.current !== lookup) return;
         setIsLoadingRoom(false);
         if (roomInfo) {
           // 始终要求用户确认后进入房间
           setRoomToJoin(roomInfo);
         } else {
+          roomLookupRef.current = null;
           setError(translationRef.current("errorRoomNotFound", { roomId: roomIdFromUrl }));
         }
       })
       .catch(() => {
-        if (cancelled || roomLookupGenerationRef.current !== generation) return;
+        if (roomLookupRef.current !== lookup) return;
+        roomLookupRef.current = null;
         setIsLoadingRoom(false);
         setError(translationRef.current("errorLoading"));
       });
 
     return () => {
-      cancelled = true;
+      if (roomLookupRef.current === lookup) roomLookupRef.current = null;
     };
   }, [currentRoomId, roomIdFromUrl]);
 
@@ -880,6 +908,13 @@ export const MessagePage: React.FC = () => {
 
   const applyRoomRemoval = useCallback((roomId: string) => {
     discardRoom(roomId);
+    setRoomToJoin(room => room?.id === roomId ? null : room);
+    if (roomLookupRef.current?.roomId === roomId) {
+      roomLookupRef.current = null;
+      setIsLoadingRoom(false);
+      if (roomIdFromUrl === roomId) clearRoomUrlParam();
+      setError(translationRef.current("roomAccessRemoved"));
+    }
 
     const currentRoomAtRemoval = currentRoomRef.current;
     const removedPendingTarget = roomSessionController.getSnapshot().roomId === roomId;
@@ -912,31 +947,13 @@ export const MessagePage: React.FC = () => {
     setMemberCount(null);
     setView("rooms");
     saveCurrentRoom(null);
-  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, ensureActiveRoomSession]);
+  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, ensureActiveRoomSession, roomIdFromUrl]);
 
   // 列表请求返回初始快照，之后靠增量事件维护。快照在途时仍可能收到
   // broadcast，所以记录并重放请求开始后的 delta，避免迟到快照覆盖新状态。
   useEffect(() => {
     let cancelled = false;
-    let deltaSequence = 0;
-    let deltas: RoomListDelta[] = [];
-    let refreshInFlight: Promise<void> | null = null;
-    const recordDelta = (delta: RoomListDeltaInput) => {
-      deltaSequence += 1;
-      deltas.push({ ...delta, sequence: deltaSequence } as RoomListDelta);
-    };
-    const handleSavedRoomAdded = (room: Room) => {
-      recordDelta({ kind: 'saved-room-added', room });
-      setSavedRooms((previous) => applySavedRoomAddedDelta(previous, room));
-      setIsLoadingSavedRooms(false);
-    };
-    const handleSavedRoomRemoved = (roomId: string) => {
-      recordDelta({ kind: 'saved-room-removed', roomId });
-      setSavedRooms((previous) => previous.filter(room => room.id !== roomId));
-      setIsLoadingSavedRooms(false);
-    };
     const handleRoomUpdate = (room: Room) => {
-      recordDelta({ kind: 'room-updated', room });
       applyServerRoom(room);
       setIsLoadingRooms(false);
     };
@@ -946,19 +963,16 @@ export const MessagePage: React.FC = () => {
         commitRoomPermissions(permissions);
       }
     };
-    const handleRoomRemoved = (roomId: string) => {
-      recordDelta({ kind: 'room-removed', roomId });
-      applyRoomRemoval(roomId);
-    };
 
     const refreshRoomLists = () => {
-      if (refreshInFlight) return refreshInFlight;
-      const requestStartSequence = deltaSequence;
+      if (roomListDeltasRef.current) return;
+      // Only buffer changes while a snapshot can still overwrite them.
+      const deltas: RoomListDelta[] = [];
+      roomListDeltasRef.current = deltas;
       const ownedRoomsRequest = getRoomsFromServer()
         .then(roomList => {
           if (cancelled) return;
-          const laterDeltas = deltas.filter(delta => delta.sequence > requestStartSequence);
-          setRooms(replayOwnedRoomDeltas(roomList, laterDeltas));
+          setRooms(replayOwnedRoomDeltas(roomList, deltas));
           setIsLoadingRooms(false);
         })
         .catch((error) => {
@@ -969,8 +983,7 @@ export const MessagePage: React.FC = () => {
       const savedRoomsRequest = getSavedRoomsFromServer()
         .then(roomList => {
           if (cancelled) return;
-          const laterDeltas = deltas.filter(delta => delta.sequence > requestStartSequence);
-          setSavedRooms(replaySavedRoomDeltas(roomList, laterDeltas));
+          setSavedRooms(replaySavedRoomDeltas(roomList, deltas));
           setIsLoadingSavedRooms(false);
         })
         .catch((error) => {
@@ -978,29 +991,20 @@ export const MessagePage: React.FC = () => {
           console.error("Failed to load saved rooms:", error);
           setIsLoadingSavedRooms(false);
         });
-      const request = Promise.all([ownedRoomsRequest, savedRoomsRequest]).then(() => undefined);
-      const trackedRequest = request.finally(() => {
-        if (refreshInFlight === trackedRequest) {
-          refreshInFlight = null;
-          deltas = [];
-        }
+      void Promise.all([ownedRoomsRequest, savedRoomsRequest]).finally(() => {
+        if (!cancelled) roomListDeltasRef.current = null;
       });
-      refreshInFlight = trackedRequest;
-      return refreshInFlight;
-    };
-    const handleSocketConnect = () => {
-      void refreshRoomLists();
     };
 
     socket.on("new_room", handleRoomUpdate);
     socket.on("room_updated", handleRoomUpdate);
-    socket.on("saved_room_added", handleSavedRoomAdded);
-    socket.on("saved_room_removed", handleSavedRoomRemoved);
+    socket.on("saved_room_added", applySavedRoom);
+    socket.on("saved_room_removed", removeSavedRoom);
     socket.on("room_permissions", handleRoomPermissions);
     socket.on("room_permissions_invalidated", handleRoomPermissionsInvalidated);
-    socket.on("room_removed", handleRoomRemoved);
-    socket.on("connect", handleSocketConnect);
-    void refreshRoomLists();
+    socket.on("room_removed", applyRoomRemoval);
+    socket.on("connect", refreshRoomLists);
+    refreshRoomLists();
 
     // 取消注册回调的清理函数
     const unsubscribe = onRoomMemberChange((event: RoomMemberEvent) => {
@@ -1012,17 +1016,18 @@ export const MessagePage: React.FC = () => {
 
     return () => {
       cancelled = true;
+      roomListDeltasRef.current = null;
       socket.off("new_room", handleRoomUpdate);
       socket.off("room_updated", handleRoomUpdate);
-      socket.off("saved_room_added", handleSavedRoomAdded);
-      socket.off("saved_room_removed", handleSavedRoomRemoved);
+      socket.off("saved_room_added", applySavedRoom);
+      socket.off("saved_room_removed", removeSavedRoom);
       socket.off("room_permissions", handleRoomPermissions);
       socket.off("room_permissions_invalidated", handleRoomPermissionsInvalidated);
-      socket.off("room_removed", handleRoomRemoved);
-      socket.off("connect", handleSocketConnect);
+      socket.off("room_removed", applyRoomRemoval);
+      socket.off("connect", refreshRoomLists);
       unsubscribe();
     };
-  }, [applyRoomRemoval, applyServerRoom, commitRoomPermissions, handleRoomPermissionsInvalidated]);
+  }, [applyRoomRemoval, applySavedRoom, applyServerRoom, commitRoomPermissions, handleRoomPermissionsInvalidated, removeSavedRoom]);
 
   // 添加页面可见性、BFCache 和网络恢复处理
   useEffect(() => {
@@ -1113,7 +1118,7 @@ export const MessagePage: React.FC = () => {
       if(options?.focusPersonalChat!==false)setPersonalChatSelection(value=>value+1);
       setView('personal');
     }
-    roomLookupGenerationRef.current += 1;
+    roomLookupRef.current = null;
     setIsLoadingRoom(false);
     setRoomToJoin(null);
     setError(null);
@@ -1137,16 +1142,17 @@ export const MessagePage: React.FC = () => {
   };
 
   const handleRoomSelectById = async (roomId: string) => {
-    const lookupGeneration = roomLookupGenerationRef.current + 1;
-    roomLookupGenerationRef.current = lookupGeneration;
+    const lookup = { roomId };
+    roomLookupRef.current = lookup;
     setIsLoadingRoom(false);
     setRoomToJoin(null);
     setError(null);
 
     try {
       const roomInfo = await getRoomById(roomId);
-      if (roomLookupGenerationRef.current !== lookupGeneration) return;
+      if (roomLookupRef.current !== lookup) return;
       if (!roomInfo) {
+        roomLookupRef.current = null;
         setError(t("errorRoomNotFound", { roomId }));
         return;
       }
@@ -1158,7 +1164,8 @@ export const MessagePage: React.FC = () => {
 
       void handleRoomSelect(roomInfo);
     } catch (error) {
-      if (roomLookupGenerationRef.current !== lookupGeneration) return;
+      if (roomLookupRef.current !== lookup) return;
+      roomLookupRef.current = null;
       console.error("Error loading room by ID:", error);
       setError(t("errorLoading"));
     }
@@ -1167,7 +1174,7 @@ export const MessagePage: React.FC = () => {
   // URL 加载的房间确认操作
   const handleConfirmJoin = (confirmed: boolean, password?: string) => {
     if (!confirmed || !roomToJoin) {
-      roomLookupGenerationRef.current += 1;
+      roomLookupRef.current = null;
       setRoomToJoin(null);
       clearRoomUrlParam();
       return;
@@ -1231,10 +1238,10 @@ export const MessagePage: React.FC = () => {
       await ensureRoomSessionReadyForOperation(roomId);
       if (isRoomSavedById(roomId)) {
         await unsaveRoomFromServer(roomId);
-        setSavedRooms((previous) => previous.filter(room => room.id !== roomId));
+        removeSavedRoom(roomId);
       } else {
         const savedRoom = await saveRoomToServer(roomId);
-        setSavedRooms((prev) => [savedRoom, ...prev.filter((room) => room.id !== savedRoom.id)]);
+        applySavedRoom(savedRoom);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to update saved room";
@@ -1245,12 +1252,12 @@ export const MessagePage: React.FC = () => {
   const handleUnsaveRoom = useCallback(async (roomId: string) => {
     try {
       await unsaveRoomFromServer(roomId);
-      setSavedRooms((previous) => previous.filter(room => room.id !== roomId));
+      removeSavedRoom(roomId);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to remove saved room";
       setError(message);
     }
-  }, []);
+  }, [removeSavedRoom]);
 
   const handleCopyToClipboard = (text: string) => {
     navigator.clipboard

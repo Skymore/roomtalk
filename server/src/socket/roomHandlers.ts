@@ -294,6 +294,31 @@ export function registerRoomHandlers({
     ))
   );
 
+  const roomListClientIds = async (room: Room, previousOwnerId?: string) => {
+    if (room.personalAgentOwnerId) return [room.personalAgentOwnerId];
+    const clients = new Set([room.creatorId]);
+    if (previousOwnerId) clients.add(previousOwnerId);
+    try {
+      for (const id of await store.readRoomSaverClientIds(room.id)) clients.add(id);
+    } catch (error) {
+      socketLogger.warn('Failed to look up room savers for notification', { roomId: room.id, error });
+    }
+    return [...clients];
+  };
+
+  // List notifications are best effort. Never turn a committed write into a
+  // failed acknowledgement, or pass an empty room set to Socket.IO.
+  const emitRoomNotice = (targets: string | string[], event: string, payload: Room | string) => {
+    if (!targets.length) return;
+    try {
+      io.to(targets).emit(event, payload);
+    } catch (error) {
+      socketLogger.warn('Failed to send room notification', {
+        roomId: typeof payload === 'string' ? payload : payload.id, event, error,
+      });
+    }
+  };
+
   const getTrackedChatRoomIds = async (userId: string): Promise<string[]> => {
     const storedRoomIds = await store.getUserRooms(socket.id);
     // The realtime store can be briefly incomplete after an older deployment
@@ -791,27 +816,26 @@ export function registerRoomHandlers({
       return;
     }
 
-    let savedRoom: Room | null;
     try {
-      const targetRoom = await store.getRoomById(roomId);
-      if (targetRoom?.personalAgentOwnerId) {
-        callback?.({ success: false, error: 'Personal agent conversations cannot be shared or saved as rooms' });
-        return;
-      }
-      savedRoom = await store.saveRoomForUser(roomId, clientId);
+      await serializeRoomAccessMutation(roomId, async () => {
+        const targetRoom = await store.getRoomById(roomId);
+        if (targetRoom?.personalAgentOwnerId) {
+          callback?.({ success: false, error: 'Personal agent conversations cannot be shared or saved as rooms' });
+          return;
+        }
+        const savedRoom = await store.saveRoomForUser(roomId, clientId);
+        if (!savedRoom) {
+          socketLogger.warn('Client tried to save non-existent room', { socketId: socket.id, clientId, roomId });
+          callback?.({ success: false, error: 'Room not found' });
+          return;
+        }
+        emitRoomNotice(clientId, 'saved_room_added', savedRoom);
+        callback?.({ success: true, room: savedRoom });
+      });
     } catch (error) {
       socketLogger.error('Failed to save room', { socketId: socket.id, clientId, roomId, error });
       callback?.({ success: false, error: 'Failed to save room' });
-      return;
     }
-    if (!savedRoom) {
-      socketLogger.warn('Client tried to save non-existent room', { socketId: socket.id, clientId, roomId });
-      callback?.({ success: false, error: 'Room not found' });
-      return;
-    }
-
-    io.to(clientId).emit('saved_room_added', savedRoom);
-    callback?.({ success: true, room: savedRoom });
   });
 
   socket.on('unsave_room', async (payload: unknown, callback?: (result: BasicRoomAck) => void) => {
@@ -830,13 +854,15 @@ export function registerRoomHandlers({
     }
 
     try {
-      await store.removeSavedRoomForUser(roomId, clientId);
+      await serializeRoomAccessMutation(roomId, async () => {
+        await store.removeSavedRoomForUser(roomId, clientId);
+        emitRoomNotice(clientId, 'saved_room_removed', roomId);
+      });
     } catch (error) {
       socketLogger.error('Failed to remove saved room', { socketId: socket.id, clientId, roomId, error });
       callback?.({ success: false, error: 'Failed to remove saved room' });
       return;
     }
-    io.to(clientId).emit('saved_room_removed', roomId);
     callback?.({ success: true });
   });
 
@@ -871,7 +897,12 @@ export function registerRoomHandlers({
 
       socketLogger.info('Attempting to delete room', { socketId: socket.id, clientId, roomId, roomName: room.name });
 
-      const subscribedSocketIds = await io.in(roomId).allSockets();
+      // Deletion cascades through room_saves. Capture the audience under
+      // the same room lock as save_room, before removing those rows.
+      const [subscribedSocketIds, listClients] = await Promise.all([
+        io.in(roomId).allSockets(),
+        roomListClientIds(room),
+      ]);
 
       const deleted = await store.deleteRoom(roomId, clientId);
       if (!deleted || await store.getRoomById(roomId)) {
@@ -882,10 +913,9 @@ export function registerRoomHandlers({
 
       // Notify every live subscriber before removing the Socket.IO room. The
       // client treats this as the authoritative invalidation boundary.
-      io.to(roomId).emit('room_removed', roomId);
-      io.to(roomId).emit('room_permissions_invalidated', roomId);
-      io.to(clientId).emit('room_removed', roomId);
-      io.to(clientId).emit('saved_room_removed', roomId);
+      emitRoomNotice([roomId, ...listClients], 'room_removed', roomId);
+      emitRoomNotice(roomId, 'room_permissions_invalidated', roomId);
+      emitRoomNotice(listClients, 'saved_room_removed', roomId);
       for (const subscribedSocketId of subscribedSocketIds) {
         const trackedRooms = await store.getUserRooms(subscribedSocketId);
         await store.storeUserRooms(subscribedSocketId, trackedRooms.filter(id => id !== roomId));
@@ -973,7 +1003,7 @@ export function registerRoomHandlers({
         return;
       }
 
-      io.to(clientId).emit('room_updated', updatedRoom);
+      emitRoomNotice(await roomListClientIds(updatedRoom), 'room_updated', updatedRoom);
       socketLogger.info('Room renamed successfully', { socketId: socket.id, clientId, roomId });
       callback?.({ success: true, room: updatedRoom });
     } catch (error) {
@@ -1259,8 +1289,8 @@ export function registerRoomHandlers({
         return;
       }
 
-      io.to(updatedRoom.creatorId).emit('room_updated', updatedRoom);
-      io.to(roomId).emit('room_permissions_invalidated', roomId);
+      emitRoomNotice(await roomListClientIds(updatedRoom), 'room_updated', updatedRoom);
+      emitRoomNotice(roomId, 'room_permissions_invalidated', roomId);
       callback?.({ success: true, room: updatedRoom });
     } catch (error) {
       socketLogger.error('Error updating room settings', { error, socketId: socket.id, clientId, roomId });
@@ -1422,10 +1452,9 @@ export function registerRoomHandlers({
       return;
     }
 
-    io.to(clientId).emit('room_updated', updatedRoom);
-    io.to(target.clientId).emit('room_updated', updatedRoom);
-    io.to(roomId).emit('room_permissions_invalidated', roomId);
-    io.to(roomId).emit('room_role_members_updated', roomId);
+    emitRoomNotice(await roomListClientIds(updatedRoom, clientId), 'room_updated', updatedRoom);
+    emitRoomNotice(roomId, 'room_permissions_invalidated', roomId);
+    emitRoomNotice(roomId, 'room_role_members_updated', roomId);
     callback?.({ success: true, room: updatedRoom });
   })));
 

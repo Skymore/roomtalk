@@ -401,7 +401,11 @@ export class RoomSessionController {
   };
 
   leaveRoom = (roomId: string) => {
-    this.transport.emitLeave(roomId);
+    // Password rejection happens before the server adds this socket to the room.
+    const passwordRejected = this.snapshot.roomId === roomId
+      && this.snapshot.phase === 'unavailable'
+      && getRoomSessionErrorCode(this.snapshot.error) === 'ROOM_PASSWORD_REQUIRED_OR_INCORRECT';
+    if (!passwordRejected) this.transport.emitLeave(roomId);
     if (this.desiredRoom?.roomId !== roomId) return;
 
     this.supersedeCompletion();

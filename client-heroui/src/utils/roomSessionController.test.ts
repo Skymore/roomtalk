@@ -423,6 +423,21 @@ describe('RoomSessionController', () => {
     });
   });
 
+  it('forgets a rejected password without reporting departure from a room never joined', async () => {
+    transport.establish('socket-1');
+    const joining = controller.selectRoom({ roomId: 'room-1', password: 'wrong' });
+    await flushPromises();
+    transport.registerCallbacks[0]({ success: true });
+    await flushPromises();
+    transport.joins[0].callback({ success: false, code: 'ROOM_PASSWORD_REQUIRED_OR_INCORRECT', error: 'Wrong password' });
+    await expect(joining).rejects.toMatchObject({ code: 'ROOM_PASSWORD_REQUIRED_OR_INCORRECT' });
+    controller.leaveRoom('room-1');
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', roomId: null });
+    expect(transport.leaves).toEqual([]);
+    await controller.resume('online');
+    expect(transport.joins).toHaveLength(1);
+  });
+
   it('cleans up a late successful join after leaving while it is pending', async () => {
     transport.establish('socket-1');
     const joining = controller.selectRoom({ roomId: 'room-1' });

@@ -3940,6 +3940,10 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
     }
   }
 
+  async readRoomSaverClientIds(roomId: string): Promise<string[]> {
+    return this.redisClient.sMembers(getRoomSavedByKey(roomId));
+  }
+
   async readSavedRoomsByUser(clientId: string): Promise<Room[]> {
     try {
       const savedRoomIds = await this.redisClient.hKeys(getSavedRoomsKey(clientId));
@@ -4303,7 +4307,7 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
         this.readRoomMembers(roomId),
         this.getRoomActiveBrowserInstanceIds(roomId),
         this.readMediaAssetsByRoom(roomId),
-        this.redisClient.sMembers(getRoomSavedByKey(roomId)),
+        this.readRoomSaverClientIds(roomId),
       ]);
       const deleted = await (this.redisClient as any).eval(DELETE_ROOM_RECORD_SCRIPT, {
         keys: ['rooms'],

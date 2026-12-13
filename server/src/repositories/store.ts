@@ -991,6 +991,7 @@ export interface DurableRoomStore {
   saveRoomForUser(roomId: string, clientId: string, savedAt?: string): Promise<Room | null>;
   removeSavedRoomForUser(roomId: string, clientId: string): Promise<boolean>;
   readSavedRoomsByUser(clientId: string): Promise<Room[]>;
+  readRoomSaverClientIds(roomId: string): Promise<string[]>;
   getRoomById(roomId: string): Promise<Room | null>;
   updateRoomName(roomId: string, creatorId: string, name: string): Promise<Room | null>;
   deleteRoom(roomId: string, creatorId: string): Promise<boolean>;
@@ -1955,6 +1956,10 @@ export class CompositeRoomStore implements RoomStore {
 
   removeSavedRoomForUser(roomId: string, clientId: string) {
     return this.durableStore.removeSavedRoomForUser(roomId, clientId);
+  }
+
+  readRoomSaverClientIds(roomId: string) {
+    return this.durableStore.readRoomSaverClientIds(roomId);
   }
 
   readSavedRoomsByUser(clientId: string) {

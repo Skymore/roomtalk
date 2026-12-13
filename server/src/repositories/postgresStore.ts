@@ -7848,6 +7848,13 @@ export class PostgresStore implements DurableRoomStore {
     return (result.rowCount || 0) > 0;
   }
 
+  async readRoomSaverClientIds(roomId: string): Promise<string[]> {
+    const result = await this.pool.query<{ client_id: string }>(
+      'SELECT client_id FROM room_saves WHERE room_id = $1', [roomId],
+    );
+    return result.rows.map(row => row.client_id);
+  }
+
   async readSavedRoomsByUser(clientId: string): Promise<Room[]> {
     const result = await this.pool.query<RoomRow>(
       `SELECT r.${ROOM_COLUMNS.replace(/, /g, ', r.')}

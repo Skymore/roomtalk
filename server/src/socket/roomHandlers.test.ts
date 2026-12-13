@@ -45,10 +45,12 @@ class FakeSocket {
     this.rooms.delete(roomId);
   }
 
-  to(roomId: string) {
+  to(target: string | string[]) {
     return {
       emit: (event: string, ...args: unknown[]) => {
-        this.roomEmits.push({ roomId, event, args });
+        for (const roomId of Array.isArray(target) ? target : [target]) {
+          this.roomEmits.push({ roomId, event, args });
+        }
       },
     };
   }
@@ -65,10 +67,12 @@ class FakeIo {
   socketsByRoom = new Map<string, Set<string>>();
   socketsLeaveCalls: Array<{ socketId: string; roomId: string }> = [];
 
-  to(roomId: string) {
+  to(target: string | string[]) {
     return {
       emit: (event: string, ...args: unknown[]) => {
-        this.roomEmits.push({ roomId, event, args });
+        for (const roomId of Array.isArray(target) ? target : [target]) {
+          this.roomEmits.push({ roomId, event, args });
+        }
       },
     };
   }
@@ -309,6 +313,9 @@ const createHarness = (
     async removeSavedRoomForUser(roomId: string, savedClientId: string) {
       return this.userSavedRooms.get(savedClientId)?.delete(roomId) || false;
     },
+    async readRoomSaverClientIds(roomId: string) {
+      return [...this.userSavedRooms].filter(([, ids]) => ids.has(roomId)).map(([id]) => id);
+    },
     async readSavedRoomsByUser(savedClientId: string) {
       const savedRoomIds = this.userSavedRooms.get(savedClientId) || new Set<string>();
       return [...savedRoomIds]
@@ -366,6 +373,7 @@ const createHarness = (
     async deleteRoom(roomId: string, creatorId: string) {
       this.deletedRooms.push({ roomId, creatorId });
       this.rooms = this.rooms.filter(item => item.id !== roomId);
+      for (const ids of this.userSavedRooms.values()) ids.delete(roomId);
       return true;
     },
     async removeClientSession(socketId: string) {
@@ -829,6 +837,8 @@ describe('room socket handlers', () => {
 
     const known = createHarness('client-1');
     await known.store.setClientNickname('client-2', 'Ada');
+    await known.store.saveRoomForUser('room-1', 'client-2');
+    await known.store.saveRoomForUser('room-1', 'viewer');
     let knownResponse: { success: boolean; room?: Room } | undefined;
     await known.socket.invoke('transfer_room_ownership', { roomId: 'room-1', targetClientId: 'client-2' }, (result: typeof knownResponse) => {
       knownResponse = result;
@@ -837,6 +847,9 @@ describe('room socket handlers', () => {
     assert.equal(knownResponse?.success, true);
     assert.deepEqual(known.store.accessMutationLocks, ['room-1']);
     assert.equal(knownResponse?.room?.creatorId, 'client-2');
+    const notified = known.io.roomEmits.filter(item => item.event === 'room_updated');
+    assert.deepEqual(notified.map(item => item.roomId).sort(), ['client-1', 'client-2', 'viewer']);
+    assert.ok(notified.every(item => (item.args[0] as Room).creatorId === 'client-2'));
     assert.equal((await known.store.getRoomMember('room-1', 'client-2'))?.role, 'owner');
     assert.equal((await known.store.getRoomMember('room-1', 'client-1'))?.role, 'admin');
   });
@@ -1317,8 +1330,8 @@ describe('room socket handlers', () => {
     assert.deepEqual(valid.store.accessMutationLocks, ['room-1']);
     assert.deepEqual(valid.io.roomEmits, [
       { roomId: 'room-1', event: 'room_removed', args: ['room-1'] },
-      { roomId: 'room-1', event: 'room_permissions_invalidated', args: ['room-1'] },
       { roomId: 'client-1', event: 'room_removed', args: ['room-1'] },
+      { roomId: 'room-1', event: 'room_permissions_invalidated', args: ['room-1'] },
       { roomId: 'client-1', event: 'saved_room_removed', args: ['room-1'] },
     ]);
     assert.deepEqual(valid.io.socketsLeaveCalls, [{ socketId: 'room-1', roomId: 'room-1' }]);
@@ -1388,6 +1401,83 @@ describe('room socket handlers', () => {
     assert.deepEqual(response, { success: true });
     assert.deepEqual(harness.store.deletedRooms, [{ roomId: 'room-1', creatorId: 'client-1' }]);
     assert.equal(harness.store.rooms.some(item => item.id === 'room-1'), false);
+  });
+
+  it('sends room changes and removal to saved lists even outside the live chat', async () => {
+    const { io, socket, store } = createHarness('client-1');
+    for (const id of ['client-1', 'saver', 'unsaved']) await store.saveRoomForUser('room-1', id);
+    await store.removeSavedRoomForUser('room-1', 'unsaved');
+    store.userSavedRooms.set('another-room', new Set(['room-2']));
+
+    await socket.invoke('rename_room', { roomId: 'room-1', name: 'New name' });
+    await socket.invoke('update_room_settings', {
+      roomId: 'room-1',
+      postingSchedule: { enabled: true, timezone: 'UTC', windows: [{ days: [1], start: '09:00', end: '17:00' }] },
+    });
+    await socket.invoke('delete_room', 'room-1');
+    const listEvents = io.roomEmits.filter(item => item.roomId !== 'room-1');
+    for (const id of ['client-1', 'saver']) {
+      const updates = listEvents.filter(item => item.roomId === id);
+      assert.deepEqual(updates.map(item => item.event), [
+        'room_updated', 'room_updated', 'room_removed', 'saved_room_removed',
+      ]);
+      assert.equal((updates[0].args[0] as Room).name, 'New name');
+      assert.equal((updates[1].args[0] as Room).postingSchedule?.enabled, true);
+    }
+    assert.equal(listEvents.length, 8);
+  });
+
+  it('does not notify stale savers about private personal conversations', async () => {
+    const { io, socket, store } = createHarness('client-1');
+    store.rooms[0] = room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' });
+    store.userSavedRooms.set('legacy', new Set(['room-1']));
+    await socket.invoke('rename_room', { roomId: 'room-1', name: 'Private' });
+    await socket.invoke('delete_room', 'room-1');
+    assert.equal(io.roomEmits.some(item => item.roomId === 'legacy'), false);
+    assert.equal(io.roomEmits.some(item => item.roomId === 'client-1' && item.event === 'room_updated'), true);
+  });
+
+  it('keeps committed changes successful if saver lookup or notification fails', async () => {
+    const { io, socket, store } = createHarness('client-1');
+    store.readRoomSaverClientIds = async () => { throw new Error('lookup failed'); };
+    const replies: boolean[] = [];
+    const ack = ({ success }: { success: boolean }) => replies.push(success);
+    await socket.invoke('rename_room', { roomId: 'room-1', name: 'Renamed' }, ack);
+    assert.deepEqual(io.roomEmits.map(item => item.roomId), ['client-1']);
+
+    io.to = () => { throw new Error('notification failed'); };
+    await socket.invoke('update_room_settings', { roomId: 'room-1', clearPassword: true }, ack);
+    await socket.invoke('delete_room', 'room-1', ack);
+    assert.deepEqual(replies, [true, true, true]);
+    assert.equal(store.rooms.length, 0);
+  });
+
+  it('does not add a saved room while another socket is deleting it', async () => {
+    const { io, socket, store } = createHarness('client-1');
+    const saver = new FakeSocket();
+    registerRoomHandlers({
+      io, socket: saver, store, socketLogger: logger, resolveClientId: async () => 'saver',
+    } as any);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const remove = store.deleteRoom.bind(store);
+    store.deleteRoom = async (roomId, creatorId) => {
+      entered();
+      await gate;
+      return remove(roomId, creatorId);
+    };
+
+    const deleting = socket.invoke('delete_room', 'room-1');
+    await started;
+    const replies: unknown[] = [];
+    const saving = saver.invoke('save_room', 'room-1', (reply: unknown) => replies.push(reply));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+    await Promise.all([saving, deleting]);
+    assert.deepEqual(replies, [{ success: false, error: 'Room not found' }]);
+    assert.equal(io.roomEmits.some(item => item.event === 'saved_room_added'), false);
   });
 
   it('updates posting schedules and keeps room_updated user-scoped', async () => {

@@ -211,6 +211,9 @@ const durableRoomAccessStubs = () => ({
   async removeSavedRoomForUser() {
     return true;
   },
+  async readRoomSaverClientIds() {
+    return [];
+  },
   async readSavedRoomsByUser() {
     return [room()];
   },
@@ -478,6 +481,7 @@ describe('CompositeRoomStore', () => {
       async readRoomsByUser(_clientId: string) { calls.push('durable.readRoomsByUser'); return [room()]; },
       async saveRoomForUser(_roomId: string, _clientId: string) { calls.push('durable.saveRoomForUser'); return room(); },
       async removeSavedRoomForUser(_roomId: string, _clientId: string) { calls.push('durable.removeSavedRoomForUser'); return true; },
+      async readRoomSaverClientIds(_roomId: string) { calls.push('durable.readRoomSaverClientIds'); return ['client-2']; },
       async readSavedRoomsByUser(_clientId: string) { calls.push('durable.readSavedRoomsByUser'); return [room()]; },
       async getRoomById(_roomId: string) { calls.push('durable.getRoomById'); return room(); },
       async updateRoomName(_roomId: string, _creatorId: string, _name: string) { calls.push('durable.updateRoomName'); return room({ name: 'Renamed' }); },
@@ -689,6 +693,7 @@ describe('CompositeRoomStore', () => {
     assert.deepEqual(await store.readRoomsByUser('client-1'), [room()]);
     assert.deepEqual(await store.saveRoomForUser('room-1', 'client-2'), room());
     assert.equal(await store.removeSavedRoomForUser('room-1', 'client-2'), true);
+    assert.deepEqual(await store.readRoomSaverClientIds('room-1'), ['client-2']);
     assert.deepEqual(await store.readSavedRoomsByUser('client-2'), [room()]);
     assert.deepEqual(await store.getRoomById('room-1'), room());
     assert.deepEqual(await store.updateRoomName('room-1', 'client-1', 'Renamed'), room({ name: 'Renamed' }));
@@ -795,6 +800,7 @@ describe('CompositeRoomStore', () => {
       'durable.readRoomsByUser',
       'durable.saveRoomForUser',
       'durable.removeSavedRoomForUser',
+      'durable.readRoomSaverClientIds',
       'durable.readSavedRoomsByUser',
       'durable.getRoomById',
       'durable.updateRoomName',

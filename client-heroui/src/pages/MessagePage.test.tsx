@@ -228,6 +228,10 @@ vi.mock('../utils/socket', () => ({
 }));
 
 vi.mock('../utils/messageHistoryCache', () => messageCacheMock);
+vi.mock('../utils/features', async () => {
+  const features = await vi.importActual<typeof import('../utils/features')>('../utils/features');
+  return { ...features, fetchFeatureFlags: async () => features.FALLBACK_FEATURE_FLAGS };
+});
 
 vi.mock('@heroui/use-theme', () => ({
   useTheme: () => ({ theme: 'light', setTheme: vi.fn() }),
@@ -328,7 +332,7 @@ vi.mock('../components/RoomJoinModal', async () => {
       handleConfirmJoin: (confirmed: boolean, password?: string) => void;
     }) => React.createElement(
       'div',
-      { 'data-testid': 'room-join-modal', 'data-room-id': roomToJoin.id },
+      { 'data-testid': 'room-join-modal', 'data-room-id': roomToJoin.id, 'data-password': String(!!roomToJoin.hasPassword) },
       React.createElement('button', {
         'data-testid': 'confirm-join',
         onClick: () => handleConfirmJoin(true, 'secret'),
@@ -359,6 +363,7 @@ vi.mock('../components/DesktopSidebar', async () => {
         'data-testid': 'desktop-sidebar',
         'data-room-ids': rooms.map(room => room.id).join(','),
         'data-saved-room-ids': savedRooms.map(room => room.id).join(','),
+        'data-saved-room-names': savedRooms.map(room => room.name).join(','),
       },
       React.createElement('button', {
         'data-testid': 'sidebar-select-room-1',
@@ -601,6 +606,75 @@ describe('MessagePage room session restore', () => {
     });
   });
 
+  it.each(['before', 'after'])('keeps joined metadata when the saved list arrives %s the join', async order => {
+    const old = room({ name: 'Previous', creatorId: 'someone-else', updatedAt: '2026-05-03T00:00:00Z' });
+    const recent = room({ id: 'room-2', name: 'Recent', lastActivityAt: '2026-05-04T00:00:00Z' });
+    const joined = { ...old, name: 'Renamed', updatedAt: '2026-05-05T00:00:00Z', lastActivityAt: '2026-05-05T00:00:00Z' };
+    let finishList!: () => void;
+    let finishJoin!: () => void;
+    socketApiMock.getSavedRoomsFromServer.mockImplementationOnce(() => new Promise(resolve => {
+      finishList = () => resolve([recent, old]);
+    }));
+    socketApiMock.joinRoom.mockImplementationOnce(() => new Promise(resolve => {
+      finishJoin = () => resolve({ room: joined, permissions: permissions() });
+    }));
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(old));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    renderPage();
+    await waitFor(() => expect(socketApiMock.joinRoom).toHaveBeenCalled());
+    if (order === 'before') await act(async () => finishList());
+    await act(async () => finishJoin());
+    if (order === 'after') await act(async () => finishList());
+    expect((await screen.findByTestId('chat-room-view')).textContent).toContain('Renamed');
+    const sidebar = screen.getByTestId('desktop-sidebar');
+    expect(sidebar.getAttribute('data-saved-room-names')).toBe('Renamed,Recent');
+    expect(sidebar.getAttribute('data-room-ids')).toBe('');
+  });
+
+  it('keeps the saved list in activity order after both the broadcast and save acknowledgement', async () => {
+    const recent = room({ id: 'room-2', name: 'Recent', lastActivityAt: '2026-05-04T00:00:00Z' });
+    socketApiMock.getSavedRoomsFromServer.mockResolvedValue([recent]);
+    socketApiMock.saveRoomToServer.mockImplementationOnce(async () => {
+      socketMock.trigger('saved_room_added', room());
+      return room();
+    });
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('chat-room-view').getAttribute('data-session-ready')).toBe('true'));
+    await act(async () => { fireEvent.click(screen.getByTestId('toggle-save-room')); });
+    expect(socketApiMock.saveRoomToServer).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('desktop-sidebar').getAttribute('data-saved-room-ids')).toBe('room-2,room-1');
+  });
+
+  it('keeps ownership on a stale room update but accepts a newer transfer', async () => {
+    const owned = room({ updatedAt: '2026-05-05T00:00:00Z' });
+    socketApiMock.getRoomsFromServer.mockResolvedValue([owned]);
+    await act(async () => { renderPage(); });
+    const list = screen.getByTestId('desktop-sidebar');
+    expect(list.getAttribute('data-room-ids')).toBe('room-1');
+    act(() => socketMock.trigger('room_updated', room({ creatorId: 'other', updatedAt: '2026-05-04T00:00:00Z' })));
+    expect(list.getAttribute('data-room-ids')).toBe('room-1');
+    act(() => socketMock.trigger('room_updated', room({ creatorId: 'other', updatedAt: '2026-05-06T00:00:00Z' })));
+    expect(list.getAttribute('data-room-ids')).toBe('');
+  });
+
+  it('does not revive a missing room from a late list snapshot after a failed restore', async () => {
+    let finish!: (value: Room[]) => void;
+    const pending = new Promise<Room[]>(resolve => { finish = resolve; });
+    socketApiMock.getRoomsFromServer.mockReturnValueOnce(pending);
+    socketApiMock.getSavedRoomsFromServer.mockReturnValueOnce(pending);
+    socketApiMock.joinRoom.mockRejectedValueOnce(new RoomSessionProtocolError('ROOM_NOT_FOUND', 'Room not found'));
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    renderPage();
+    await screen.findByText('errorRoomNoLongerExists');
+    await act(async () => finish([room()]));
+    const list = screen.getByTestId('desktop-sidebar');
+    expect(list.getAttribute('data-room-ids')).toBe('');
+    expect(list.getAttribute('data-saved-room-ids')).toBe('');
+  });
+
   it('refreshes list snapshots after the socket reconnects', async () => {
     renderPage();
     await waitFor(() => expect(socketApiMock.getRoomsFromServer).toHaveBeenCalledTimes(1));
@@ -750,6 +824,74 @@ describe('MessagePage room session restore', () => {
     await waitFor(() => expect(socketApiMock.getRoomById).toHaveBeenCalledWith('url-room-b'));
     expect((await screen.findByTestId('room-join-modal')).getAttribute('data-room-id')).toBe('url-room-b');
     expect(screen.getByTestId('chat-room-view').getAttribute('data-room-id')).toBe('room-1');
+  });
+
+  it.each([false, true])('reopens a rejected password prompt without persisting an unverified room (stored chat: %s)', async stored => {
+    const target = room({ id: 'url-room-a', creatorId: 'other', hasPassword: true });
+    const chatKey = 'roomtalk.chat.activeRoom.client-1';
+    if (stored) {
+      localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+      localStorage.setItem(chatKey, 'room-1');
+    }
+    socketApiMock.getRoomById.mockResolvedValueOnce(target);
+    socketApiMock.joinRoom.mockRejectedValueOnce(new RoomSessionProtocolError('ROOM_PASSWORD_REQUIRED_OR_INCORRECT', 'Incorrect password'));
+    renderPage(['/?room=url-room-a']);
+    await screen.findByTestId('room-join-modal');
+    await act(async () => { fireEvent.click(screen.getByTestId('confirm-join')); });
+    expect(localStorage.getItem('roomtalk_current_room')).toBe(stored ? JSON.stringify(room()) : null);
+    expect(localStorage.getItem(chatKey)).toBe(stored ? 'room-1' : null);
+    expect(screen.getByTestId('room-join-modal').getAttribute('data-password')).toBe('true');
+    expect(roomSessionMock.getSnapshot().roomId).toBeNull();
+    act(() => window.dispatchEvent(new Event('online')));
+    expect(socketApiMock.joinRoom).toHaveBeenCalledTimes(1);
+
+    socketApiMock.joinRoom.mockResolvedValueOnce({ room: target, permissions: permissions({ roomId: target.id }) });
+    fireEvent.click(screen.getByTestId('confirm-join'));
+    expect((await screen.findByTestId('chat-room-view')).getAttribute('data-room-id')).toBe(target.id);
+    expect(localStorage.getItem(chatKey)).toBe(target.id);
+    expect(socketApiMock.joinRoom).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a delayed password rejection replace a newer join prompt', async () => {
+    let rejectJoin!: (error: Error) => void;
+    socketApiMock.getRoomById.mockImplementation(async id => room({ id, creatorId: 'other', hasPassword: true }));
+    socketApiMock.joinRoom.mockImplementationOnce(() => new Promise((_, reject) => { rejectJoin = reject; }));
+    renderPage(['/?room=url-room-a']);
+    fireEvent.click(await screen.findByTestId('confirm-join'));
+    await waitFor(() => expect(socketApiMock.joinRoom).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('navigate-url-room-b'));
+    expect((await screen.findByTestId('room-join-modal')).getAttribute('data-room-id')).toBe('url-room-b');
+    await act(async () => rejectJoin(new RoomSessionProtocolError('ROOM_PASSWORD_REQUIRED_OR_INCORRECT', 'Incorrect password')));
+    expect(screen.getByTestId('room-join-modal').getAttribute('data-room-id')).toBe('url-room-b');
+  });
+
+  it('dismisses a removed room’s join prompt without interrupting the active chat', async () => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('chat-room-view').getAttribute('data-session-ready')).toBe('true'));
+    socketApiMock.getRoomById.mockResolvedValueOnce(room({ id: 'url-room-a', hasPassword: true }));
+    fireEvent.click(screen.getByTestId('navigate-url-room-a'));
+    expect((await screen.findByTestId('room-join-modal')).getAttribute('data-room-id')).toBe('url-room-a');
+    act(() => socketMock.trigger('room_removed', 'unrelated-room'));
+    expect(screen.getByTestId('room-join-modal')).toBeTruthy();
+    act(() => socketMock.trigger('room_removed', 'url-room-a'));
+    expect(screen.queryByTestId('room-join-modal')).toBeNull();
+    expect(screen.getByTestId('chat-room-view').getAttribute('data-room-id')).toBe('room-1');
+    expect(socketApiMock.leaveRoom).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('ignores a late lookup of a removed room (password required: %s)', async hasPassword => {
+    let finish!: () => void;
+    socketApiMock.getRoomById.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(room({ id: 'lookup-room-a', hasPassword }));
+    }));
+    renderPage();
+    fireEvent.click(await screen.findByTestId('lookup-room-a'));
+    act(() => socketMock.trigger('room_removed', 'lookup-room-a'));
+    await act(async () => finish());
+    expect(screen.queryByTestId('room-join-modal')).toBeNull();
+    expect(socketApiMock.joinRoom).not.toHaveBeenCalled();
   });
 
   it('keeps the newest manual room lookup when an older response arrives last', async () => {
@@ -1294,6 +1436,7 @@ describe('MessagePage room session restore', () => {
       expect(screen.getByTestId('chat-room-view').getAttribute('data-session-ready')).toBe('true');
     });
     expect((await screen.findByTestId('room-join-modal')).getAttribute('data-room-id')).toBe('room-2');
+    expect(screen.getByTestId('room-join-modal').getAttribute('data-password')).toBe('true');
     expect(await screen.findByText('Room password is required or incorrect')).toBeTruthy();
   });
 

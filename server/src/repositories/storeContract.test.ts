@@ -1292,6 +1292,13 @@ class StatefulPostgresPool implements PostgresPool, PostgresClient {
       return { rows: [room] as T[], rowCount: 1 };
     }
 
+    if (/SELECT client_id FROM room_saves WHERE room_id = \$1/.test(compactSql)) {
+      const rows = [...this.roomSaves]
+        .filter(([, saves]) => saves.has(String(params[0])))
+        .map(([client_id]) => ({ client_id }));
+      return { rows: rows as T[], rowCount: rows.length };
+    }
+
     if (/DELETE FROM room_saves WHERE room_id = \$1 AND client_id = \$2/.test(compactSql)) {
       const roomId = String(params[0]);
       const clientId = String(params[1]);
@@ -1741,9 +1748,11 @@ for (const [storeName, createFixture] of storeFactories) {
 
       assert.deepEqual(stripRoomStamp(await store.saveRoomForUser(initialRoom.id, 'client-2', '2026-05-03T00:02:00.000Z')), initialRoom);
       assert.deepEqual((await store.readSavedRoomsByUser('client-2')).map(item => item.id), [initialRoom.id]);
+      assert.deepEqual(await store.readRoomSaverClientIds(initialRoom.id), ['client-2']);
       assert.deepEqual((await store.readRoomsByUser('client-2')).map(item => item.id), []);
       assert.equal(await store.removeSavedRoomForUser(initialRoom.id, 'client-2'), true);
       assert.deepEqual(await store.readSavedRoomsByUser('client-2'), []);
+      assert.deepEqual(await store.readRoomSaverClientIds(initialRoom.id), []);
     });
 
     it('preserves media asset metadata without storing binary media payload in messages', async () => {
