@@ -1171,6 +1171,44 @@ describe('MessageList optimistic messages', () => {
     });
   });
 
+  it('honors scrolling away before the initial bottom scroll runs, but follows an explicit send', async () => {
+    vi.useFakeTimers();
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++nextId, callback);
+      return nextId;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    const flushFrame = () => act(() => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach(callback => callback(0));
+    });
+
+    const ref = createRef<MessageListHandle>();
+    render(<MessageList ref={ref} roomId="room-1" />);
+    const container = screen.getByTestId('message-list-scroll');
+    const scrollTo = vi.fn();
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 2000 });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(container, 'scrollTo', { configurable: true, value: scrollTo });
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'latest' })], snapshotSeq: 1, hasMore: false, mode: 'replace',
+    });
+    expect(screen.getByTestId('message-item')).toBeTruthy();
+    container.scrollTop = 400;
+    fireEvent.scroll(container);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(scrollTo).not.toHaveBeenCalled();
+    flushFrame();
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    act(() => ref.current?.addOptimisticMessage(message({ id: 'mine', deliveryStatus: 'pending' })));
+    flushFrame();
+    expect(scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'auto' });
+  });
+
   it('keeps the room entry view pinned to the bottom when message content grows', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     const observedElements: Element[] = [];

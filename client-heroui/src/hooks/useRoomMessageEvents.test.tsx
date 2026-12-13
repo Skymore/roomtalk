@@ -175,13 +175,11 @@ const Harness = ({
   const [isLoading, setIsLoading] = useState(false);
   const [, setIsLoadingMore] = useState(false);
   const [sessionCostUsd, setSessionCostUsd] = useState<number | null>(null);
-  const [, setShowScrollButton] = useState(false);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
   const getCurrentAgentTurns = useCallback(() => turnsRef.current, []);
   const localRequestHistoryRef = useRef<RoomMessageHistoryRequest | null>(null);
   const requestHistoryRef = externalRequestHistoryRef || localRequestHistoryRef;
-  const scrollToBottom = useCallback(noop, []);
 
   useRoomMessageEvents({
     roomId,
@@ -196,8 +194,6 @@ const Harness = ({
     setLastAppliedSeq,
     setOldestMessageId,
     setSessionCostUsd,
-    setShowScrollButton,
-    scrollToBottom,
     closeDeleteModal,
     closeEditModal,
     messageToDeleteId,

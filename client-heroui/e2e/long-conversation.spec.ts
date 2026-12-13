@@ -12,8 +12,11 @@ test('preserves the reading position while loading history and receiving new mes
   }
   await openRoomsPage(page);
   await openRoomFromCard(page, room);
-  await expectMessage(page, 'History 239').toBeVisible();
+  await expectMessage(page, 'History 239').toBeInViewport();
   const scroll = page.getByTestId('message-list-scroll');
+  await expect.poll(() => scroll.evaluate(element => (
+    Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop)
+  ))).toBeLessThan(2);
   const items = page.getByTestId('message-item');
   const initialCount = await items.count();
   const anchor = await items.first().getAttribute('data-message-id');

@@ -47,8 +47,6 @@ interface UseRoomMessageEventsArgs {
   setLastAppliedSeq: Dispatch<SetStateAction<number>>;
   setOldestMessageId: Dispatch<SetStateAction<string | undefined>>;
   setSessionCostUsd: Dispatch<SetStateAction<number | null>>;
-  setShowScrollButton: Dispatch<SetStateAction<boolean>>;
-  scrollToBottom: (behavior?: ScrollBehavior) => void;
   closeDeleteModal: () => void;
   closeEditModal: () => void;
   messageToDeleteId?: string;
@@ -257,8 +255,6 @@ export const useRoomMessageEvents = ({
   setLastAppliedSeq,
   setOldestMessageId,
   setSessionCostUsd,
-  setShowScrollButton,
-  scrollToBottom,
   closeDeleteModal,
   closeEditModal,
   messageToDeleteId,
@@ -287,7 +283,6 @@ export const useRoomMessageEvents = ({
 
   useEffect(() => {
     let cancelled = false;
-    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
     let replayRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let replayRetryAttempt = 0;
     let requestSequence = 0;
@@ -305,7 +300,6 @@ export const useRoomMessageEvents = ({
 
     setSessionCostUsd(null);
     setAgentTurns([]);
-    setShowScrollButton(false);
     closeDeleteModal();
     closeEditModal();
 
@@ -339,13 +333,6 @@ export const useRoomMessageEvents = ({
     const setOldest = (value?: string) => {
       oldestMessageId = value;
       setOldestMessageId(value);
-    };
-    const scheduleScroll = () => {
-      if (scrollTimer) clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(() => {
-        scrollTimer = null;
-        scrollToBottom('auto');
-      }, 0);
     };
     const clearReplayRetry = () => {
       replayRetryAttempt = 0;
@@ -479,7 +466,7 @@ export const useRoomMessageEvents = ({
       return nextMessages;
     };
 
-    const applySnapshot = (snapshot: RoomSnapshotPayload, background = false) => {
+    const applySnapshot = (snapshot: RoomSnapshotPayload) => {
       onRoomUpdated?.(snapshot.room);
       clearResolvedUnpersistedAIErrors(snapshot.messages);
       if (snapshot.mode === 'prepend') {
@@ -513,10 +500,6 @@ export const useRoomMessageEvents = ({
       setAgentTurns(nextTurns);
       cacheWindow(nextMessages, nextTurns, snapshot.snapshotSeq, snapshot.hasMore, snapshot.oldestMessageId);
       setIsLoading(false);
-      if (!background) {
-        setShowScrollButton(false);
-        scheduleScroll();
-      }
     };
 
     const loadSnapshot = async (options: {
@@ -553,7 +536,7 @@ export const useRoomMessageEvents = ({
         });
         if (cancelled || !syncState.isSnapshotCurrent(snapshotToken)) return false;
         clearReplayRetry();
-        applySnapshot(snapshot, options.background);
+        applySnapshot(snapshot);
         return true;
       } catch (error) {
         if (error instanceof SocketRequestError && error.code === 'PAGINATION_BOUNDARY_EXPIRED') {
@@ -879,7 +862,6 @@ export const useRoomMessageEvents = ({
       setHasMoreMessages(hasMoreMessages);
       setOldestMessageId(oldestMessageId);
       setIsLoading(false);
-      scheduleScroll();
       if (cacheHasTerminalToolGap) {
         logRoomMessageDiagnostic('cached-terminal-tool-result-gap', { roomId, source: 'memory' });
         void clearCachedRoomMessageWindow(roomId);
@@ -908,7 +890,6 @@ export const useRoomMessageEvents = ({
           setHasMoreMessages(hasMoreMessages);
           setOldestMessageId(oldestMessageId);
           setIsLoading(false);
-          scheduleScroll();
           if (cacheHasTerminalToolGap) {
             logRoomMessageDiagnostic('cached-terminal-tool-result-gap', { roomId, source: 'persistent' });
             void clearCachedRoomMessageWindow(roomId);
@@ -1152,7 +1133,6 @@ export const useRoomMessageEvents = ({
     return () => {
       cancelled = true;
       clearTimeout(loadingTimeout);
-      if (scrollTimer) clearTimeout(scrollTimer);
       if (replayRetryTimer) clearTimeout(replayRetryTimer);
       pendingAIEvents.clear();
       transientStreamGate.clear();
@@ -1184,8 +1164,6 @@ export const useRoomMessageEvents = ({
     setLastAppliedSeq,
     setOldestMessageId,
     setSessionCostUsd,
-    setShowScrollButton,
-    scrollToBottom,
     closeDeleteModal,
     closeEditModal,
     onAIStreamSettled,

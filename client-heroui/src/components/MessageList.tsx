@@ -431,15 +431,17 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
 
     pendingScrollFrameRef.current = requestAnimationFrame(() => {
       pendingScrollFrameRef.current = null;
-      scrollToBottom(behavior);
+      // The reader may have scrolled up since the layout or resize event.
+      if (isNearBottomRef.current) scrollToBottom(behavior);
     });
   }, [scrollToBottom]);
 
   useImperativeHandle(ref, () => ({
     scrollToBottom,
     addOptimisticMessage: (message: Message) => {
+      readingAnchorRef.current = null;
+      isNearBottomRef.current = true;
       updateMessages(prev => addOptimisticMessage(prev, message));
-      scheduleScrollToBottom('auto');
     },
     replaceOptimisticMessage: (clientMessageId: string, savedMessage: Message) => {
       updateMessages(prev => replaceOptimisticMessage(prev, clientMessageId, savedMessage));
@@ -447,7 +449,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     markOptimisticMessageFailed: (clientMessageId: string, error?: string) => {
       updateMessages(prev => markOptimisticMessageFailed(prev, clientMessageId, error));
     },
-  }), [scheduleScrollToBottom, scrollToBottom, updateMessages]);
+  }), [scrollToBottom, updateMessages]);
 
   const captureReadingAnchor = useCallback((container: HTMLDivElement) => {
     const timeline = timelineRef.current;
@@ -1110,8 +1112,6 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     setLastAppliedSeq,
     setOldestMessageId,
     setSessionCostUsd,
-    setShowScrollButton,
-    scrollToBottom,
     closeDeleteModal: handleCloseDeleteModal,
     closeEditModal: handleCloseEditModal,
     messageToDeleteId: messageToDelete?.id,
