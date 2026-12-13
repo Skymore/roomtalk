@@ -59,11 +59,14 @@ interface UseRoomMessageEventsArgs {
   requestHistoryRef: MutableRefObject<RoomMessageHistoryRequest | null>;
 }
 
-export type RoomMessageHistoryRequest = (options?: {
+interface HistoryRequestOptions {
   beforeMessageId?: string;
   limit?: number;
   reason?: string;
-}) => Promise<void>;
+  onPageError?: () => void;
+}
+
+export type RoomMessageHistoryRequest = (options?: HistoryRequestOptions) => Promise<void>;
 
 const hasTerminalTurnToolResultGap = (messages: Message[], turns: RoomAgentTurn[]) => {
   const terminalTurnIds = new Set(turns
@@ -518,12 +521,7 @@ export const useRoomMessageEvents = ({
       setIsLoading(false);
     };
 
-    const loadSnapshot = async (options: {
-      beforeMessageId?: string;
-      limit?: number;
-      reason?: string;
-      background?: boolean;
-    } = {}) => {
+    const loadSnapshot = async (options: HistoryRequestOptions & { background?: boolean } = {}) => {
       const mode = options.beforeMessageId ? 'prepend' : 'replace';
       const snapshotToken = syncState.beginSnapshot(mode);
       if (!snapshotToken) return false;
@@ -571,6 +569,7 @@ export const useRoomMessageEvents = ({
         }
         setIsLoading(false);
         setIsLoadingMore(false);
+        if (mode === 'prepend') options.onPageError?.();
         logRoomMessageDiagnostic('snapshot-request-failed', {
           requestId,
           roomId,

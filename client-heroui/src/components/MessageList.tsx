@@ -239,6 +239,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   ));
   const [isLoading, setIsLoading] = useState(() => !readMemoryRoomMessageWindow(roomId));
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [failedCursor, setFailedCursor] = useState<string>();
   const [hasMoreMessages, setHasMoreMessages] = useState(() => readMemoryRoomMessageWindow(roomId)?.hasMore ?? false);
   const [, setLastAppliedSeq] = useState(() => readMemoryRoomMessageWindow(roomId)?.lastAppliedSeq ?? 0);
   const [oldestMessageId, setOldestMessageId] = useState<string | undefined>(() => readMemoryRoomMessageWindow(roomId)?.oldestMessageId);
@@ -478,24 +479,31 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
   }, []);
 
-  const handleLoadMore = useCallback(() => {
+  const historyCursor = hasMoreMessages && messages.length ? oldestMessageId || messages[0].id : undefined;
+  const historyPageFailed = Boolean(historyCursor && historyCursor === failedCursor);
+  const handleLoadMore = useCallback((retry = false) => {
     const requestHistory = requestHistoryRef.current;
-    if (!requestHistory || !roomSessionReadyRef.current || loadMoreInFlightRef.current || isLoadingMore || !hasMoreMessages || messages.length === 0) {
-      return;
-    }
+    if (!requestHistory || !isRoomSessionReady || loadMoreInFlightRef.current || isLoadingMore || !historyCursor) return;
+    if (historyPageFailed && !retry) return;
 
     loadMoreInFlightRef.current = true;
+    setFailedCursor(undefined);
 
     const container = containerRef.current;
     if (container && !isNearBottomRef.current) captureReadingAnchor(container);
 
     setIsLoadingMore(true);
     void requestHistory({
-      beforeMessageId: oldestMessageId || messages[0].id,
+      beforeMessageId: historyCursor,
       limit: LOAD_MORE_MESSAGE_COUNT,
       reason: 'pagination',
+      // A visible sentinel would otherwise retry this same failed page on every reattachment.
+      onPageError: () => {
+        loadMoreInFlightRef.current = false;
+        setFailedCursor(historyCursor);
+      },
     });
-  }, [captureReadingAnchor, hasMoreMessages, isLoadingMore, messages, oldestMessageId]);
+  }, [captureReadingAnchor, historyCursor, historyPageFailed, isLoadingMore, isRoomSessionReady]);
 
   useEffect(() => {
     if (!isLoadingMore) {
@@ -1086,6 +1094,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   const handleRefreshAI = useCallback(async (messageId: string) => {
     if (!retainedRoomAccessRef.current || retryingAIRef.current.has(messageId)) return;
     retryingAIRef.current.add(messageId);
+    const initialScrollTop = containerRef.current?.scrollTop;
     try {
       await ensureRoomOperationReady();
       if (getMessageById(messagesRef.current, messageId)?.roomId !== roomId) return;
@@ -1107,7 +1116,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       clearTimeout(retryScrollTimerRef.current);
     }
     retryScrollTimerRef.current = setTimeout(() => {
-      scrollToBottom('smooth');
+      // A delayed acknowledgement must not override a scroll or quote jump.
+      if (containerRef.current?.scrollTop === initialScrollTop || isNearBottomRef.current) scrollToBottom('smooth');
       retryScrollTimerRef.current = null;
     }, 100);
   }, [ensureRoomOperationReady, roomId, scrollToBottom, getAIRequestSettingsForRoom, notifyActionError, t]);
@@ -1396,6 +1406,17 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
                 role={isLoadingMore ? 'status' : undefined}
                 aria-live="polite"
               >
+                {historyPageFailed && (
+                  <button
+                    type="button"
+                    disabled={!isRoomSessionReady}
+                    className="inline-flex min-h-9 items-center gap-1.5 px-3 text-sm text-default-600"
+                    onClick={() => handleLoadMore(true)}
+                  >
+                    <Icon icon="lucide:refresh-cw" className="h-4 w-4" />
+                    {t('loadMoreHistory')}
+                  </button>
+                )}
                 {isLoadingMore && (
                   <>
                     <Icon icon="lucide:loader-circle" className="mr-1.5 h-4 w-4 animate-spin text-[#c96442] dark:text-[#d97757]" />

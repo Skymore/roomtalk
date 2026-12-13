@@ -1158,6 +1158,80 @@ describe('MessageList optimistic messages', () => {
     return { container, original, layout };
   };
 
+  it('waits for an explicit retry after a failed older page while the sentinel stays visible', async () => {
+    const observed: Array<() => void> = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        observed.push(() => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+      }
+      disconnect() {}
+    });
+    const { container } = await renderQuotedConversation(true);
+    let fail!: (error: Error) => void;
+    socketMock.requestHistory.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    await act(async () => observed.at(-1)!());
+    expect(socketMock.requestHistory).toHaveBeenCalledTimes(2);
+    const beforeFailure = observed.length;
+    await act(async () => fail(new Error('offline')));
+    // A new observer gets one initial callback even if the reader did not move.
+    if (observed.length > beforeFailure) await act(async () => observed.at(-1)!());
+    container.scrollTop = 12;
+    fireEvent.scroll(container);
+    await act(async () => {});
+    expect(socketMock.requestHistory).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'loadMoreHistory' }));
+    await waitFor(() => expect(socketMock.requestHistory).toHaveBeenCalledTimes(3));
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'older', position: 1, content: 'recovered' })], snapshotSeq: 3,
+      hasMore: false, oldestMessageId: 'older', mode: 'prepend',
+    });
+    expect(screen.getByText('recovered')).toBeTruthy();
+  });
+
+  it('does not reattach the history sentinel on each streamed chunk', async () => {
+    const observe = vi.fn();
+    vi.stubGlobal('IntersectionObserver', class {
+      observe = observe;
+      disconnect() {}
+    });
+    render(<MessageList roomId="room-1" />);
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'answer', position: 2, messageType: 'ai', status: 'streaming', content: '' })],
+      snapshotSeq: 2, hasMore: true, oldestMessageId: 'answer', mode: 'replace',
+    });
+    expect(observe).toHaveBeenCalledTimes(1);
+    for (const chunk of ['a', 'b', 'c']) {
+      act(() => socketMock.trigger('ai_chunk', { roomId: 'room-1', messageId: 'answer', chunk }));
+    }
+    expect(screen.getByText('abc')).toBeTruthy();
+    expect(observe).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['read earlier', 'stay put'])('respects reader intent during a pending AI retry: %s', async intent => {
+    render(<MessageList roomId="room-1" />);
+    await resolveNextHistory({
+      roomId: 'room-1', messages: [message({ id: 'answer', position: 2, messageType: 'ai', content: 'answer' })],
+      snapshotSeq: 2, hasMore: false, oldestMessageId: 'answer', mode: 'replace',
+    });
+    const container = screen.getByTestId('message-list-scroll');
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 2000 });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+    let ack!: () => void;
+    requestAIResponseMock.mockImplementationOnce(() => new Promise<void>(resolve => { ack = resolve; }));
+    container.scrollTop = 780;
+    fireEvent.scroll(container);
+    await act(async () => { fireEvent.click(screen.getByText('retry-answer')); });
+    if (intent === 'read earlier') {
+      container.scrollTop = 480;
+      fireEvent.scroll(container);
+    }
+    vi.useFakeTimers();
+    await act(async () => ack());
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(container.scrollTop).toBe(intent === 'read earlier' ? 480 : 2000);
+  });
+
   it('keeps following a short room when a quote jump cannot move the viewport', async () => {
     const { container, original, layout } = await renderQuotedConversation(false);
     fireEvent.click(screen.getByText('jump-reply'));
