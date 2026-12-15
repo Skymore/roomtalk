@@ -80,7 +80,7 @@ test('groups consecutive messages and jumps back to a manually quoted message on
 test('long press opens the menu and dragging the same touch selects only that text', async ({ page, context, request }) => {
   const clientId = await seedClient(context);
   const room = await createRoomViaApi(request, clientId, shortName('mobile-select'));
-  await postMessageViaApi(request, room.id, clientId, '今天一起去打球怎么样');
+  await postMessageViaApi(request, room.id, clientId, '今天一起去打球怎么样。');
   await openRoomsPage(page);
   await openRoomFromCard(page, room);
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
@@ -147,7 +147,14 @@ test('long press opens the menu and dragging the same touch selects only that te
   await menu.getByRole('menuitem', { name: 'Select all' }).tap();
   await expect(items).toHaveText(['Copy', 'Read aloud']);
   await menu.getByRole('menuitem', { name: 'Copy', exact: true }).tap();
-  await expect(page.locator('body')).toHaveAttribute('data-copied', '今天一起去打球怎么样');
+  await expect(page.locator('body')).toHaveAttribute('data-copied', '今天一起去打球怎么样。');
+
+  await touch('touchstart', 10);
+  await expect(menu).toBeVisible();
+  await touch('touchend', 10);
+  await menu.getByRole('menuitem', { name: 'Select text' }).tap();
+  await menu.getByRole('menuitem', { name: 'Read aloud' }).tap();
+  await expect(page.locator('body')).toHaveAttribute('data-spoken', /样$/);
 });
 
 test('keeps room notification preferences across a mobile reload', async ({ page, context, request }) => {

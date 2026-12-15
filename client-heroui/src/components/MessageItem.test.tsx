@@ -297,10 +297,18 @@ describe('MessageItem replies', () => {
     openMenu();
     fireEvent.click(await screen.findByText('readAloud'));
     expect(synthesis.speak).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('readAloudStarting')).toBeTruthy();
+    act(() => synthesis.speak.mock.calls[0][0].onstart());
+    expect(screen.getByText('readAloudPlaying')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'stopReadingAloud' }));
+    expect(screen.queryByText('readAloudPlaying')).toBeNull();
+    expect(synthesis.cancel).toHaveBeenCalledTimes(1);
+    openMenu();
+    fireEvent.click(action('readAloud'));
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     openMenu();
     fireEvent.click(await screen.findByText('stopReadingAloud'));
-    expect(synthesis.cancel).toHaveBeenCalledTimes(1);
+    expect(synthesis.cancel).toHaveBeenCalledTimes(2);
   });
 
   it('renders the referenced sticker image', () => {

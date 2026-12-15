@@ -6,6 +6,7 @@ import { getMessageSpeechParts, getMessageSpeechText } from '../utils/messageSpe
 class Utterance {
   lang = '';
   voice: unknown = null;
+  onstart: (() => void) | null = null;
   onend: (() => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
   constructor(public text: string) {}
@@ -28,6 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -52,15 +54,52 @@ describe('message read aloud', () => {
     expect(parts.every(part => part.text.length <= 181)).toBe(true);
   });
 
-  it('speaks with matching voices and resets when playback ends', () => {
+  it('waits for a real start event and respects the system voice for each language', () => {
     const { result } = renderHook(() => useMessageSpeech('one', '你好。Hello.'));
     act(() => result.current.toggleSpeech());
-    expect(result.current.isSpeaking).toBe(true);
+    expect(result.current.status).toBe('starting');
     const utterances = synthesis.speak.mock.calls.map(call => call[0] as Utterance);
-    expect(utterances.map(part => [part.lang, part.voice])).toEqual([['zh-CN', chinese], ['en-US', english]]);
+    expect(utterances.map(part => [part.lang, part.voice])).toEqual([['zh-CN', null], ['en-US', null]]);
+    act(() => utterances[0].onstart?.());
+    expect(result.current.status).toBe('speaking');
+    act(() => utterances[0].onend?.());
+    act(() => utterances[1].onstart?.());
     act(() => utterances[1].onend?.());
-    expect(result.current.isSpeaking).toBe(false);
+    expect(result.current.status).toBe('idle');
     expect(result.current.error).toBeNull();
+  });
+
+  it('releases an unstarted selection and ignores late events after retry', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useMessageSpeech('one', 'Entire reply.'));
+    act(() => result.current.toggleSpeech('selection'));
+    const old = synthesis.speak.mock.calls[0][0];
+    expect(old.text).toBe('selection');
+    act(() => vi.advanceTimersByTime(8000));
+    expect(result.current.status).toBe('idle');
+    expect(result.current.error).toBe('timeout');
+    expect(synthesis.cancel).toHaveBeenCalledOnce();
+    act(() => result.current.toggleSpeech());
+    act(() => old.onstart?.());
+    expect(result.current.status).toBe('starting');
+    act(() => synthesis.speak.mock.calls[1][0].onstart?.());
+    act(() => vi.advanceTimersByTime(10000));
+    expect(result.current.status).toBe('speaking');
+    expect(result.current.error).toBeNull();
+  });
+
+  it('resumes a paused queue and detects a stalled second sentence', () => {
+    vi.useFakeTimers();
+    const resume = vi.fn();
+    vi.stubGlobal('speechSynthesis', { ...synthesis, paused: true, resume });
+    const { result } = renderHook(() => useMessageSpeech('one', 'First. Second.'));
+    act(() => result.current.toggleSpeech());
+    expect(resume).toHaveBeenCalledOnce();
+    act(() => synthesis.speak.mock.calls[0][0].onstart?.());
+    act(() => synthesis.speak.mock.calls[0][0].onend?.());
+    act(() => vi.advanceTimersByTime(8000));
+    expect(result.current.error).toBe('timeout');
+    expect(result.current.status).toBe('idle');
   });
 
   it('stops the previous reply and ignores its late completion/error events', () => {
@@ -69,18 +108,18 @@ describe('message read aloud', () => {
     act(() => first.result.current.toggleSpeech());
     const oldUtterance = synthesis.speak.mock.calls[0][0] as Utterance;
     act(() => second.result.current.toggleSpeech());
-    expect(first.result.current.isSpeaking).toBe(false);
-    expect(second.result.current.isSpeaking).toBe(true);
+    expect(first.result.current.status).toBe('idle');
+    expect(second.result.current.status).toBe('starting');
     act(() => {
       oldUtterance.onend?.();
       oldUtterance.onerror?.({ error: 'interrupted' });
     });
-    expect(second.result.current.isSpeaking).toBe(true);
+    expect(second.result.current.status).toBe('starting');
     expect(first.result.current.error).toBeNull();
     first.unmount();
-    expect(second.result.current.isSpeaking).toBe(true);
+    expect(second.result.current.status).toBe('starting');
     act(() => second.result.current.toggleSpeech());
-    expect(second.result.current.isSpeaking).toBe(false);
+    expect(second.result.current.status).toBe('idle');
     expect(synthesis.cancel).toHaveBeenCalledTimes(2);
   });
 
@@ -90,7 +129,7 @@ describe('message read aloud', () => {
     });
     act(() => result.current.toggleSpeech());
     rerender({ content: 'Edited.' });
-    expect(result.current.isSpeaking).toBe(false);
+    expect(result.current.status).toBe('idle');
     act(() => result.current.toggleSpeech());
     unmount();
     expect(synthesis.cancel).toHaveBeenCalledTimes(2);
@@ -110,7 +149,7 @@ describe('message read aloud', () => {
     expect(empty.result.current.error).toBe('empty');
     act(() => result.current.toggleSpeech());
     act(() => (synthesis.speak.mock.calls[0][0] as Utterance).onerror?.({ error: 'language-unavailable' }));
-    expect(result.current.isSpeaking).toBe(false);
+    expect(result.current.status).toBe('idle');
     expect(result.current.error).toBe('failed');
   });
 

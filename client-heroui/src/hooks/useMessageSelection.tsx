@@ -24,7 +24,16 @@ function selectionAt({ element, touch, x, y }: MessageAnchor) {
   start.setStart(node, offset);
   start.collapse(true);
   const word = start.cloneRange();
-  const part = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(node.data).containing(Math.min(offset, node.length - 1));
+  const words = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(node.data);
+  let part = words.containing(Math.min(offset, node.length - 1));
+  // A caret at the trailing edge of a word can land on its punctuation.
+  // Snap only automatic selection. Dragging still uses the exact caret.
+  if (part && /^[\p{P}\s]+$/u.test(part.segment)) {
+    const before = words.containing(part.index - 1);
+    const after = words.containing(part.index + part.segment.length);
+    if (before?.isWordLike) part = before;
+    else if (after?.isWordLike) part = after;
+  }
   if (part?.segment.trim()) {
     word.setStart(node, part.index);
     word.setEnd(node, part.index + part.segment.length);

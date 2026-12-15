@@ -20,6 +20,7 @@ import { clientId, getAudioTranscription, getMediaDownloadUrl, requestAudioTrans
 import { formatPercentage, formatTime, formatUsdCost } from "../utils/formatters";
 import { A2UIActionEvent, AudioTranscription, Message, MessageMediaAsset, MessageReactionType, RoomMemberRole, RoomPermissions } from "../utils/types";
 import { useTranslation } from "react-i18next";
+import { createPortal } from "react-dom";
 import { useIsTouchDevice } from "../hooks/useIsTouchDevice";
 import { useMessageSpeech } from "../hooks/useMessageSpeech";
 import { useCachedMedia } from "../hooks/useCachedMedia";
@@ -376,6 +377,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   const isText = message.messageType === "text";
   const isStreaming = isAI && message.status === 'streaming';
   const speech = useMessageSpeech(message.id, message.content);
+  const speechActive = speech.status !== 'idle';
   const isPending = message.deliveryStatus === 'pending';
   const isFailed = message.deliveryStatus === 'failed';
   // A temporary message ID cannot be resolved by the server as a quote.
@@ -1231,8 +1233,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     if (canEditMessage) actions.push({ label: t('edit'), icon: Pencil, run: () => onStartEdit?.(message.id) });
     if (showsDeliveryRetry) actions.push({ label: t('retry'), icon: RotateCcw, run: () => onRetryDelivery?.(message), disabled: roomPermissions?.canPost !== true });
     if (isAI && !isStreaming && onRefreshAI) actions.push({ label: t('retry'), icon: RefreshCw, run: handleRefreshAIClick });
-    if (speech.isSpeaking || (isAI && !isStreaming && message.content.trim())) {
-      actions.push({ label: t(speech.isSpeaking ? 'stopReadingAloud' : 'readAloud'), icon: speech.isSpeaking ? Square : Volume2, run: speech.toggleSpeech });
+    if (speechActive || (isAI && !isStreaming && message.content.trim())) {
+      actions.push({ label: t(speechActive ? 'stopReadingAloud' : 'readAloud'), icon: speechActive ? Square : Volume2, run: speech.toggleSpeech });
     }
     if ((isText || isAI) && message.content.trim()) {
       const body = menu.anchor.element;
@@ -1445,13 +1447,12 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
             </>
           )}
         </div>
-        {(messageDetails || (isMine && isQueuedInput) || likeCount > 0 || dislikeCount > 0 || speech.error) && (
+        {(messageDetails || (isMine && isQueuedInput) || likeCount > 0 || dislikeCount > 0) && (
           <div className="mt-1 flex max-w-full flex-wrap items-center gap-2 text-xs text-[#6b6963] dark:text-[#b0aea5]">
             {isMine && isQueuedInput && <span>{t(queuedInput?.state === 'steering' ? 'codeAgentSteeringConversation' : 'codeAgentQueued')}</span>}
             {messageDetails && <span className={isFailed ? 'text-danger' : undefined}>{messageDetails}</span>}
             {likeCount > 0 && <span data-testid={`message-reaction-like-${message.id}`} aria-label={`${t('like')} ${likeCount}`} className={`inline-flex items-center gap-1 ${liked ? 'text-[#ba5535]' : ''}`}><ThumbsUp size={13} />{likeCount}</span>}
             {dislikeCount > 0 && <span data-testid={`message-reaction-dislike-${message.id}`} aria-label={`${t('dislike')} ${dislikeCount}`} className={`inline-flex items-center gap-1 ${disliked ? 'text-[#ba5535]' : ''}`}><ThumbsDown size={13} />{dislikeCount}</span>}
-            {speech.error && <span role="alert" className="text-danger">{t(`readAloudError_${speech.error}`)}</span>}
           </div>
         )}
         {copyStatus !== 'idle' && (
@@ -1460,6 +1461,27 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
           </span>
         )}
       </div>
+      {!menu.anchor && (speechActive || speech.error) && createPortal(
+        <div className="fixed left-1/2 top-[max(0.5rem,env(safe-area-inset-top))] z-[9990] flex min-h-11 w-max max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-2xl bg-[#373737] pl-4 text-sm text-white shadow-lg">
+          {speech.error ? (
+            <span role="alert" className="py-2">{t(`readAloudError_${speech.error}`)}</span>
+          ) : (
+            <span role="status" className="flex items-center gap-2">
+              {speech.status === 'starting' ? <LoaderCircle size={16} className="animate-spin" /> : <Volume2 size={16} />}
+              {t(speech.status === 'starting' ? 'readAloudStarting' : 'readAloudPlaying')}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-label={t(speech.error ? 'close' : 'stopReadingAloud')}
+            className="flex size-11 shrink-0 items-center justify-center rounded-2xl hover:bg-white/10"
+            onClick={() => speech.error ? speech.dismissError() : speech.toggleSpeech()}
+          >
+            {speech.error ? <Icon icon="lucide:x" width={18} /> : <Square size={14} fill="currentColor" />}
+          </button>
+        </div>,
+        document.body,
+      )}
       {menu.anchor && actions.length > 0 && (
         <MessageActionMenu
           anchor={menu.anchor}
