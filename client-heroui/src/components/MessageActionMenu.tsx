@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMessageSelection } from '../hooks/useMessageSelection';
 import { createPortal } from 'react-dom';
@@ -48,6 +48,10 @@ export function MessageActionMenu({ anchor, actions, label, details, onCopyText,
   ] : null;
   const panel = useRef<HTMLDivElement>(null);
   const columns = textActions?.length ?? Math.min(5, actions.length > 5 ? Math.ceil(actions.length / 2) : actions.length);
+
+  // Chromium loads voices asynchronously on the first request. Start before
+  // the tap so speak() can still run within the user's activation.
+  useEffect(() => { window.speechSynthesis?.getVoices?.(); }, []);
 
   useLayoutEffect(() => {
     const menu = panel.current!;

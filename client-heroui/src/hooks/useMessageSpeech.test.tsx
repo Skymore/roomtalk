@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lastChatSpeech, useMessageSpeech } from './useMessageSpeech';
 import { getMessageSpeechParts, getMessageSpeechText } from '../utils/messageSpeech';
+import { saveVoiceId } from '../utils/speechVoices';
 
 class Utterance {
   lang = '';
@@ -29,6 +30,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  saveVoiceId('zh', '');
+  saveVoiceId('en', '');
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -88,6 +91,33 @@ describe('message read aloud', () => {
     act(() => utterances[1].onend?.());
     expect(result.current.status).toBe('idle');
     expect(result.current.error).toBeNull();
+  });
+
+  it('uses the confirmed local voice for its language only, including selections', () => {
+    const zh = { lang: 'zh-TW', name: 'Local', localService: true, voiceURI: 'zh-one' };
+    const en = { ...english, localService: false, voiceURI: 'remote' };
+    synthesis.getVoices.mockReturnValue([zh, en]);
+    saveVoiceId('zh', zh.voiceURI);
+    saveVoiceId('en', en.voiceURI);
+    const { result } = renderHook(() => useMessageSpeech('one', 'Text'));
+    act(() => result.current.toggleSpeech('你好。Hello.'));
+    expect(synthesis.speak.mock.calls[0][0]).toMatchObject({ lang: 'zh-TW', voice: zh });
+    expect(synthesis.speak.mock.calls[1][0]).toMatchObject({ lang: 'en-US', voice: null });
+    synthesis.getVoices.mockReturnValue([]);
+    act(() => result.current.toggleSpeech('再见。'));
+    expect(synthesis.speak.mock.calls[2][0]).toMatchObject({ lang: 'zh-CN', voice: null });
+  });
+
+  it('previews the system default without replacing the saved chat voice', () => {
+    const zh = { ...chinese, localService: true, voiceURI: 'zh-one' };
+    synthesis.getVoices.mockReturnValue([zh]);
+    saveVoiceId('zh', zh.voiceURI);
+    const preview = renderHook(() => useMessageSpeech('zh', '测试。', vi.fn(), null));
+    act(() => preview.result.current.toggleSpeech());
+    expect(synthesis.speak.mock.calls[0][0].voice).toBeNull();
+    const chat = renderHook(() => useMessageSpeech('message', '你好。'));
+    act(() => chat.result.current.toggleSpeech());
+    expect(synthesis.speak.mock.calls[1][0].voice).toBe(zh);
   });
 
   it('releases an unstarted selection and ignores late events after retry', () => {

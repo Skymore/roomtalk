@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getMessageSpeechParts, getMessageSpeechText } from '../utils/messageSpeech';
+import { chatVoices } from '../utils/speechVoices';
 
 // Speech synthesis has one queue for the page; starting a reply replaces the last.
 let activePlayback: { stop: () => void } | null = null;
@@ -30,7 +31,7 @@ export function lastChatSpeech(): { phase: SpeechPhase; at: number } | null {
   } catch { return null; }
 }
 
-export function useMessageSpeech(messageId: string, content: string, report = recordSpeech) {
+export function useMessageSpeech(messageId: string, content: string, report = recordSpeech, previewVoice?: SpeechSynthesisVoice | null) {
   const [status, setStatus] = useState<'idle' | 'starting' | 'speaking'>('idle');
   const [failure, setFailure] = useState<{ reason: SpeechError; selectedText?: string } | null>(null);
   const error = failure?.reason ?? null;
@@ -93,11 +94,13 @@ export function useMessageSpeech(messageId: string, content: string, report = re
     };
 
     try {
+      // null explicitly previews the system default, even if a voice is saved.
+      const voices: Record<string, SpeechSynthesisVoice | undefined> = previewVoice === undefined ? chatVoices() : {};
       utterancesRef.current = parts.map((part, index) => {
         const utterance = new SpeechSynthesisUtterance(part.text);
-        // Let the OS choose the user's voice for this language. List order
-        // varies by browser and may start with a novelty voice.
-        utterance.lang = part.lang;
+        const voice = previewVoice ?? voices[part.lang];
+        utterance.lang = voice?.lang ?? part.lang;
+        if (voice) utterance.voice = voice;
         utterance.onstart = () => {
           if (activePlayback !== playback) return;
           window.clearTimeout(startTimer);

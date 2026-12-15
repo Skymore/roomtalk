@@ -1,26 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Play, Square, Volume2 } from 'lucide-react';
+import { Check, ChevronDown, Copy, Play, Square, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { lastChatSpeech, useMessageSpeech, type SpeechPhase } from '../hooks/useMessageSpeech';
+import { localSpeechVoices, savedVoiceId, saveVoiceId } from '../utils/speechVoices';
 
 const tests = ['tone', 'zh', 'en'] as const;
 type Test = typeof tests[number];
-type Result = { phase: SpeechPhase; heard?: boolean };
+type Result = { phase: SpeechPhase; started?: number; duration?: number; heard?: boolean; saved?: boolean; voice?: string };
 
 export default function SoundCheck() {
   const { t } = useTranslation();
   const [last, setLast] = useState(lastChatSpeech);
   const [results, setResults] = useState<Partial<Record<Test, Result>>>({});
   const [copied, setCopied] = useState(false);
+  const [voices, setVoices] = useState(localSpeechVoices);
+  const [selected, setSelected] = useState(() => ({ zh: savedVoiceId('zh'), en: savedVoiceId('en') }));
+  const preview = {
+    zh: voices.zh.find(v => v.voiceURI === selected.zh) ?? null,
+    en: voices.en.find(v => v.voiceURI === selected.en) ?? null,
+  };
   const audio = useRef<HTMLAudioElement>(null);
   const active = tests.find(id => ['started', 'requested'].includes(results[id]?.phase ?? ''));
-  const report = (id: Test, phase: SpeechPhase) => {
+  const report = (id: Test, phase: SpeechPhase, voice?: SpeechSynthesisVoice | null) => {
     setCopied(false);
-    setResults(previous => ({ ...previous, [id]: { phase } }));
+    const now = performance.now();
+    setResults(previous => {
+      const started = previous[id]?.started;
+      const duration = phase === 'ended' && started !== undefined ? Math.round(now - started) : undefined;
+      return { ...previous, [id]: { phase, started: phase === 'started' ? now : undefined, duration, voice: voice?.voiceURI } };
+    });
   };
-  const zh = useMessageSpeech('zh', t('soundSample', { lng: 'zh' }), phase => report('zh', phase));
-  const en = useMessageSpeech('en', t('soundSample', { lng: 'en' }), phase => report('en', phase));
+  const zh = useMessageSpeech('zh', t('soundSample', { lng: 'zh' }), phase => report('zh', phase, preview.zh), preview.zh);
+  const en = useMessageSpeech('en', t('soundSample', { lng: 'en' }), phase => report('en', phase, preview.en), preview.en);
 
+  useEffect(() => {
+    const synth = window.speechSynthesis;
+    const refresh = () => setVoices(localSpeechVoices());
+    synth?.addEventListener?.('voiceschanged', refresh);
+    refresh();
+    return () => synth?.removeEventListener?.('voiceschanged', refresh);
+  }, []);
   useEffect(() => {
     const update = () => setLast(lastChatSpeech());
     window.addEventListener('storage', update);
@@ -78,7 +97,9 @@ export default function SoundCheck() {
     ...tests.map(id => {
       const result = results[id];
       if (!result) return null;
-      return [labels[id], result.phase, result.heard === undefined ? '' : result.heard ? t('soundYes') : t('soundNo')].filter(Boolean).join(' · ');
+      const duration = result.duration === undefined ? '' : `${result.duration} ms`;
+      const mode = id === 'tone' ? '' : result.voice ? 'local' : 'default';
+      return [labels[id], result.phase, duration, mode, result.heard === undefined ? '' : result.heard ? t('soundYes') : t('soundNo')].filter(Boolean).join(' · ');
     }),
   ].filter(Boolean).join('\n');
 
@@ -113,17 +134,39 @@ export default function SoundCheck() {
                   <button key={String(heard)} type="button" aria-pressed={result.heard === heard}
                     className="min-h-11 rounded-lg px-2.5 text-xs text-default-600 aria-pressed:bg-secondary/15 aria-pressed:text-secondary"
                     onClick={() => {
-                      setResults({ ...results, [id]: { ...result, heard } });
+                      const saved = id !== 'tone' && heard && result.phase === 'ended'
+                        ? saveVoiceId(id, result.voice ?? '') : undefined;
+                      setResults(previous => ({ ...previous, [id]: { ...result, heard, saved } }));
                       setCopied(false);
                     }}
                   >{t(heard ? 'soundYes' : 'soundNo')}</button>
                 ))}
               </div>
-              {result && <div role="status" className="pb-1 pl-12 text-xs text-default-600">{phaseLabel(result.phase)}</div>}
+              {id !== 'tone' && voices[id].length > 0 && (
+                <div className="relative ml-12 mb-1">
+                  <select disabled={!!active} aria-label={t('soundChooseVoice', { language: labels[id] })}
+                    className="h-11 w-full appearance-none truncate rounded-lg bg-default-100 pl-3 pr-8 text-base"
+                    value={preview[id]?.voiceURI ?? ''}
+                    onChange={event => {
+                      setSelected({ ...selected, [id]: event.target.value });
+                      setResults(previous => ({ ...previous, [id]: undefined }));
+                      setCopied(false);
+                    }}>
+                    <option value="">{t('soundDefaultVoice')}</option>
+                    {voices[id].map(v => <option key={v.voiceURI} value={v.voiceURI}>{v.name} · {v.lang}</option>)}
+                  </select>
+                  <ChevronDown size={16} aria-hidden className="pointer-events-none absolute right-2 top-3.5" />
+                </div>
+              )}
+              {result && <div role="status" className="pb-1 pl-12 text-xs text-default-600">
+                {phaseLabel(result.phase)}{result.duration !== undefined && ` · ${result.duration} ms`}
+                {result.saved && <span className="block">{t('soundVoiceSaved')}</span>}
+              </div>}
             </div>
           );
         })}
       </div>
+      {(voices.zh.length > 0 || voices.en.length > 0) && <p className="text-xs leading-5 text-default-600">{t('soundVoicePreview')}</p>}
       {conclusion && <p role="status" className="rounded-xl bg-secondary/10 p-3 leading-6">{conclusion}</p>}
       {summary && (
         <button className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-default-100 font-medium" type="button"
