@@ -57,6 +57,8 @@ import {
   getGitHubConnectionStatus,
 } from "../utils/githubConnection";
 
+const SoundCheck = React.lazy(() => import('./SoundCheck'));
+
 const getGoogleClientId = () => import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim();
 const warnPushRebindFailure = (error: unknown) => console.warn('Failed to refresh push subscription after sign-in:', error);
 const GOOGLE_BUTTON_MAX_WIDTH = 320;
@@ -172,6 +174,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { t } = useTranslation();
   const usernameLabelId = React.useId();
   const usernameBeforeEditRef = React.useRef(username);
+  const [checkingSound, setCheckingSound] = React.useState(false);
   const currentLanguage = getLanguageOption(i18n.language);
   const [pushStatus, setPushStatus] = React.useState<PushNotificationStatus | null>(null);
   const pushReadVersion = React.useRef(0);
@@ -852,6 +855,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
+              {t('readAloud')}
+            </div>
+            <Button variant="flat" className="justify-start sm:w-fit" onPress={() => setCheckingSound(true)}
+              startContent={<Icon icon="lucide:volume-2" width={18} />}>
+              {t('soundCheck')}
+            </Button>
+          </div>
+
+          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+            <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("appearance")}
             </div>
             <div className="flex w-full gap-2 sm:max-w-sm">
@@ -1452,6 +1465,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
       </div>
     </div>
+    {checkingSound && (
+      <Modal isOpen onClose={() => setCheckingSound(false)} scrollBehavior="inside" aria-label={t('soundCheck')}>
+        <ModalContent>
+          <ModalBody className="px-4 py-6">
+            <React.Suspense fallback={null}><SoundCheck /></React.Suspense>
+          </ModalBody>
+        </ModalContent>
+      </Modal>
+    )}
     <Modal
       isOpen={isGoogleDisconnectModalOpen}
       onClose={() => !isUpdatingGoogleAuth && setIsGoogleDisconnectModalOpen(false)}

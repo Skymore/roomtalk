@@ -13,7 +13,24 @@ function speechError(code: string): SpeechError {
   return 'failed';
 }
 
-export function useMessageSpeech(messageId: string, content: string) {
+export type SpeechPhase = 'requested' | 'started' | 'ended' | 'stopped' | SpeechError;
+const lastSpeechKey = 'roomtalk-last-speech';
+
+function recordSpeech(phase: SpeechPhase) {
+  // Keep just the last playback event. Never store the message, room or voice.
+  try {
+    localStorage.setItem(lastSpeechKey, JSON.stringify({ phase, at: Date.now() }));
+  } catch { /* Storage may be disabled. Playback should still work. */ }
+}
+
+export function lastChatSpeech(): { phase: SpeechPhase; at: number } | null {
+  try {
+    const event = JSON.parse(localStorage.getItem(lastSpeechKey) || 'null');
+    return event && Date.now() - event.at < 30 * 60_000 ? event : null;
+  } catch { return null; }
+}
+
+export function useMessageSpeech(messageId: string, content: string, report = recordSpeech) {
   const [status, setStatus] = useState<'idle' | 'starting' | 'speaking'>('idle');
   const [failure, setFailure] = useState<{ reason: SpeechError; selectedText?: string } | null>(null);
   const error = failure?.reason ?? null;
@@ -33,18 +50,23 @@ export function useMessageSpeech(messageId: string, content: string) {
       playbackRef.current.stop();
       return;
     }
+    const fail = (reason: SpeechError) => {
+      report(reason);
+      setFailure({ reason, selectedText });
+    };
+    activePlayback?.stop();
+    report('requested');
     const synthesis = window.speechSynthesis;
     if (!synthesis || typeof window.SpeechSynthesisUtterance !== 'function') {
-      setFailure({ reason: 'unsupported' });
+      fail('unsupported');
       return;
     }
     const parts = getMessageSpeechParts(selectedText ?? getMessageSpeechText(content));
     if (!parts.length) {
-      setFailure({ reason: 'empty' });
+      fail('empty');
       return;
     }
 
-    activePlayback?.stop();
     let startTimer: number;
     const finish = (cancel: boolean) => {
       if (activePlayback !== playback) return;
@@ -55,15 +77,18 @@ export function useMessageSpeech(messageId: string, content: string) {
       setStatus('idle');
       if (cancel) synthesis.cancel();
     };
-    const playback = { stop: () => finish(true) };
+    const playback = { stop: () => {
+      finish(true);
+      report('stopped');
+    } };
     activePlayback = playback;
     playbackRef.current = playback;
     setStatus('starting');
     const waitForStart = () => {
       startTimer = window.setTimeout(() => {
         if (activePlayback !== playback) return;
-        playback.stop();
-        setFailure({ reason: 'timeout', selectedText });
+        finish(true);
+        fail('timeout');
       }, 8000);
     };
 
@@ -76,19 +101,22 @@ export function useMessageSpeech(messageId: string, content: string) {
         utterance.onstart = () => {
           if (activePlayback !== playback) return;
           window.clearTimeout(startTimer);
+          if (index === 0) report('started');
           setStatus('speaking');
         };
         utterance.onend = () => {
           if (activePlayback !== playback) return;
           window.clearTimeout(startTimer);
-          if (index === parts.length - 1) finish(false);
-          else waitForStart();
+          if (index === parts.length - 1) {
+            finish(false);
+            report('ended');
+          } else waitForStart();
         };
         utterance.onerror = event => {
           // An explicit stop releases ownership before calling cancel().
           if (activePlayback !== playback) return;
-          playback.stop();
-          setFailure({ reason: speechError(event.error), selectedText });
+          finish(true);
+          fail(speechError(event.error));
         };
         return utterance;
       });
@@ -100,8 +128,8 @@ export function useMessageSpeech(messageId: string, content: string) {
         synthesis.speak(utterance);
       }
     } catch (cause) {
-      playback.stop();
-      setFailure({ reason: speechError(cause instanceof Error ? cause.name : ''), selectedText });
+      finish(true);
+      fail(speechError(cause instanceof Error ? cause.name : ''));
     }
   };
 

@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useMessageSpeech } from './useMessageSpeech';
+import { lastChatSpeech, useMessageSpeech } from './useMessageSpeech';
 import { getMessageSpeechParts, getMessageSpeechText } from '../utils/messageSpeech';
 
 class Utterance {
@@ -34,6 +34,27 @@ afterEach(() => {
 });
 
 describe('message read aloud', () => {
+  it('keeps only the last chat event and never replaces it with diagnostic speech', () => {
+    vi.useFakeTimers();
+    const chat = renderHook(() => useMessageSpeech('private-id', 'Private message.'));
+    act(() => chat.result.current.toggleSpeech('Private selection'));
+    expect(lastChatSpeech()?.phase).toBe('requested');
+    const utterance = synthesis.speak.mock.calls[0][0];
+    act(() => utterance.onstart?.());
+    expect(lastChatSpeech()?.phase).toBe('started');
+    act(() => utterance.onend?.());
+    const saved = { at: Date.now(), phase: 'ended' };
+    expect(lastChatSpeech()).toEqual(saved);
+    const report = vi.fn();
+    const sample = renderHook(() => useMessageSpeech('sample', 'Test', report));
+    act(() => sample.result.current.toggleSpeech());
+    act(() => synthesis.speak.mock.calls[1][0].onerror?.({ error: 'not-allowed' }));
+    expect(report).toHaveBeenLastCalledWith('blocked');
+    expect(lastChatSpeech()).toEqual(saved);
+    act(() => vi.advanceTimersByTime(30 * 60_000));
+    expect(lastChatSpeech()).toBeNull();
+  });
+
   it('reads prose, inline code and link labels, skipping fenced code and images', () => {
     const text = getMessageSpeechText('# 你好\n\n**Hello** [world](https://example.com).\n\nUse `npm`.\n\n```js\nsecretCode()\n```\n\n![image](picture.png)');
     expect(text).toContain('你好');
