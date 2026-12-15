@@ -4,33 +4,43 @@ import { getMessageSpeechParts, getMessageSpeechText } from '../utils/messageSpe
 // Speech synthesis has one queue for the page; starting a reply replaces the last.
 let activePlayback: { stop: () => void } | null = null;
 
+type SpeechError = 'unsupported' | 'empty' | 'failed' | 'timeout' | 'blocked' | 'audio' | 'voice';
+
+function speechError(code: string): SpeechError {
+  if (code === 'not-allowed' || code === 'NotAllowedError') return 'blocked';
+  if (code === 'audio-busy' || code === 'audio-hardware') return 'audio';
+  if (code === 'language-unavailable' || code === 'voice-unavailable') return 'voice';
+  return 'failed';
+}
+
 export function useMessageSpeech(messageId: string, content: string) {
   const [status, setStatus] = useState<'idle' | 'starting' | 'speaking'>('idle');
-  const [error, setError] = useState<'unsupported' | 'empty' | 'failed' | 'timeout' | null>(null);
+  const [failure, setFailure] = useState<{ reason: SpeechError; selectedText?: string } | null>(null);
+  const error = failure?.reason ?? null;
   const playbackRef = useRef<typeof activePlayback>(null);
   const utterancesRef = useRef<SpeechSynthesisUtterance[]>([]);
 
   useEffect(() => () => playbackRef.current?.stop(), [messageId, content]);
   useEffect(() => {
-    if (!error) return;
-    const timer = window.setTimeout(() => setError(null), 6000);
+    if (!failure) return;
+    const timer = window.setTimeout(() => setFailure(null), 6000);
     return () => window.clearTimeout(timer);
-  }, [error]);
+  }, [failure]);
 
   const toggleSpeech = (selectedText?: string) => {
-    setError(null);
+    setFailure(null);
     if (playbackRef.current && selectedText === undefined) {
       playbackRef.current.stop();
       return;
     }
     const synthesis = window.speechSynthesis;
     if (!synthesis || typeof window.SpeechSynthesisUtterance !== 'function') {
-      setError('unsupported');
+      setFailure({ reason: 'unsupported' });
       return;
     }
     const parts = getMessageSpeechParts(selectedText ?? getMessageSpeechText(content));
     if (!parts.length) {
-      setError('empty');
+      setFailure({ reason: 'empty' });
       return;
     }
 
@@ -53,7 +63,7 @@ export function useMessageSpeech(messageId: string, content: string) {
       startTimer = window.setTimeout(() => {
         if (activePlayback !== playback) return;
         playback.stop();
-        setError('timeout');
+        setFailure({ reason: 'timeout', selectedText });
       }, 8000);
     };
 
@@ -74,11 +84,11 @@ export function useMessageSpeech(messageId: string, content: string) {
           if (index === parts.length - 1) finish(false);
           else waitForStart();
         };
-        utterance.onerror = () => {
+        utterance.onerror = event => {
           // An explicit stop releases ownership before calling cancel().
           if (activePlayback !== playback) return;
           playback.stop();
-          setError('failed');
+          setFailure({ reason: speechError(event.error), selectedText });
         };
         return utterance;
       });
@@ -89,11 +99,15 @@ export function useMessageSpeech(messageId: string, content: string) {
         if (activePlayback !== playback) break;
         synthesis.speak(utterance);
       }
-    } catch {
+    } catch (cause) {
       playback.stop();
-      setError('failed');
+      setFailure({ reason: speechError(cause instanceof Error ? cause.name : ''), selectedText });
     }
   };
 
-  return { status, error, toggleSpeech, dismissError: () => setError(null) };
+  // Retry from a fresh user gesture, preserving the original selection.
+  const retry = failure && error !== 'unsupported' && error !== 'empty'
+    ? () => toggleSpeech(failure.selectedText)
+    : undefined;
+  return { status, error, toggleSpeech, retry, dismissError: () => setFailure(null) };
 }

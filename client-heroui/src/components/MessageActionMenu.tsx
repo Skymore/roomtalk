@@ -100,7 +100,7 @@ export function MessageActionMenu({ anchor, actions, label, details, onCopyText,
         ref={panel}
         role="menu"
         aria-label={textActions ? t('selectText') : label}
-        className="group/menu fixed max-w-[calc(100vw-20px)] select-none rounded-xl bg-[#373737] text-white shadow-xl"
+        className="group/menu pointer-events-auto fixed touch-manipulation max-w-[calc(100vw-20px)] select-none rounded-xl bg-[#373737] text-white shadow-xl"
         style={{ width: textActions ? 'max-content' : columns * 73 + 12, visibility: selection.dragging ? 'hidden' : undefined }}
         onClick={event => event.stopPropagation()}
         onKeyDown={event => {

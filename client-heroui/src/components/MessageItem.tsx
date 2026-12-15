@@ -1233,7 +1233,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     if (canEditMessage) actions.push({ label: t('edit'), icon: Pencil, run: () => onStartEdit?.(message.id) });
     if (showsDeliveryRetry) actions.push({ label: t('retry'), icon: RotateCcw, run: () => onRetryDelivery?.(message), disabled: roomPermissions?.canPost !== true });
     if (isAI && !isStreaming && onRefreshAI) actions.push({ label: t('retry'), icon: RefreshCw, run: handleRefreshAIClick });
-    if (speechActive || (isAI && !isStreaming && message.content.trim())) {
+    if (speechActive || ((isText || isAI) && !isStreaming && message.content.trim())) {
       actions.push({ label: t(speechActive ? 'stopReadingAloud' : 'readAloud'), icon: speechActive ? Square : Volume2, run: speech.toggleSpeech });
     }
     if ((isText || isAI) && message.content.trim()) {
@@ -1470,6 +1470,15 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
               {speech.status === 'starting' ? <LoaderCircle size={16} className="animate-spin" /> : <Volume2 size={16} />}
               {t(speech.status === 'starting' ? 'readAloudStarting' : 'readAloudPlaying')}
             </span>
+          )}
+          {speech.retry && (
+            <button
+              type="button"
+              onClick={speech.retry}
+              className="min-h-11 shrink-0 px-2 font-medium text-[#ffc49e]"
+            >
+              {t('retry')}
+            </button>
           )}
           <button
             type="button"

@@ -104,12 +104,13 @@ export function useMessageSelection(anchor: MessageAnchor) {
       setDragging(false);
     };
     element.addEventListener('touchmove', move, { passive: false });
-    element.addEventListener('touchend', end);
-    element.addEventListener('touchcancel', end);
+    // A canceled long press can finish outside the original bubble.
+    document.addEventListener('touchend', end, true);
+    document.addEventListener('touchcancel', end, true);
     return () => {
       element.removeEventListener('touchmove', move);
-      element.removeEventListener('touchend', end);
-      element.removeEventListener('touchcancel', end);
+      document.removeEventListener('touchend', end, true);
+      document.removeEventListener('touchcancel', end, true);
     };
   }, [anchor, holding, initial]);
 

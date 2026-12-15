@@ -268,7 +268,7 @@ describe('MessageItem replies', () => {
     expect(screen.queryByTitle('jumpToOriginal')).toBeNull();
   });
 
-  it('offers read aloud only for completed AI replies and lets the reader stop it', async () => {
+  it('offers read aloud for ordinary text and completed AI replies and lets the reader stop it', async () => {
     class Utterance {
       lang = '';
       constructor(public text: string) {}
@@ -285,8 +285,16 @@ describe('MessageItem replies', () => {
     const rendered = render(<MessageItem {...props} message={message} />);
     openMenu();
     expect(action('copy')).toBeTruthy();
-    expect(screen.queryByText('readAloud')).toBeNull();
+    fireEvent.click(action('readAloud'));
+    expect(synthesis.speak.mock.calls[0][0].text).toBe(message.content);
+    act(() => synthesis.speak.mock.calls[0][0].onerror({ error: 'not-allowed' }));
+    expect(screen.getByRole('alert').textContent).toBe('readAloudError_blocked');
+    fireEvent.click(screen.getByRole('button', { name: 'retry' }));
+    expect(synthesis.speak.mock.calls[1][0].text).toBe(message.content);
+    expect(screen.queryByRole('alert')).toBeNull();
     rendered.unmount();
+    synthesis.speak.mockClear();
+    synthesis.cancel.mockClear();
 
     const reply = { ...message, messageType: 'ai' as const, content: '你好。Hello.' };
     const ai = render(<MessageItem {...props} message={{ ...reply, status: 'streaming' }} />);

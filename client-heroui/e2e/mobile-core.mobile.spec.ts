@@ -116,6 +116,14 @@ test('long press opens the menu and dragging the same touch selects only that te
     root.dispatchEvent(event);
     return event.defaultPrevented;
   }, { type, offset });
+  // A touch interrupted outside the original bubble must leave a tappable menu.
+  await touch('touchstart', 2);
+  await expect(menu).toBeVisible();
+  await page.evaluate(() => document.dispatchEvent(new Event('touchcancel', { bubbles: true })));
+  await menu.getByRole('menuitem', { name: 'Read aloud' }).tap();
+  await expect(page.locator('body')).toHaveAttribute('data-spoken', '今天一起去打球怎么样。');
+  await page.getByRole('button', { name: 'Stop reading' }).tap();
+
   for (const [from, to] of [[2, 7], [7, 2]]) {
     await touch('touchstart', from);
     await expect(menu).toBeVisible();

@@ -150,8 +150,21 @@ describe('message read aloud', () => {
     act(() => result.current.toggleSpeech());
     act(() => (synthesis.speak.mock.calls[0][0] as Utterance).onerror?.({ error: 'language-unavailable' }));
     expect(result.current.status).toBe('idle');
-    expect(result.current.error).toBe('failed');
+    expect(result.current.error).toBe('voice');
   });
+
+  it.each([['not-allowed', 'blocked'], ['audio-busy', 'audio'], ['voice-unavailable', 'voice'], ['synthesis-failed', 'failed']])(
+    'explains %s and retries just the selected text',
+    (code, reason) => {
+      const { result } = renderHook(() => useMessageSpeech('one', 'Entire message.'));
+      act(() => result.current.toggleSpeech('selection'));
+      act(() => synthesis.speak.mock.calls[0][0].onerror?.({ error: code }));
+      expect(result.current.error).toBe(reason);
+      act(() => result.current.retry?.());
+      expect(synthesis.speak.mock.calls[1][0].text).toBe('selection');
+      expect(result.current.error).toBeNull();
+    },
+  );
 
   it('lets the browser select a voice when voices have not loaded yet', () => {
     synthesis.getVoices.mockReturnValue([]);
