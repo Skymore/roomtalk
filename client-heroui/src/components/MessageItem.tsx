@@ -1116,13 +1116,13 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     }
   }
 
-  const handleCopyMessage = async () => {
+  const handleCopyMessage = async (text = message.content) => {
     if (interactionDisabledRef.current) return;
     const success = isImage
       ? imageRef.current
         ? await copyImageToClipboard(imageRef.current)
         : false
-      : await navigator.clipboard?.writeText(message.content).then(() => true).catch((error) => {
+      : await navigator.clipboard?.writeText(text).then(() => true).catch((error) => {
         console.error("Failed to copy message:", error);
         return false;
       });
@@ -1218,7 +1218,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   if (menu.anchor && !isInteractionDisabled) {
     if (!isMedia || isImage) {
       actions.push({
-        label: isImage ? t('copyImage') : t('copy'), icon: Copy, run: handleCopyMessage,
+        label: isImage ? t('copyImage') : t('copy'), icon: Copy, run: handleCopyMessage, kind: 'copy',
         disabled: isMedia && (!displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME),
       });
     }
@@ -1236,18 +1236,9 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     }
     if ((isText || isAI) && message.content.trim()) {
       const body = menu.anchor.element;
-      actions.push({ label: t('selectText'), icon: TextSelect, run: () => {
+      actions.push({ kind: 'selectText', label: t('selectText'), icon: TextSelect, run: () => {
         const text = body.querySelector<HTMLElement>('[data-message-text]');
-        if (!text) return;
-        text.classList.add('roomtalk-select-text');
-        window.getSelection()?.selectAllChildren(text);
-        const release = () => {
-          const selection = window.getSelection();
-          if (selection && !selection.isCollapsed && selection.containsNode(text, true)) return;
-          text.classList.remove('roomtalk-select-text');
-          document.removeEventListener('selectionchange', release);
-        };
-        document.addEventListener('selectionchange', release);
+        if (text) window.getSelection()?.selectAllChildren(text);
       } });
     }
     if (onSetReaction && !isPending && !isFailed) {

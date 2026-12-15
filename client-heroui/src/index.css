@@ -180,12 +180,12 @@ body {
 
 /* Keep iOS callouts from opening underneath the message menu. */
 @media (pointer: coarse) {
-  [data-message-body] {
+  [data-message-body], [data-message-text] *, [data-message-menu] {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
   }
-  [data-message-body] :is(.roomtalk-select-text, input, textarea, [contenteditable=true]) {
+  [data-message-body] :is(input, textarea, [contenteditable=true], [contenteditable=true] *) {
     -webkit-touch-callout: default;
     -webkit-user-select: text;
     user-select: text;

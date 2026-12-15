@@ -1,11 +1,14 @@
 import { useLayoutEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useMessageSelection } from '../hooks/useMessageSelection';
 import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
 
 export interface MessageAction {
   label: string;
   icon: LucideIcon;
-  run: () => void;
+  run: (selectedText?: string) => void;
+  kind?: 'copy' | 'selectText';
   danger?: boolean;
   active?: boolean;
   disabled?: boolean;
@@ -13,6 +16,8 @@ export interface MessageAction {
 
 export interface MessageAnchor {
   element: HTMLElement;
+  touch: boolean;
+  held: boolean;
   x: number;
   y: number;
 }
@@ -26,6 +31,10 @@ interface MenuProps {
 }
 
 export function MessageActionMenu({ anchor, actions, label, details, onClose }: MenuProps) {
+  const { t } = useTranslation();
+  const selection = useMessageSelection(anchor);
+  if (anchor.touch && !selection.toggle) actions = actions.filter(action => action.kind !== 'selectText');
+  const { top: selectionTop, bottom: selectionBottom } = selection;
   const panel = useRef<HTMLDivElement>(null);
   const columns = Math.min(5, actions.length > 5 ? Math.ceil(actions.length / 2) : actions.length);
 
@@ -38,8 +47,8 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
       const width = viewport?.width ?? window.innerWidth;
       const height = viewport?.height ?? window.innerHeight;
       const rect = anchor.element.getBoundingClientRect();
-      const top = Math.max(rect.top, anchor.y - 48);
-      const bottom = Math.min(rect.bottom, anchor.y + 48);
+      const top = selectionTop ?? Math.max(rect.top, anchor.y - 48);
+      const bottom = selectionBottom ?? Math.min(rect.bottom, anchor.y + 48);
       const above = top - y > menu.offsetHeight + 20 || top - y > y + height - bottom;
       const left = Math.max(x + 10, Math.min(anchor.x - menu.offsetWidth / 2, x + width - menu.offsetWidth - 10));
       const desiredTop = above ? top - menu.offsetHeight - 10 : bottom + 10;
@@ -49,7 +58,9 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
       menu.dataset.side = above ? 'above' : 'below';
     };
     position();
-    menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    if (!menu.contains(document.activeElement)) {
+      menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    }
 
     const dismiss = (event: Event) => {
       if (!(event.target instanceof Node && menu.contains(event.target))) onClose();
@@ -62,16 +73,24 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
       window.removeEventListener('resize', position);
       viewport?.removeEventListener('resize', position);
     };
-  }, [anchor, onClose, actions.length, details]);
+  }, [anchor, onClose, actions.length, details, selectionTop, selectionBottom]);
 
   return createPortal(
-    <div className="fixed inset-0 z-[10000]" onClick={onClose} onContextMenu={event => { event.preventDefault(); onClose(); }}>
+    <div
+      data-message-menu
+      className="fixed inset-0 z-[10000] select-none"
+      style={{ pointerEvents: selection.dragging || selection.holding ? 'none' : undefined }}
+      onClick={onClose}
+      onContextMenu={event => { event.preventDefault(); onClose(); }}
+    >
+      {selection.marks}
+      {selection.handles}
       <div
         ref={panel}
         role="menu"
         aria-label={label}
         className="group/menu fixed max-w-[calc(100vw-20px)] select-none rounded-xl bg-[#373737] text-white shadow-xl"
-        style={{ width: columns * 73 + 12 }}
+        style={{ width: columns * 73 + 12, visibility: selection.dragging ? 'hidden' : undefined }}
         onClick={event => event.stopPropagation()}
         onKeyDown={event => {
           if (event.key === 'Escape' || event.key === 'Tab') {
@@ -92,7 +111,7 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
         <span className="absolute size-3 -translate-x-1/2 rotate-45 bg-inherit group-data-[side=above]/menu:-bottom-1.5 group-data-[side=below]/menu:-top-1.5" style={{ left: 'var(--tip-x)' }} />
         <div className="relative max-h-[65dvh] overflow-y-auto overscroll-contain p-1.5">
           <div className="flex flex-wrap">
-            {actions.map(({ icon: Icon, label, run, danger, active, disabled }, index) => (
+            {actions.map(({ icon: Icon, label, kind, run, danger, active, disabled }, index) => (
               <button
                 key={label}
                 style={{ flex: `1 0 ${100 / columns}%`, minWidth: 0 }}
@@ -100,10 +119,14 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
                 type="button"
                 disabled={disabled}
                 className={`flex min-h-[58px] flex-col items-center justify-center gap-1 px-1 py-2 text-[13px] leading-4 [overflow-wrap:anywhere] hover:bg-white/10 focus-visible:bg-white/15 focus-visible:outline-none active:bg-white/20 disabled:opacity-40 ${index >= columns ? 'border-t border-white/10' : ''} ${danger ? 'text-[#ffaaa4]' : active ? 'text-[#ffc49e]' : ''}`}
-                onClick={() => { onClose(); run(); }}
+                onClick={() => {
+                  if (kind === 'selectText' && selection.toggle) return selection.toggle();
+                  onClose();
+                  run(kind === 'copy' ? selection.copy() : undefined);
+                }}
               >
                 <Icon size={19} aria-hidden />
-                {label}
+                {kind === 'selectText' && selection.partial ? t('selectAll') : label}
               </button>
             ))}
           </div>

@@ -77,6 +77,49 @@ test('groups consecutive messages and jumps back to a manually quoted message on
   await expect(page.getByRole('dialog', { name: 'AI Settings' }).getByText(/Cost:/)).toBeVisible();
 });
 
+test('long press opens the menu and dragging the same touch selects only that text', async ({ page, context, request }) => {
+  const clientId = await seedClient(context);
+  const room = await createRoomViaApi(request, clientId, shortName('mobile-select'));
+  await postMessageViaApi(request, room.id, clientId, '今天一起去打球怎么样');
+  await openRoomsPage(page);
+  await openRoomFromCard(page, room);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
+  }));
+  const text = page.locator('[data-message-text]');
+  const menu = page.getByRole('menu');
+  const touch = (type: string, offset: number) => text.evaluate((root, { type, offset }) => {
+    const node = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    const rect = range.getBoundingClientRect();
+    const point = { clientX: rect.left + 1, clientY: rect.top + rect.height / 2 };
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      touches: type === 'touchend' ? [] : [point], changedTouches: [point],
+    });
+    root.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, { type, offset });
+  for (const [from, to] of [[2, 7], [7, 2]]) {
+    await touch('touchstart', from);
+    await expect(menu).toBeVisible();
+    await expect(page.locator('[data-selection-mark]')).toHaveCount(0);
+    expect(await touch('touchmove', to)).toBe(true);
+    await expect(menu).toBeHidden();
+    await expect(page.locator('[data-selection-mark]').first()).toBeVisible();
+    await touch('touchend', to);
+    await expect(menu).toBeVisible();
+    await expect(page.locator('[data-selection-handle]')).toHaveCount(2);
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+    await page.getByRole('menuitem', { name: 'Copy', exact: true }).tap();
+    await expect(page.locator('body')).toHaveAttribute('data-copied', '一起去打球');
+    await expect(page.locator('[data-selection-mark]')).toHaveCount(0);
+    await page.evaluate(() => { delete document.body.dataset.copied; });
+  }
+});
+
 test('keeps room notification preferences across a mobile reload', async ({ page, context, request }) => {
   const clientId = await seedClient(context);
   const room = await createRoomViaApi(request, clientId, shortName('mobile-mute'));

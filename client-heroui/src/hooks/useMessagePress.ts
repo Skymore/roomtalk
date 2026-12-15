@@ -21,9 +21,13 @@ export function useMessagePress(disabled: boolean, onSwipeReply?: () => void) {
   }, [cancel, close, disabled]);
 
   const open = (element: HTMLElement, x?: number, y?: number) => {
+    const held = !!gesture.current;
+    const touch = held || !!window.matchMedia?.('(pointer: coarse)').matches;
     cancel();
     const rect = element.getBoundingClientRect();
-    setAnchor({ element, x: x ?? rect.left + rect.width / 2, y: y ?? rect.top + rect.height / 2 });
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) selection.removeAllRanges();
+    setAnchor({ element, touch, held, x: x ?? rect.left + rect.width / 2, y: y ?? rect.top + rect.height / 2 });
   };
 
   const handlers: HTMLAttributes<HTMLDivElement> = {
@@ -31,9 +35,8 @@ export function useMessagePress(disabled: boolean, onSwipeReply?: () => void) {
       cancel();
       suppressClick.current = false;
       const target = event.target as Element;
-      hadSelection.current = !!target.closest('.roomtalk-select-text') && !!window.getSelection()?.toString();
+      hadSelection.current = false;
       const body = target.closest<HTMLElement>('[data-message-body]');
-      if (hadSelection.current) return;
       if (disabled || !body || event.touches.length !== 1 || target.closest('input, textarea, [contenteditable=true]')) return;
       const { clientX: x, clientY: y } = event.touches[0];
       const swipe = x > 24 && !target.closest('button, a, pre, table, [role="button"]');
@@ -79,8 +82,6 @@ export function useMessagePress(disabled: boolean, onSwipeReply?: () => void) {
       if (disabled || !event.currentTarget.contains(event.target as Node)) return;
       if ((event.target as Element).closest('input, textarea, [contenteditable=true]') || hadSelection.current) return;
       event.preventDefault();
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) selection.removeAllRanges();
       const body = event.currentTarget.querySelector<HTMLElement>('[data-message-body]');
       if (body && !anchor) {
         suppressClick.current = !!gesture.current;
