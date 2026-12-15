@@ -1218,7 +1218,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
   if (menu.anchor && !isInteractionDisabled) {
     if (!isMedia || isImage) {
       actions.push({
-        label: isImage ? t('copyImage') : t('copy'), icon: Copy, run: handleCopyMessage, kind: 'copy',
+        label: isImage ? t('copyImage') : t('copy'), icon: Copy, run: handleCopyMessage,
         disabled: isMedia && (!displayMediaUrl || mediaError || message.mediaAsset?.mimeType === LIVE_PHOTO_MIME),
       });
     }
@@ -1231,7 +1231,7 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
     if (canEditMessage) actions.push({ label: t('edit'), icon: Pencil, run: () => onStartEdit?.(message.id) });
     if (showsDeliveryRetry) actions.push({ label: t('retry'), icon: RotateCcw, run: () => onRetryDelivery?.(message), disabled: roomPermissions?.canPost !== true });
     if (isAI && !isStreaming && onRefreshAI) actions.push({ label: t('retry'), icon: RefreshCw, run: handleRefreshAIClick });
-    if (isAI && !isStreaming && message.content.trim()) {
+    if (speech.isSpeaking || (isAI && !isStreaming && message.content.trim())) {
       actions.push({ label: t(speech.isSpeaking ? 'stopReadingAloud' : 'readAloud'), icon: speech.isSpeaking ? Square : Volume2, run: speech.toggleSpeech });
     }
     if ((isText || isAI) && message.content.trim()) {
@@ -1464,6 +1464,8 @@ const MessageItemComponent: React.FC<MessageItemProps> = ({
         <MessageActionMenu
           anchor={menu.anchor}
           actions={actions}
+          onCopyText={handleCopyMessage}
+          onReadText={speech.toggleSpeech}
           label={t('moreActions')}
           details={aiMetadataParts.join(' · ')}
           onClose={menu.close}

@@ -64,7 +64,7 @@ function copyText(range: Range) {
   const fragment = range.cloneContents();
   fragment.querySelectorAll('button, [aria-hidden=true]').forEach(node => node.remove());
   fragment.querySelectorAll('p, li, br, tr, pre, h1, h2, h3, h4, h5, h6').forEach(node => node.after('\n'));
-  return fragment.textContent?.replace(/\n+$/, '');
+  return fragment.textContent.replace(/\n+$/, '');
 }
 
 export function useMessageSelection(anchor: MessageAnchor) {
@@ -150,10 +150,12 @@ export function useMessageSelection(anchor: MessageAnchor) {
     );
   });
   return {
-    marks, handles, dragging, holding, partial,
+    marks, handles, dragging, holding,
+    center: rects.length ? (rects[0].left + rects[rects.length - 1].right) / 2 : undefined,
     top: !dragging && rects.length ? rects[0].top - 12 : undefined,
     bottom: !dragging && rects.length ? rects[rects.length - 1].bottom + 12 : undefined,
-    copy: () => partial ? copyText(range) : undefined,
-    toggle: initial && (() => setRange(partial ? initial.full : initial.word)),
+    selectedText: range ? () => copyText(range) : null,
+    selectWord: initial && (() => setRange(initial.word)),
+    selectAll: initial && partial ? () => setRange(initial.full) : null,
   };
 }

@@ -12,9 +12,9 @@ export function useMessageSpeech(messageId: string, content: string) {
 
   useEffect(() => () => playbackRef.current?.stop(), [messageId, content]);
 
-  const toggleSpeech = () => {
+  const toggleSpeech = (selectedText?: string) => {
     setError(null);
-    if (playbackRef.current) {
+    if (playbackRef.current && selectedText === undefined) {
       playbackRef.current.stop();
       return;
     }
@@ -22,7 +22,7 @@ export function useMessageSpeech(messageId: string, content: string) {
       setError('unsupported');
       return;
     }
-    const parts = getMessageSpeechParts(getMessageSpeechText(content));
+    const parts = getMessageSpeechParts(selectedText ?? getMessageSpeechText(content));
     if (!parts.length) {
       setError('empty');
       return;

@@ -87,8 +87,22 @@ test('long press opens the menu and dragging the same touch selects only that te
     configurable: true,
     value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
   }));
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+      configurable: true, value: class { constructor(public text: string) {} },
+    });
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [],
+        speak: ({ text }: { text: string }) => { document.body.dataset.spoken = text; },
+        cancel: () => {},
+      },
+    });
+  });
   const text = page.locator('[data-message-text]');
   const menu = page.getByRole('menu');
+  const items = menu.getByRole('menuitem');
   const touch = (type: string, offset: number) => text.evaluate((root, { type, offset }) => {
     const node = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode()!;
     const range = document.createRange();
@@ -105,12 +119,15 @@ test('long press opens the menu and dragging the same touch selects only that te
   for (const [from, to] of [[2, 7], [7, 2]]) {
     await touch('touchstart', from);
     await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: 'Reply' })).toBeVisible();
     await expect(page.locator('[data-selection-mark]')).toHaveCount(0);
     expect(await touch('touchmove', to)).toBe(true);
     await expect(menu).toBeHidden();
     await expect(page.locator('[data-selection-mark]').first()).toBeVisible();
     await touch('touchend', to);
     await expect(menu).toBeVisible();
+    await expect(items).toHaveText(['Copy', 'Select all', 'Read aloud']);
+    await expect(menu.locator('svg')).toHaveCount(0);
     await expect(page.locator('[data-selection-handle]')).toHaveCount(2);
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
     await page.getByRole('menuitem', { name: 'Copy', exact: true }).tap();
@@ -118,6 +135,19 @@ test('long press opens the menu and dragging the same touch selects only that te
     await expect(page.locator('[data-selection-mark]')).toHaveCount(0);
     await page.evaluate(() => { delete document.body.dataset.copied; });
   }
+  await touch('touchstart', 2);
+  await expect(menu).toBeVisible();
+  await touch('touchmove', 7);
+  await touch('touchend', 7);
+  await menu.getByRole('menuitem', { name: 'Read aloud' }).tap();
+  await expect(page.locator('body')).toHaveAttribute('data-spoken', '一起去打球');
+
+  await holdMessage(page.getByTestId('message-item'));
+  await menu.getByRole('menuitem', { name: 'Select text' }).tap();
+  await menu.getByRole('menuitem', { name: 'Select all' }).tap();
+  await expect(items).toHaveText(['Copy', 'Read aloud']);
+  await menu.getByRole('menuitem', { name: 'Copy', exact: true }).tap();
+  await expect(page.locator('body')).toHaveAttribute('data-copied', '今天一起去打球怎么样');
 });
 
 test('keeps room notification preferences across a mobile reload', async ({ page, context, request }) => {

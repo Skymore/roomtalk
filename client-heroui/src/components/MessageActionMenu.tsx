@@ -7,8 +7,8 @@ import type { LucideIcon } from 'lucide-react';
 export interface MessageAction {
   label: string;
   icon: LucideIcon;
-  run: (selectedText?: string) => void;
-  kind?: 'copy' | 'selectText';
+  run: () => void;
+  kind?: 'selectText';
   danger?: boolean;
   active?: boolean;
   disabled?: boolean;
@@ -27,16 +27,27 @@ interface MenuProps {
   actions: MessageAction[];
   label: string;
   details: string;
+  onCopyText: (text: string) => void;
+  onReadText: (text: string) => void;
   onClose: () => void;
 }
 
-export function MessageActionMenu({ anchor, actions, label, details, onClose }: MenuProps) {
+export function MessageActionMenu({ anchor, actions, label, details, onCopyText, onReadText, onClose }: MenuProps) {
   const { t } = useTranslation();
   const selection = useMessageSelection(anchor);
-  if (anchor.touch && !selection.toggle) actions = actions.filter(action => action.kind !== 'selectText');
-  const { top: selectionTop, bottom: selectionBottom } = selection;
+  if (anchor.touch && !selection.selectWord) actions = actions.filter(action => action.kind !== 'selectText');
+  const { top: selectionTop, bottom: selectionBottom, selectedText, selectAll } = selection;
+  const selecting = !!selectedText;
+  const center = selection.center ?? anchor.x;
+  const textActions = selectedText ? [
+    { label: t('copy'), run: () => { onCopyText(selectedText()); onClose(); } },
+    ...(selectAll ? [{ label: t('selectAll'), run: selectAll }] : []),
+    ...(window.speechSynthesis && typeof window.SpeechSynthesisUtterance === 'function'
+      ? [{ label: t('readAloud'), run: () => { onReadText(selectedText()); onClose(); } }]
+      : []),
+  ] : null;
   const panel = useRef<HTMLDivElement>(null);
-  const columns = Math.min(5, actions.length > 5 ? Math.ceil(actions.length / 2) : actions.length);
+  const columns = textActions?.length ?? Math.min(5, actions.length > 5 ? Math.ceil(actions.length / 2) : actions.length);
 
   useLayoutEffect(() => {
     const menu = panel.current!;
@@ -50,11 +61,11 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
       const top = selectionTop ?? Math.max(rect.top, anchor.y - 48);
       const bottom = selectionBottom ?? Math.min(rect.bottom, anchor.y + 48);
       const above = top - y > menu.offsetHeight + 20 || top - y > y + height - bottom;
-      const left = Math.max(x + 10, Math.min(anchor.x - menu.offsetWidth / 2, x + width - menu.offsetWidth - 10));
+      const left = Math.max(x + 10, Math.min(center - menu.offsetWidth / 2, x + width - menu.offsetWidth - 10));
       const desiredTop = above ? top - menu.offsetHeight - 10 : bottom + 10;
       menu.style.left = left + 'px';
       menu.style.top = Math.max(y + 10, Math.min(desiredTop, y + height - menu.offsetHeight - 10)) + 'px';
-      menu.style.setProperty('--tip-x', Math.max(18, Math.min(menu.offsetWidth - 18, anchor.x - left)) + 'px');
+      menu.style.setProperty('--tip-x', Math.max(18, Math.min(menu.offsetWidth - 18, center - left)) + 'px');
       menu.dataset.side = above ? 'above' : 'below';
     };
     position();
@@ -73,7 +84,7 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
       window.removeEventListener('resize', position);
       viewport?.removeEventListener('resize', position);
     };
-  }, [anchor, onClose, actions.length, details, selectionTop, selectionBottom]);
+  }, [anchor, onClose, columns, actions.length, details, center, selectionTop, selectionBottom, selecting]);
 
   return createPortal(
     <div
@@ -88,9 +99,9 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
       <div
         ref={panel}
         role="menu"
-        aria-label={label}
+        aria-label={textActions ? t('selectText') : label}
         className="group/menu fixed max-w-[calc(100vw-20px)] select-none rounded-xl bg-[#373737] text-white shadow-xl"
-        style={{ width: columns * 73 + 12, visibility: selection.dragging ? 'hidden' : undefined }}
+        style={{ width: textActions ? 'max-content' : columns * 73 + 12, visibility: selection.dragging ? 'hidden' : undefined }}
         onClick={event => event.stopPropagation()}
         onKeyDown={event => {
           if (event.key === 'Escape' || event.key === 'Tab') {
@@ -109,29 +120,45 @@ export function MessageActionMenu({ anchor, actions, label, details, onClose }: 
         }}
       >
         <span className="absolute size-3 -translate-x-1/2 rotate-45 bg-inherit group-data-[side=above]/menu:-bottom-1.5 group-data-[side=below]/menu:-top-1.5" style={{ left: 'var(--tip-x)' }} />
-        <div className="relative max-h-[65dvh] overflow-y-auto overscroll-contain p-1.5">
-          <div className="flex flex-wrap">
-            {actions.map(({ icon: Icon, label, kind, run, danger, active, disabled }, index) => (
+        {textActions ? (
+          <div className="relative flex divide-x divide-white/15 overflow-hidden rounded-xl">
+            {textActions.map(action => (
               <button
-                key={label}
-                style={{ flex: `1 0 ${100 / columns}%`, minWidth: 0 }}
-                role="menuitem"
+                key={action.label}
                 type="button"
-                disabled={disabled}
-                className={`flex min-h-[58px] flex-col items-center justify-center gap-1 px-1 py-2 text-[13px] leading-4 [overflow-wrap:anywhere] hover:bg-white/10 focus-visible:bg-white/15 focus-visible:outline-none active:bg-white/20 disabled:opacity-40 ${index >= columns ? 'border-t border-white/10' : ''} ${danger ? 'text-[#ffaaa4]' : active ? 'text-[#ffc49e]' : ''}`}
-                onClick={() => {
-                  if (kind === 'selectText' && selection.toggle) return selection.toggle();
-                  onClose();
-                  run(kind === 'copy' ? selection.copy() : undefined);
-                }}
+                role="menuitem"
+                className="min-h-11 min-w-0 px-4 py-2 text-sm leading-tight hover:bg-white/10 focus-visible:bg-white/15 focus-visible:outline-none active:bg-white/20"
+                onClick={action.run}
               >
-                <Icon size={19} aria-hidden />
-                {kind === 'selectText' && selection.partial ? t('selectAll') : label}
+                {action.label}
               </button>
             ))}
           </div>
-          {details && <div className="border-t border-white/10 px-2 pt-1.5 text-center text-xs text-white/75">{details}</div>}
-        </div>
+        ) : (
+          <div className="relative max-h-[65dvh] overflow-y-auto overscroll-contain p-1.5">
+            <div className="flex flex-wrap">
+              {actions.map(({ icon: Icon, label, kind, run, danger, active, disabled }, index) => (
+                <button
+                  key={label}
+                  style={{ flex: `1 0 ${100 / columns}%`, minWidth: 0 }}
+                  role="menuitem"
+                  type="button"
+                  disabled={disabled}
+                  className={`flex min-h-[58px] flex-col items-center justify-center gap-1 px-1 py-2 text-[13px] leading-4 [overflow-wrap:anywhere] hover:bg-white/10 focus-visible:bg-white/15 focus-visible:outline-none active:bg-white/20 disabled:opacity-40 ${index >= columns ? 'border-t border-white/10' : ''} ${danger ? 'text-[#ffaaa4]' : active ? 'text-[#ffc49e]' : ''}`}
+                  onClick={() => {
+                    if (kind === 'selectText' && selection.selectWord) return selection.selectWord();
+                    onClose();
+                    run();
+                  }}
+                >
+                  <Icon size={19} aria-hidden />
+                  {label}
+                </button>
+              ))}
+            </div>
+            {details && <div className="border-t border-white/10 px-2 pt-1.5 text-center text-xs text-white/75">{details}</div>}
+          </div>
+        )}
       </div>
     </div>,
     document.body,
