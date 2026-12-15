@@ -57,6 +57,7 @@ const socketMock = vi.hoisted(() => {
     emit: vi.fn(defaultEmit),
     disconnect: vi.fn(() => {
       socket.active = false;
+      if (!socket.connected) return socket;
       socket.connected = false;
       handlers.get('disconnect')?.forEach(handler => handler('io client disconnect'));
       return socket;
@@ -298,6 +299,26 @@ describe('socket message acknowledgement helpers', () => {
     socketMock.connect();
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(socketMock.emit.mock.calls.filter(([event]) => event === 'register' || event === 'join_room')).toEqual([]);
+  });
+
+  it.each([false, true])('restarts exhausted reconnects on resume (already waiting: %s)', async waiting => {
+    socketMock.ackResponses.set('join_room', { success: true, room: room() });
+    await joinRoom('room-1');
+    socketMock.connected = false;
+    socketMock.handlers.get('disconnect')?.forEach(handler => handler('ping timeout'));
+    const pending = waiting ? roomSessionController.resume('visibility') : null;
+    expect(socketMock.connect).not.toHaveBeenCalled();
+
+    // Socket.IO keeps active=true after the manager stops retrying.
+    socketMock.managerHandlers.get('reconnect_failed')?.forEach(handler => handler());
+    socketMock.id = 'socket-resumed';
+    const resumed = roomSessionController.resume('online');
+    expect(socketMock.connect).toHaveBeenCalledTimes(1);
+    await Promise.all([pending, resumed]);
+    expect(roomSessionController.isReady('room-1')).toBe(true);
+    expect(socketMock.emit.mock.calls.map(([event]) => event)).toEqual([
+      'register', 'join_room', 'register', 'join_room',
+    ]);
   });
 
   it('listens for reconnect lifecycle events on the Socket.IO manager', () => {

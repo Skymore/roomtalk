@@ -372,6 +372,8 @@ export class RoomSessionController {
   };
 
   resume = (source: Extract<RoomSessionSource, 'visibility' | 'pageshow' | 'online'>) => {
+    // A pending registration can still be waiting when automatic retries stop.
+    if (!this.transport.isConnected() && !this.transport.isActive()) this.transport.connect();
     if (!this.desiredRoom) {
       return this.ensureRegistered().then(() => null);
     }

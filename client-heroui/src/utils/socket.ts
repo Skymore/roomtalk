@@ -452,6 +452,9 @@ const createSocketConnection = (): Socket => {
   });
 
   socket.io.on('reconnect_failed', () => {
+    // Exhausting retries leaves socket.active true. Release the stopped
+    // manager subscription so the next room operation can reconnect.
+    socket.disconnect();
     logRoomSessionDiagnostic('transport-reconnect-failed', {
       socketId: socket.id ?? null,
       socketConnected: socket.connected,
