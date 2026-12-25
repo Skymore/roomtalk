@@ -185,7 +185,8 @@ def codex_app_server_request(workspace: Path, **overrides: Any):
     )))
 
 
-def test_codex_app_server_maps_sdk_notifications_and_sanitizes_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("model", ["gpt-5.3-codex-spark", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"])
+def test_codex_app_server_maps_sdk_notifications_and_sanitizes_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str):
     def fail_turn_watchdog(*_args, **_kwargs):
         raise AssertionError("Codex SDK app-server turns must not create a watchdog timer")
 
@@ -214,7 +215,7 @@ def test_codex_app_server_maps_sdk_notifications_and_sanitizes_env(tmp_path: Pat
     codex_app_server.run_request(
         codex_app_server_request(
             workspace,
-            codexModel="gpt-5.3-codex-spark",
+            codexModel=model,
             codexReasoningEffort="high",
             images=[{"url": "https://media.example/signed/input.png?token=secret"}],
         ),
@@ -246,7 +247,7 @@ def test_codex_app_server_maps_sdk_notifications_and_sanitizes_env(tmp_path: Pat
     assert next(call[1] for call in client.calls if call[0] == "thread_resume")["params"]["config"] == {"tools.update_plan.enabled": True}
     turn_start = next(call[1] for call in client.calls if call[0] == "turn_start")
     assert turn_start["thread_id"] == "thread-sdk-1"
-    assert turn_start["params"]["model"] == "gpt-5.3-codex-spark"
+    assert turn_start["params"]["model"] == model
     assert turn_start["params"]["effort"] == "high"
     assert turn_start["params"]["serviceTier"] == "default"
     assert turn_start["params"]["sandboxPolicy"]["type"] == "readOnly"

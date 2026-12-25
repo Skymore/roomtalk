@@ -46,6 +46,10 @@ export const DEFAULT_CODEX_PERMISSION_MODE: CodexPermissionMode = 'edit';
 export const DEFAULT_CODEX_SERVICE_TIER: CodexServiceTier = 'default';
 
 export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', supportsFast: true },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', supportsFast: true },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', supportsFast: true },
+  { id: 'gpt-6.1-terra', label: 'GPT-6.1-Terra', supportsFast: true },
   { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', supportsFast: true },
   { id: 'gpt-6-astra', label: 'GPT-6-Astra', supportsFast: true },
   { id: 'gpt-6-sol', label: 'GPT-6-Sol', supportsFast: true },

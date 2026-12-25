@@ -13,6 +13,14 @@ describe('room Codex settings', () => {
     localStorage.clear();
   });
 
+  it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra'])(
+    'preserves %s and Fast mode across reloads',
+    model => {
+      updateStoredRoomCodexSettings('room-a', { model, serviceTier: 'priority' });
+      expect(getStoredRoomCodexSettings('room-a')).toMatchObject({ model, serviceTier: 'priority' });
+    },
+  );
+
   it('follows the Codex default model per room', () => {
     expect(getStoredRoomCodexSettings('room-a')).toEqual({
       model: 'gpt-6.1-sol',

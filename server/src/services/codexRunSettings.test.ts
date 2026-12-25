@@ -6,6 +6,14 @@ import {
 } from './codexRunSettings';
 
 describe('codexRunSettings', () => {
+  it('keeps the selected Codex model and Fast tier', () => {
+    for (const model of ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']) {
+      const settings = normalizeCodexRunSettings(model, 'high', 'edit', 'priority');
+      assert.equal(settings.model, model);
+      assert.equal(settings.serviceTier, 'priority');
+    }
+  });
+
   it('normalizes requested Codex model and reasoning effort', () => {
     assert.deepEqual(normalizeCodexRunSettings('gpt-6.1-sol', 'high', 'fullAccess', 'priority'), {
       model: 'gpt-6.1-sol',
