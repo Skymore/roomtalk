@@ -344,7 +344,7 @@ const streamAnthropicWithA2UI = async (params: {
         system: [{ type: 'text', text: params.systemPrompt, cache_control: { type: 'ephemeral' } }],
         messages: providerMessages,
         ...(params.enableA2UI ? { tools: [anthropicA2UITool] } : {}),
-        ...(/claude-(?:opus-5-5|fable-5-1)/.test(params.model) ? { thinking: { type: 'adaptive' } } : {}),
+        ...(/claude-(?:opus-5-[56]|fable-5-[12])/.test(params.model) ? { thinking: { type: 'adaptive' } } : {}),
       } as any, params.signal ? { signal: params.signal } : undefined);
 
       let initialUsage: ReportedUsage = null;

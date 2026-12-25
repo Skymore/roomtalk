@@ -681,7 +681,7 @@ export class CodeAgentModelGateway {
         });
       }
       const upstreamBody = { ...req.body };
-      if (claims.provider === 'anthropic' && /claude-(?:opus-5-5|fable-5-1)/.test(claims.apiModel)) {
+      if (claims.provider === 'anthropic' && /claude-(?:opus-5-[56]|fable-5-[12])/.test(claims.apiModel)) {
         delete upstreamBody.temperature;
         delete upstreamBody.top_p;
         delete upstreamBody.top_k;

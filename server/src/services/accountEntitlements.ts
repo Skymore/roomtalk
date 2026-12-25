@@ -42,7 +42,7 @@ export const getAIModelAccessError = (
 ): string | undefined => {
   if (entitlement?.creditUnlimited) return;
   if (!entitlement) return 'AI credits are temporarily unavailable';
-  const membersOnly = /(?:gpt-6-astra|claude-fable)/.test(`${model.id} ${model.apiModel || ''}`);
+  const membersOnly = /(?:gpt-6(?:\.\d+)?-astra|claude-fable)/.test(`${model.id} ${model.apiModel || ''}`);
   if (membersOnly && entitlement.effectiveTier !== 'pro' && entitlement.effectiveTier !== 'priority') {
     return 'This model requires an active Pro or Priority membership';
   }

@@ -13,7 +13,7 @@ describe('AI model registry', () => {
     assert.equal(registry.normalizeAIModel('unknown-model').id, DEFAULT_AI_MODEL_ID);
     assert.equal(new Set(registry.modelOptions.map(m => m.id)).size, registry.modelOptions.length);
     assert.equal(registry.modelOptions.some(m => m.id === 'gpt-5.6-sol'), false);
-    for (const id of ['gpt-6-astra', 'claude-opus-5.5', 'claude-sonnet-5.5', 'glm-5.3', 'mimo-v2.6-pro', 'qwen/qwen3.8-max-0902', 'google/gemini-3.8-flash', 'x-ai/grok-4.7', 'tencent/hy4-preview']) {
+    for (const id of ['gpt-6-astra', 'claude-opus-5.5', 'claude-sonnet-5.5', 'glm-5.3', 'mimo-v2.6-pro', 'qwen/qwen3.8-max-0902', 'google/gemini-3.8-flash', 'x-ai/grok-4.7', 'tencent/hy4']) {
       assert.ok(registry.modelOptions.some(m => m.id === id), id);
     }
     assert.equal(registry.normalizeAIModel('gpt-6-luna').pricing?.inputPerMillion, 0.1);
@@ -27,6 +27,21 @@ describe('AI model registry', () => {
     assert.equal(parseAIModelOptions('custom/model')[0].id, 'custom/model');
   });
 
+  it('resolves new chat endpoints and keeps retired models only for history', () => {
+    const registry = createAIModelRegistry();
+    assert.equal(registry.normalizeAIModel('openai/gpt-6.3-astra').id, 'gpt-6.3-astra');
+    assert.equal(registry.normalizeAIModel('gpt-6.3-astra').pricing?.outputPerMillion, 40);
+    assert.equal(registry.normalizeAIModel('claude-opus-5-6').id, 'claude-opus-5.6');
+    assert.equal(registry.normalizeAIModel('claude-sonnet-5.6').provider, 'anthropic');
+    const history = getHistoricalAIModelOptions();
+    for (const id of ['cohere/north-mini-code:free', 'poolside/laguna-s-2.1:free', 'tencent/hy3', 'tencent/hy4-preview']) {
+      assert.ok(!registry.modelOptions.some(m => m.id === id));
+      assert.ok(history.some(m => m.id === id));
+    }
+    assert.equal(history.find(m => m.id === 'glm-5.3')?.pricing?.inputPerMillion, 1.4);
+    assert.equal(registry.normalizeAIModel('glm-5.3').pricing?.inputPerMillion, 0.45);
+  });
+
   it('exposes image capability per endpoint independently of model pricing', () => {
     const { models } = createAIModelRegistry().getAIModelResponse();
     const vision = new Map(models.map(model => [model.id, model.supportsImages]));
@@ -35,6 +50,9 @@ describe('AI model registry', () => {
     assert.equal(vision.get('gpt-6.1-sol'), true);
     assert.equal(vision.get('claude-sonnet-5.5'), true);
     assert.equal(vision.get('glm-5.3'), false);
+    assert.equal(vision.get('glm-5.4'), true);
+    assert.equal(vision.get('nvidia/nemotron-3.5-lightning:free'), false);
+    assert.equal(vision.get('nvidia/nemotron-3.5-super-vl:free'), true);
   });
 
   it('uses cached input pricing when reported', () => {

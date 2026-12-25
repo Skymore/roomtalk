@@ -1197,13 +1197,14 @@ describe('AI socket handlers', () => {
       },
     };
     const { io, socket, store } = createHarness({
-      model: anthropicModel,
+      model: { ...anthropicModel, apiModel: 'claude-opus-5-6' },
       aiClientWrapper: { provider: 'anthropic', client: anthropicClient },
     });
 
     await socket.invoke('ask_ai', { roomId: 'room-1', model: anthropicModel.id, systemPrompt: 'Use A2UI for visual answers.' });
 
     assert.equal(streamCalls.length, 2);
+    assert.deepEqual(streamCalls[0].thinking, { type: 'adaptive' });
     assert.equal(streamCalls[0].tools?.[0]?.name, 'a2ui_update');
     assert.equal(streamCalls[1].messages.some((message: any) =>
       message.role === 'user' && Array.isArray(message.content) && message.content.some((block: any) => block.type === 'tool_result')

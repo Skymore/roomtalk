@@ -38,11 +38,12 @@ describe("aiModels", () => {
     expect(FALLBACK_AI_MODEL).toBe("deepseek-v4-pro");
     expect(FALLBACK_AI_MODELS.some(model => model.id === "gpt-6.1-sol")).toBe(true);
     const astra = FALLBACK_AI_MODELS.find(model => model.id === "gpt-6-astra")!;
-    const fable = FALLBACK_AI_MODELS.find(model => model.id === "claude-fable-5.1")!;
+    const latestAstra = FALLBACK_AI_MODELS.find(model => model.id === "gpt-6.3-astra")!;
+    const fable = FALLBACK_AI_MODELS.find(model => model.id === "claude-fable-5.2")!;
     const luna = FALLBACK_AI_MODELS.find(model => model.id === "gpt-6-luna")!;
     expect(isPremiumAIModel(astra)).toBe(true);
     expect(getAIModelAccessReason({ effectiveTier: "guest", creditBalanceUsd: 5 }, { id: "gpt-6.1-sol" })).toBeUndefined();
-    for (const model of [astra, fable]) {
+    for (const model of [astra, latestAstra, fable]) {
       expect(getAIModelAccessReason({ effectiveTier: "guest", creditBalanceUsd: 5 }, model)).toBe("aiModelMembershipRequired");
       expect(getAIModelAccessReason({ effectiveTier: "free", creditBalanceUsd: 50 }, model)).toBe("aiModelMembershipRequired");
       expect(getAIModelAccessReason({ effectiveTier: "pro", creditBalanceUsd: 20 }, model)).toBeUndefined();

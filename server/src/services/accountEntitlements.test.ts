@@ -94,7 +94,7 @@ describe('AI model access policy', () => {
   });
   it('requires active membership for Astra and Fable, even with guest credits', () => {
     assert.match(getAIModelAccessError(null, cheap)!, /temporarily unavailable/);
-    for (const id of ['gpt-6-astra', 'claude-fable-5.1']) {
+    for (const id of ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra', 'claude-fable-5.1', 'claude-fable-5.2']) {
       const model = { id, pricing: { inputPerMillion: 10 } };
       assert.match(getAIModelAccessError({ effectiveTier: 'guest', creditBalanceUsd: 5 }, model)!, /membership/);
       assert.match(getAIModelAccessError(account(50), model)!, /membership/);

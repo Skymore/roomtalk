@@ -121,7 +121,7 @@ describe('CodeAgentModelGateway', () => {
       settleAccountAIUsage: async input => { billedCost = input.costUsd; return null; },
       fetchFn: async (_url, init) => { body = JSON.parse(String(init?.body)); return new Response(JSON.stringify({ content: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.0123 } }), { headers: { 'content-type': 'application/json' } }); },
     });
-    const model: AIModelOption = { id: 'claude-fable-5.1', apiModel: 'claude-fable-5-1', provider: 'anthropic', label: 'Fable', description: 'Test model', pricing: { currency: 'USD', inputPerMillion: 10, outputPerMillion: 50 } };
+    const model: AIModelOption = { id: 'claude-fable-5.2', apiModel: 'claude-fable-5-2', provider: 'anthropic', label: 'Fable', description: 'Test model', pricing: { currency: 'USD', inputPerMillion: 10, outputPerMillion: 50 } };
     const token = gateway.issueTurnToken({ roomId: 'room', clientId: 'client', turnId: 'turn', mode: 'plan', model });
     server = await createTestServer(gateway);
     const response = await fetch(`${server.baseUrl}/api/code-agent/model-gateway/v1/messages`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: model.apiModel, temperature: 0.7, top_p: 0.9, top_k: 10, thinking: { type: 'disabled' }, tool_choice: { type: 'any' }, messages: [{ role: 'user', content: 'hi' }], max_tokens: 100 }) });
