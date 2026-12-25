@@ -4,15 +4,15 @@ import { createAIRoleDraftGenerator, parseAIRoleDraft } from './aiRoleGenerator'
 import { AIModelOption } from '../types';
 
 const model: AIModelOption = {
-  id: 'google/gemini-3.8-flash',
-  apiModel: 'google/gemini-3.8-flash',
+  id: 'gpt-6-luna',
+  apiModel: 'openai/gpt-6-luna',
   provider: 'openrouter',
-  label: 'Gemini 3.5 Flash',
-  description: 'Google Gemini 3.5 Flash via OpenRouter',
+  label: 'GPT-6 Luna',
+  description: 'GPT-6 Luna via OpenRouter',
 };
 
 describe('AI role generator', () => {
-  it('generates a structured draft with Gemini 3.8 Flash through OpenRouter', async () => {
+  it('generates a structured draft with GPT-6 Luna through OpenRouter', async () => {
     const requests: any[] = [];
     const generateDraft = createAIRoleDraftGenerator({
       model,
@@ -35,7 +35,7 @@ describe('AI role generator', () => {
       name: 'Reviewer',
       systemPrompt: 'Review code rigorously.',
     });
-    assert.equal(requests[0].model, 'google/gemini-3.8-flash');
+    assert.equal(requests[0].model, 'openai/gpt-6-luna');
     assert.equal(requests[0].messages[1].content, 'Create a code reviewer');
     assert.deepEqual(requests[0].response_format, { type: 'json_object' });
   });

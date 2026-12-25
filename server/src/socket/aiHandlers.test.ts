@@ -690,7 +690,7 @@ describe('AI socket handlers', () => {
       roomId: 'room-1',
       content: 'use Bing for the next pass',
       model: selectedModel.id,
-      codexModel: 'gpt-5.6-sol',
+      codexModel: 'gpt-6.2-sol',
       codexReasoningEffort: 'high',
       codexPermissionMode: 'fullAccess',
       codexServiceTier: 'priority',
@@ -707,7 +707,7 @@ describe('AI socket handlers', () => {
       clientId: 'client-1',
       selectedModel,
       codexRunSettings: {
-        model: 'gpt-5.6-sol',
+        model: 'gpt-6.2-sol',
         reasoningEffort: 'high',
         permissionMode: 'fullAccess',
         serviceTier: 'priority',
@@ -779,7 +779,7 @@ describe('AI socket handlers', () => {
     await socket.invoke('ask_ai', {
       roomId: 'room-1',
       model: selectedModel.id,
-      codexModel: 'gpt-5.6-sol',
+      codexModel: 'gpt-6.2-sol',
       codexReasoningEffort: 'high',
       codexPermissionMode: 'fullAccess',
       codexServiceTier: 'priority',
@@ -787,7 +787,7 @@ describe('AI socket handlers', () => {
 
     assert.equal(calls.length, 1);
     assert.deepEqual((calls[0][0] as any).codexRunSettings, {
-      model: 'gpt-5.6-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'high',
       permissionMode: 'fullAccess',
       serviceTier: 'priority',

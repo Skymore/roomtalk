@@ -13,7 +13,7 @@ describe('room Codex settings', () => {
     localStorage.clear();
   });
 
-  it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra'])(
+  it.each(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
     'preserves %s and Fast mode across reloads',
     model => {
       updateStoredRoomCodexSettings('room-a', { model, serviceTier: 'priority' });
@@ -23,7 +23,7 @@ describe('room Codex settings', () => {
 
   it('follows the Codex default model per room', () => {
     expect(getStoredRoomCodexSettings('room-a')).toEqual({
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'high',
       permissionMode: 'edit',
       serviceTier: 'default',
@@ -48,7 +48,7 @@ describe('room Codex settings', () => {
       serviceTier: 'priority',
     });
     saveRoomCodexSettings('room-b', {
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'high',
       permissionMode: 'fullAccess',
       serviceTier: 'priority',
@@ -61,7 +61,7 @@ describe('room Codex settings', () => {
       serviceTier: 'priority',
     });
     expect(getStoredRoomCodexSettings('room-b')).toEqual({
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'high',
       permissionMode: 'fullAccess',
       serviceTier: 'priority',
@@ -77,18 +77,18 @@ describe('room Codex settings', () => {
     }, defaultCodexRunSettings());
 
     expect(updated).toEqual({
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'high',
       permissionMode: 'edit',
       serviceTier: 'default',
     });
   });
 
-  it('migrates the previous default while retaining explicit older-model choices', () => {
+  it('uses the current default for retired models', () => {
     localStorage.setItem('roomtalk:codex-settings:room-a', JSON.stringify({ schemaVersion: 3, model: 'gpt-5.6-sol', reasoningEffort: 'high', permissionMode: 'fullAccess', serviceTier: 'priority' }));
-    expect(getStoredRoomCodexSettings('room-a')).toMatchObject({ model: 'gpt-6.1-sol', reasoningEffort: 'high', permissionMode: 'fullAccess', serviceTier: 'priority' });
+    expect(getStoredRoomCodexSettings('room-a')).toMatchObject({ model: 'gpt-6.2-sol', reasoningEffort: 'high', permissionMode: 'fullAccess', serviceTier: 'priority' });
     saveRoomCodexSettings('room-a', { model: 'gpt-5.6-sol', reasoningEffort: 'high', permissionMode: 'edit', serviceTier: 'default' });
-    expect(getStoredRoomCodexSettings('room-a').model).toBe('gpt-5.6-sol');
+    expect(getStoredRoomCodexSettings('room-a').model).toBe('gpt-6.2-sol');
   });
 
   it('migrates legacy model defaults without changing the Codex approval preset', () => {
@@ -100,7 +100,7 @@ describe('room Codex settings', () => {
     }));
 
     expect(getStoredRoomCodexSettings('room-a')).toEqual({
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'high',
       permissionMode: 'approveForMe',
       serviceTier: 'default',
@@ -113,7 +113,7 @@ describe('room Codex settings', () => {
       serviceTier: 'default',
     });
     expect(getStoredRoomCodexSettings('room-a')).toEqual({
-      model: 'gpt-5.5',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'xhigh',
       permissionMode: 'approveForMe',
       serviceTier: 'default',

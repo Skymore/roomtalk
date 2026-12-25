@@ -3131,7 +3131,7 @@ describe('CodeAgentSessionService', () => {
     let sandboxService: FakeCodeAgentSandboxService;
     const runner: CodeAgentRunnerClient = {
       async run(request, handlers, context): Promise<CodeAgentRunnerRunResult> {
-        assert.equal(request.codexModel, 'gpt-5.6-sol');
+        assert.equal(request.codexModel, 'gpt-6.2-sol');
         assert.equal(request.codexReasoningEffort, 'high');
         assert.equal(request.codexPermissionMode, 'fullAccess');
         assert.equal(request.codexServiceTier, 'priority');
@@ -3208,7 +3208,7 @@ describe('CodeAgentSessionService', () => {
       roomId: 'room-1',
       clientId: 'client-1',
       selectedModel,
-      codexRunSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'high', permissionMode: 'fullAccess', serviceTier: 'priority' },
+      codexRunSettings: { model: 'gpt-6.2-sol', reasoningEffort: 'high', permissionMode: 'fullAccess', serviceTier: 'priority' },
     });
 
     assert.deepEqual(result, { success: true, messageId: 'ai-1' });
@@ -3228,10 +3228,10 @@ describe('CodeAgentSessionService', () => {
     const messages = setup.store.messages.get('room-1') || [];
     assert.equal(messages[messages.length - 1].content, 'Codex done');
     assert.deepEqual(messages[messages.length - 1].aiModel, {
-      id: 'gpt-5.6-sol',
-      apiModel: 'gpt-5.6-sol',
+      id: 'gpt-6.2-sol',
+      apiModel: 'gpt-6.2-sol',
       provider: 'openai',
-      label: 'GPT-5.6-Sol High',
+      label: 'GPT-6.2-Sol High',
     });
     assert.deepEqual(messages[messages.length - 1].usage, {
       promptTokens: 1200,
@@ -3317,7 +3317,7 @@ describe('CodeAgentSessionService', () => {
     let sandboxService: FakeCodeAgentSandboxService;
     const runner: CodeAgentRunnerClient = {
       async run(request, handlers, context): Promise<CodeAgentRunnerRunResult> {
-        assert.equal(request.codexModel, 'gpt-5.5');
+        assert.equal(request.codexModel, 'gpt-6.1-terra');
         assert.equal(request.codexReasoningEffort, 'xhigh');
         assert.equal(request.codexServiceTier, 'default');
         assert.equal(context?.backend, 'codex-app-server');
@@ -3400,7 +3400,7 @@ describe('CodeAgentSessionService', () => {
       roomId: 'room-1',
       clientId: 'client-1',
       selectedModel,
-      codexRunSettings: { model: 'gpt-5.5', reasoningEffort: 'xhigh', permissionMode: 'approveForMe', serviceTier: 'default' },
+      codexRunSettings: { model: 'gpt-6.1-terra', reasoningEffort: 'xhigh', permissionMode: 'approveForMe', serviceTier: 'default' },
     });
 
     assert.deepEqual(result, { success: true, messageId: 'ai-1' });
@@ -3431,10 +3431,10 @@ describe('CodeAgentSessionService', () => {
     assert.equal(messages[1].username, 'Codex');
     assert.equal(messages[messages.length - 1].content, 'Codex app-server done');
     assert.deepEqual(messages[messages.length - 1].aiModel, {
-      id: 'gpt-5.5',
-      apiModel: 'gpt-5.5',
+      id: 'gpt-6.1-terra',
+      apiModel: 'gpt-6.1-terra',
       provider: 'openai',
-      label: 'GPT-5.5 Extra High',
+      label: 'GPT-6.1-Terra Extra High',
     });
   });
 

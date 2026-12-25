@@ -39,7 +39,7 @@ vi.mock('@heroui/react', () => ({
       selectAIModel: 'premium-model',
       codeAgentModeControl: 'edit',
       selectCodexPermission: 'fullAccess',
-      selectCodexModel: 'gpt-5.6-sol',
+      selectCodexModel: 'gpt-6.2-sol',
       selectCodexReasoning: 'xhigh',
       selectCodexSpeed: 'priority',
     };
@@ -230,7 +230,7 @@ describe('MessageInputAIControls', () => {
         codeAgentBackend="codex-app-server"
         codeAgentMode="approveForMe"
         codeAgentAvailableModes={['plan', 'edit', 'approveForMe', 'fullAccess']}
-        codexRunSettings={{ model: 'gpt-5.5', reasoningEffort: 'medium', permissionMode: 'approveForMe', serviceTier: 'default' }}
+        codexRunSettings={{ model: 'gpt-6.1-terra', reasoningEffort: 'medium', permissionMode: 'approveForMe', serviceTier: 'default' }}
         onCodexRunSettingsChange={onCodexRunSettingsChange}
       />
     );
@@ -247,7 +247,7 @@ describe('MessageInputAIControls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'apply' }));
 
     expect(onCodexRunSettingsChange).toHaveBeenCalledWith({
-      model: 'gpt-5.6-sol',
+      model: 'gpt-6.2-sol',
       reasoningEffort: 'xhigh',
       permissionMode: 'approveForMe',
       serviceTier: 'priority',
@@ -266,7 +266,7 @@ describe('MessageInputAIControls', () => {
         codeAgentBackend="codex-app-server"
         codeAgentMode="approveForMe"
         codeAgentAvailableModes={['plan', 'edit', 'approveForMe', 'fullAccess']}
-        codexRunSettings={{ model: 'gpt-5.5', reasoningEffort: 'xhigh', permissionMode: 'approveForMe', serviceTier: 'default' }}
+        codexRunSettings={{ model: 'gpt-6.1-terra', reasoningEffort: 'xhigh', permissionMode: 'approveForMe', serviceTier: 'default' }}
         onCodexRunSettingsChange={onCodexRunSettingsChange}
         onCodeAgentModeChange={onCodeAgentModeChange}
       />
@@ -276,7 +276,7 @@ describe('MessageInputAIControls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'apply' }));
 
     expect(onCodexRunSettingsChange).toHaveBeenCalledWith({
-      model: 'gpt-5.5',
+      model: 'gpt-6.1-terra',
       reasoningEffort: 'xhigh',
       permissionMode: 'fullAccess',
       serviceTier: 'default',
