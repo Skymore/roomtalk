@@ -1169,6 +1169,23 @@ describe('MessageList optimistic messages', () => {
     return { container, original, layout };
   };
 
+  it('anchors the first message when prepending removes its visible time separator', async () => {
+    const { container, original, layout } = await renderQuotedConversation(true);
+    const separator = container.querySelector('.roomtalk-timeline > time')!;
+    vi.spyOn(separator, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 12, 100, 20));
+    container.scrollTop = 0;
+    fireEvent.scroll(container);
+    await waitFor(() => expect(socketMock.requestHistory).toHaveBeenCalledTimes(2));
+    layout.offset += 550;
+    layout.height += 550;
+    await resolveNextHistory({
+      roomId: 'room-1', snapshotSeq: 3, mode: 'prepend', hasMore: false,
+      messages: [message({ id: 'older', position: 1 })],
+    });
+    expect(separator.isConnected).toBe(false);
+    expect(original.getBoundingClientRect().top).toBe(36);
+  });
+
   it('unlocks the next cursor when a fast history page finishes in the same render batch', async () => {
     const { container } = await renderQuotedConversation(true);
     container.scrollTop = 0;
@@ -1475,11 +1492,18 @@ describe('MessageList optimistic messages', () => {
 
     expect(observedElements).toContain(content);
 
+    const menuButton = document.createElement('button');
+    menuButton.dataset.messageMenu = '';
+    document.body.append(menuButton);
+    menuButton.focus();
     act(() => {
       scrollHeight = 1500;
       resizeCallbacks.forEach(callback => callback([], {} as ResizeObserver));
     });
+    menuButton.remove();
+    expect(scrollTop).toBe(900);
 
+    act(() => resizeCallbacks.forEach(callback => callback([], {} as ResizeObserver)));
     expect(scrollTop).toBe(1500);
   });
 

@@ -3,6 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cacheMediaBlob,
+  clearCachedMediaAsset,
+  clearCachedMediaForRoom,
+  clearCachedMediaForClient,
   getCachedMediaBlob,
   getCachedMediaObjectUrl,
   getCachedMediaObjectUrlFromCache,
@@ -34,6 +37,7 @@ describe("mediaCache", () => {
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("caches", {
+      delete: vi.fn(async (name: string) => cachesByName.delete(name)),
       open: vi.fn(async (name: string) => {
         if (!cachesByName.has(name)) {
           cachesByName.set(name, new Map());
@@ -48,7 +52,7 @@ describe("mediaCache", () => {
             store.set(key, response);
           }),
           keys: vi.fn(async () => [...store.keys()].map(key => new Request(`https://roomtalk.local${key}`))),
-          delete: vi.fn(async (request: Request) => store.delete(new URL(request.url).pathname)),
+          delete: vi.fn(async (request: string | Request) => store.delete(typeof request === "string" ? request : new URL(request.url).pathname)),
         };
       }),
     });
@@ -83,6 +87,65 @@ describe("mediaCache", () => {
     })).resolves.toBe("blob:cached-0");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a signed media response that finishes after an account switch", async () => {
+    const input = { assetId: "old-owner", kind: "image" as const };
+    let resolveDownload!: (value: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { resolveDownload = resolve; }));
+    const download = getCachedMediaObjectUrl({ ...input, url: "https://signed.example/previous-owner" });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    localStorage.setItem("clientId", "client-2");
+    resolveDownload(new Response("previous owner"));
+    await expect(download).resolves.toBeNull();
+    await expect(getCachedMediaBlob(input.assetId)).resolves.toBeNull();
+    await expect(getCachedMediaObjectUrlFromCache(input)).resolves.toBeNull();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it.each(["asset", "room", "account"])("prevents a late download from restoring a cleared %s cache", async scope => {
+    const input = { assetId: `cleared-${scope}`, roomId: "cleared-room", kind: "image" as const };
+    let resolveDownload!: (value: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { resolveDownload = resolve; }));
+    const download = getCachedMediaObjectUrl({ ...input, url: "https://signed.example/old" });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    if (scope === "room") await clearCachedMediaForRoom(input.roomId);
+    if (scope === "asset") await clearCachedMediaAsset(input.assetId);
+    if (scope === "account") await clearCachedMediaForClient("client-1");
+    resolveDownload(new Response("stale"));
+    await expect(download).resolves.toBeNull();
+    await expect(getCachedMediaObjectUrlFromCache(input)).resolves.toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response("fresh"));
+    await expect(getCachedMediaObjectUrl({ ...input, url: "https://signed.example/new" })).resolves.toBe("blob:cached-0");
+  });
+
+  it.each(["asset", "room"])("does not restore a deleted %s when a sender write finishes", async scope => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const blob = new Blob(["upload"]);
+    const arrayBuffer = vi.fn(async () => { await pending; return new ArrayBuffer(6); });
+    Object.defineProperty(blob, "arrayBuffer", { value: arrayBuffer });
+    const assetId = "late-" + scope;
+    const write = cacheMediaBlob({ assetId, kind: "image", roomId: "removed", blob });
+    await vi.waitFor(() => expect(arrayBuffer).toHaveBeenCalled());
+    const cleared = scope === "asset" ? clearCachedMediaAsset(assetId) : clearCachedMediaForRoom("removed");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    release();
+    await Promise.all([write, cleared]);
+    await expect(getCachedMediaBlob(assetId)).resolves.toBeNull();
+  });
+
+  it("does not recreate a cleared object URL when a cached read is pending", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const match = vi.fn(async () => { await pending; return new Response("old data"); });
+    vi.spyOn(caches, "open").mockResolvedValue({ match, delete: async () => true } as unknown as Cache);
+    const read = getCachedMediaObjectUrlFromCache({ assetId: "late-read", kind: "image" });
+    await vi.waitFor(() => expect(match).toHaveBeenCalledOnce());
+    await clearCachedMediaAsset("late-read");
+    release();
+    await expect(read).resolves.toBeNull();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
   it("returns cached media blobs for local download and share", async () => {

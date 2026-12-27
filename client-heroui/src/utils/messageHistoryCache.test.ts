@@ -125,6 +125,33 @@ describe('messageHistoryCache invalidation', () => {
     expect((controlledDb.records.get(roomId) as CachedRoomMessageWindow).messages[0]?.content).toBe('latest');
   });
 
+  it('does not hydrate or touch the previous account’s messages after switching during an IndexedDB read', async () => {
+    const controlledDb = installControlledIndexedDb();
+    const roomId = 'pending-account-read';
+    localStorage.setItem('clientId', 'owner-before-switch');
+    controlledDb.records.set(roomId, cachedWindow(roomId, 'private'));
+    const read = readCachedRoomMessageWindow(roomId);
+    localStorage.setItem('clientId', 'owner-after-switch');
+    controlledDb.releaseFirstOpen();
+
+    await expect(read).resolves.toBeNull();
+    expect(readMemoryRoomMessageWindow(roomId)).toBeNull();
+    expect(controlledDb.getPutCount()).toBe(0);
+  });
+
+  it('keeps a valid older-page boundary when trimming a fully loaded conversation', async () => {
+    const roomId = 'trimmed-window';
+    const window = cachedWindow(roomId, 'history');
+    const messages = Array.from({ length: 150 }, (_, index) => ({ ...window.messages[0], id: `m${index}` }));
+    messages.push({ ...window.messages[0], id: 'temp-pending' });
+    await writeCachedRoomMessageWindow({ ...window, messages, oldestMessageId: 'm0' });
+    const cached = readMemoryRoomMessageWindow(roomId);
+    expect(cached?.messages).toHaveLength(100);
+    expect(cached?.messages[0].id).toBe('m50');
+    expect(cached?.oldestMessageId).toBe('m50');
+    expect(cached?.hasMore).toBe(true);
+  });
+
   it('does not persist a queued write into a different client cache', async () => {
     const controlledDb = installControlledIndexedDb();
     localStorage.setItem('clientId', 'owner-before-switch');

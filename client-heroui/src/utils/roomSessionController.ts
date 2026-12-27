@@ -534,6 +534,9 @@ export class RoomSessionController {
       attempt: 0,
       error: null,
     }, 'socket-disconnected', { reason, previousSocketId });
+    // The old drive no longer owns the pending join. Keep a drive waiting
+    // for the transport so its connection deadline can settle the caller.
+    if (this.completion) void this.driveDesiredRoom();
   };
 
   private async runRegistrationLoop(acknowledgementTimeoutMs: number) {
@@ -635,6 +638,11 @@ export class RoomSessionController {
         error: null,
       }, 'join-attempt');
 
+      const leaveSupersededRoom = () => {
+        if (this.connectedSocketId() === socketId && this.desiredRoom?.roomId !== desired.roomId) {
+          this.transport.emitLeave(desired.roomId);
+        }
+      };
       try {
         const response = await this.waitForAck<RoomSessionJoinAck>({
           socketId,
@@ -642,14 +650,12 @@ export class RoomSessionController {
           timeoutMessage: 'Timed out while joining room',
           emit: callback => this.transport.emitJoin(desired.roomId, desired.password, callback),
           onLateResponse: lateResponse => {
-            if (lateResponse.success && this.desiredRoom?.roomId !== desired.roomId) {
-              this.transport.emitLeave(desired.roomId);
-            }
+            if (lateResponse.success) leaveSupersededRoom();
           },
         });
         if (!response.success) throw responseError(response, 'Failed to join room');
         if (!this.isCurrentDrive(desired, driveVersion) || this.connectedSocketId() !== socketId) {
-          this.transport.emitLeave(desired.roomId);
+          leaveSupersededRoom();
           return;
         }
         const result: RoomSessionResult = {
@@ -665,8 +671,12 @@ export class RoomSessionController {
         if (joinError instanceof RoomSessionTransportChangedError || !this.isCurrentDrive(desired, driveVersion)) {
           return;
         }
-        if (/not registered/i.test(joinError.message)) {
+        if (getRoomSessionErrorCode(joinError) === 'NOT_REGISTERED' || /not registered/i.test(joinError.message)) {
           this.registeredSocketId = null;
+          if (joinAttempt >= this.maxJoinAttempts) {
+            this.markUnavailable(joinError);
+            return;
+          }
           try {
             await this.ensureRegistered();
           } catch (registrationError) {

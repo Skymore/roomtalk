@@ -19,9 +19,16 @@ const POSTER_MAX_WIDTH = 640;
 const POSTER_MAX_HEIGHT = 640;
 
 const objectUrls = new Map<string, string>();
-const inFlightBodyUrls = new Map<string, Promise<string | null>>();
-const inFlightBodyWrites = new Map<string, Promise<void>>();
-const inFlightPosterUrls = new Map<string, Promise<string | null>>();
+const inFlightUrls = new Map<string, {
+  ownerId: string;
+  roomId?: string;
+  request: Promise<string | null>;
+}>();
+const inFlightWrites = new Map<string, {
+  ownerId: string;
+  roomId?: string;
+  promise: Promise<void>;
+}>();
 let legacyCacheCleanup: Promise<void> | null = null;
 
 type MediaCacheName = typeof MEDIA_BODY_CACHE_NAME | typeof VIDEO_POSTER_CACHE_NAME;
@@ -116,9 +123,9 @@ const withMediaIndexStore = async <T>(
   }
 };
 
-const putMediaIndexEntry = async (entry: MediaCacheEntry) => {
+const putMediaIndexEntry = async (entry: MediaCacheEntry, ownerId: string) => {
   if (!canUseMediaIndex()) return;
-  await withMediaIndexStore("readwrite", store => store.put(entry));
+  await withMediaIndexStore("readwrite", store => store.put(entry), ownerId);
 };
 
 const deleteMediaIndexEntry = async (entryKey: string, ownerId = getBrowserCacheOwnerId()) => {
@@ -126,12 +133,12 @@ const deleteMediaIndexEntry = async (entryKey: string, ownerId = getBrowserCache
   await withMediaIndexStore("readwrite", store => store.delete(entryKey), ownerId);
 };
 
-const touchMediaIndexEntry = async (cacheName: MediaCacheName, assetId: string) => {
+const touchMediaIndexEntry = async (cacheName: MediaCacheName, assetId: string, ownerId: string) => {
   if (!canUseMediaIndex()) return;
   const entryKey = mediaEntryKey(cacheName, assetId);
-  const entry = await withMediaIndexStore<MediaCacheEntry | undefined>("readonly", store => store.get(entryKey));
+  const entry = await withMediaIndexStore<MediaCacheEntry | undefined>("readonly", store => store.get(entryKey), ownerId);
   if (!entry) return;
-  await putMediaIndexEntry({ ...entry, lastAccessedAt: Date.now() });
+  await putMediaIndexEntry({ ...entry, lastAccessedAt: Date.now() }, ownerId);
 };
 
 const readAllMediaIndexEntries = async (ownerId = getBrowserCacheOwnerId()): Promise<MediaCacheEntry[]> => {
@@ -218,16 +225,18 @@ export const shouldCacheMediaBody = (
 const getBlobObjectUrlFromCache = async (
   cacheName: MediaCacheName,
   key: string,
-  assetId?: string,
-  roomId?: string,
+  assetId: string,
+  roomId: string | undefined,
+  ownerId: string,
+  isCurrent: () => boolean,
 ) => {
-  const resolvedCacheName = resolveCacheName(cacheName);
+  const resolvedCacheName = resolveCacheName(cacheName, ownerId);
   const objectUrlKey = getCacheObjectUrlKey(resolvedCacheName, key);
   const existingObjectUrl = objectUrls.get(objectUrlKey);
   if (existingObjectUrl) {
     objectUrls.delete(objectUrlKey);
     objectUrls.set(objectUrlKey, existingObjectUrl);
-    if (assetId) void touchMediaIndexEntry(cacheName, assetId).catch(() => undefined);
+    void touchMediaIndexEntry(cacheName, assetId, ownerId).catch(() => undefined);
     return existingObjectUrl;
   }
 
@@ -238,25 +247,23 @@ const getBlobObjectUrlFromCache = async (
   }
 
   const blob = await cachedResponse.blob();
-  if (blob.size === 0) {
+  if (blob.size === 0 || !isCurrent()) {
     return null;
   }
 
-  if (assetId) {
-    const cachedAtHeader = Date.parse(cachedResponse.headers.get("X-RoomTalk-Cached-At") || "");
-    const now = Date.now();
-    void putMediaIndexEntry({
-      entryKey: mediaEntryKey(cacheName, assetId),
-      assetId,
-      roomId: roomId || cachedResponse.headers.get("X-RoomTalk-Room-Id") || undefined,
-      cacheName,
-      cacheKey: key,
-      byteSize: blob.size,
-      mimeType: cachedResponse.headers.get("Content-Type") || blob.type || undefined,
-      cachedAt: Number.isFinite(cachedAtHeader) ? cachedAtHeader : now,
-      lastAccessedAt: now,
-    }).catch(() => undefined);
-  }
+  const cachedAtHeader = Date.parse(cachedResponse.headers.get("X-RoomTalk-Cached-At") || "");
+  const now = Date.now();
+  void putMediaIndexEntry({
+    entryKey: mediaEntryKey(cacheName, assetId),
+    assetId,
+    roomId: roomId || cachedResponse.headers.get("X-RoomTalk-Room-Id") || undefined,
+    cacheName,
+    cacheKey: key,
+    byteSize: blob.size,
+    mimeType: cachedResponse.headers.get("Content-Type") || blob.type || undefined,
+    cachedAt: Number.isFinite(cachedAtHeader) ? cachedAtHeader : now,
+    lastAccessedAt: now,
+  }, ownerId).catch(() => undefined);
 
   return rememberObjectUrl(objectUrlKey, blob);
 };
@@ -273,18 +280,11 @@ export const getCachedMediaObjectUrlFromCache = async (input: {
   }
   void cleanupLegacyMediaCaches();
 
-  try {
-    const key = bodyCacheKey(assetId);
-    await inFlightBodyWrites.get(`${resolveCacheName(MEDIA_BODY_CACHE_NAME)}:${key}`);
-    return await getBlobObjectUrlFromCache(MEDIA_BODY_CACHE_NAME, key, assetId, roomId);
-  } catch (error) {
-    console.warn("Cached media object URL unavailable:", error);
-    return null;
-  }
+  return getOrCreateMediaUrl(MEDIA_BODY_CACHE_NAME, assetId, roomId);
 };
 
-const trimCacheWithoutIndex = async (cacheName: MediaCacheName, maxBytes: number) => {
-  const resolvedCacheName = resolveCacheName(cacheName);
+const trimCacheWithoutIndex = async (cacheName: MediaCacheName, maxBytes: number, ownerId: string) => {
+  const resolvedCacheName = resolveCacheName(cacheName, ownerId);
   const cache = await caches.open(resolvedCacheName);
   const requests = await cache.keys();
   const entries = await Promise.all(requests.map(async (request) => {
@@ -321,67 +321,122 @@ const getBodyCacheBudget = async () => {
     : FALLBACK_MEDIA_CACHE_BYTES;
 };
 
-const trimIndexedMediaCache = async (cacheName: MediaCacheName, maxBytes: number) => {
-  const entries = (await readAllMediaIndexEntries())
+const trimIndexedMediaCache = async (cacheName: MediaCacheName, maxBytes: number, ownerId: string) => {
+  const entries = (await readAllMediaIndexEntries(ownerId))
     .filter(entry => entry.cacheName === cacheName)
     .sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
   let totalBytes = entries.reduce((total, entry) => total + entry.byteSize, 0);
   if (totalBytes <= maxBytes) return;
 
-  const resolvedCacheName = resolveCacheName(cacheName);
+  const resolvedCacheName = resolveCacheName(cacheName, ownerId);
   const cache = await caches.open(resolvedCacheName);
   for (const entry of entries) {
     await cache.delete(entry.cacheKey);
     deleteRememberedObjectUrl(resolvedCacheName, entry.cacheKey);
-    await deleteMediaIndexEntry(entry.entryKey);
+    await deleteMediaIndexEntry(entry.entryKey, ownerId);
     totalBytes -= entry.byteSize;
     if (totalBytes <= maxBytes) return;
   }
 };
 
-const trimMediaCaches = async () => {
+const trimMediaCache = async (cacheName: MediaCacheName, ownerId: string) => {
   if (!canUseMediaIndex()) {
-    await trimCacheWithoutIndex(MEDIA_BODY_CACHE_NAME, FALLBACK_MEDIA_CACHE_BYTES);
-    await trimCacheWithoutIndex(VIDEO_POSTER_CACHE_NAME, MAX_POSTER_CACHE_BYTES);
-    return;
+    return trimCacheWithoutIndex(cacheName, cacheName === MEDIA_BODY_CACHE_NAME ? FALLBACK_MEDIA_CACHE_BYTES : MAX_POSTER_CACHE_BYTES, ownerId);
   }
-  await trimIndexedMediaCache(MEDIA_BODY_CACHE_NAME, await getBodyCacheBudget());
-  await trimIndexedMediaCache(VIDEO_POSTER_CACHE_NAME, MAX_POSTER_CACHE_BYTES);
+  const budget = cacheName === MEDIA_BODY_CACHE_NAME ? await getBodyCacheBudget() : MAX_POSTER_CACHE_BYTES;
+  return trimIndexedMediaCache(cacheName, budget, ownerId);
 };
 
-const putBlobInCache = async (
+const putBlobInCache = (
   cacheName: MediaCacheName,
   assetId: string,
   key: string,
   blob: Blob,
   mimeType: string | undefined,
-  roomId?: string,
+  roomId: string | undefined,
+  ownerId: string,
 ) => {
-  void ensurePersistentBrowserStorage();
-  const headers = new Headers();
-  if (mimeType || blob.type) {
-    headers.set("Content-Type", mimeType || blob.type);
-  }
-  headers.set("X-RoomTalk-Cached-At", new Date().toISOString());
-  headers.set("X-RoomTalk-Byte-Size", String(blob.size));
-  if (roomId) headers.set("X-RoomTalk-Room-Id", roomId);
+  const resolvedCacheName = resolveCacheName(cacheName, ownerId);
+  const requestKey = getCacheObjectUrlKey(resolvedCacheName, key);
+  const existing = inFlightWrites.get(requestKey);
+  if (existing) return existing.promise;
 
-  const resolvedCacheName = resolveCacheName(cacheName);
-  const cache = await caches.open(resolvedCacheName);
-  await cache.put(key, new Response(await getPortableBlobBody(blob), { headers }));
-  const now = Date.now();
-  await putMediaIndexEntry({
-    entryKey: mediaEntryKey(cacheName, assetId),
-    assetId,
-    roomId,
-    cacheName,
-    cacheKey: key,
-    byteSize: blob.size,
-    mimeType: mimeType || blob.type || undefined,
-    cachedAt: now,
-    lastAccessedAt: now,
-  }).catch(() => undefined);
-  await trimMediaCaches().catch(() => undefined);
+  const promise = (async () => {
+    void ensurePersistentBrowserStorage();
+    const headers = new Headers();
+    if (mimeType || blob.type) {
+      headers.set("Content-Type", mimeType || blob.type);
+    }
+    headers.set("X-RoomTalk-Cached-At", new Date().toISOString());
+    headers.set("X-RoomTalk-Byte-Size", String(blob.size));
+    if (roomId) headers.set("X-RoomTalk-Room-Id", roomId);
+
+    const cache = await caches.open(resolvedCacheName);
+    await cache.put(key, new Response(await getPortableBlobBody(blob), { headers }));
+    const now = Date.now();
+    await putMediaIndexEntry({
+      entryKey: mediaEntryKey(cacheName, assetId),
+      assetId,
+      roomId,
+      cacheName,
+      cacheKey: key,
+      byteSize: blob.size,
+      mimeType: mimeType || blob.type || undefined,
+      cachedAt: now,
+      lastAccessedAt: now,
+    }, ownerId).catch(() => undefined);
+    await trimMediaCache(cacheName, ownerId).catch(() => undefined);
+  })().finally(() => inFlightWrites.delete(requestKey));
+  inFlightWrites.set(requestKey, { ownerId, roomId, promise });
+  return promise;
+};
+
+// Drop pending downloads immediately, but let writes already handed to the
+// browser finish before deleting their blobs and index entries.
+const finishMediaWrites = (ownerId: string, roomId?: string) => Promise.allSettled(
+  [...inFlightWrites.values()]
+    .filter(write => write.ownerId === ownerId && (!roomId || write.roomId === roomId))
+    .map(write => write.promise),
+);
+
+// A signed download or video decode can finish after a logout, room removal
+// or asset deletion. Only its original, still-active request may fill the cache.
+const getOrCreateMediaUrl = async (
+  cacheName: MediaCacheName,
+  assetId: string,
+  roomId: string | undefined,
+  mimeType?: string,
+  loadBlob?: () => Promise<Blob | null>,
+) => {
+  const ownerId = getBrowserCacheOwnerId();
+  const key = cacheName === MEDIA_BODY_CACHE_NAME ? bodyCacheKey(assetId) : posterCacheKey(assetId);
+  const objectUrlKey = getCacheObjectUrlKey(resolveCacheName(cacheName, ownerId), key);
+  // Cache-only reads must not wait for a network request.
+  const requestKey = loadBlob ? objectUrlKey : `cache:${objectUrlKey}`;
+  const existing = inFlightUrls.get(requestKey);
+  if (existing) return existing.request;
+
+  const isCurrent = () => inFlightUrls.get(requestKey)?.request === request && ownerId === getBrowserCacheOwnerId();
+  const request: Promise<string | null> = (async () => {
+    try {
+      await inFlightWrites.get(objectUrlKey)?.promise;
+      if (!isCurrent()) return null;
+      const cachedUrl = await getBlobObjectUrlFromCache(cacheName, key, assetId, roomId, ownerId, isCurrent);
+      if (!isCurrent()) return null;
+      if (cachedUrl || !loadBlob) return cachedUrl;
+      const blob = await loadBlob();
+      if (!blob?.size || !isCurrent()) return null;
+      await putBlobInCache(cacheName, assetId, key, blob, mimeType, roomId, ownerId);
+      return isCurrent() ? rememberObjectUrl(objectUrlKey, blob) : null;
+    } catch (error) {
+      console.warn("Media cache skipped:", error);
+      return null;
+    }
+  })().finally(() => {
+    if (inFlightUrls.get(requestKey)?.request === request) inFlightUrls.delete(requestKey);
+  });
+  inFlightUrls.set(requestKey, { ownerId, roomId, request });
+  return request;
 };
 
 export const getCachedMediaObjectUrl = async (input: {
@@ -398,42 +453,12 @@ export const getCachedMediaObjectUrl = async (input: {
   }
   void cleanupLegacyMediaCaches();
 
-  const key = bodyCacheKey(assetId);
-  const requestKey = `${resolveCacheName(MEDIA_BODY_CACHE_NAME)}:${key}`;
-  const existingRequest = inFlightBodyUrls.get(requestKey);
-  if (existingRequest) {
-    return existingRequest;
-  }
-
-  const request = (async () => {
-    try {
-      const cachedUrl = await getBlobObjectUrlFromCache(MEDIA_BODY_CACHE_NAME, key, assetId, roomId);
-      if (cachedUrl) {
-        return cachedUrl;
-      }
-
-      const response = await fetch(url, { cache: "force-cache" });
-      if (!response.ok) {
-        return null;
-      }
-
-      const blob = await response.blob();
-      if (kind === "video" && blob.size > SMALL_VIDEO_CACHE_MAX_BYTES) {
-        return null;
-      }
-
-      await putBlobInCache(MEDIA_BODY_CACHE_NAME, assetId, key, blob, mimeType, roomId);
-      return rememberObjectUrl(getCacheObjectUrlKey(resolveCacheName(MEDIA_BODY_CACHE_NAME), key), blob);
-    } catch (error) {
-      console.warn("Media body cache skipped:", error);
-      return null;
-    } finally {
-      inFlightBodyUrls.delete(requestKey);
-    }
-  })();
-
-  inFlightBodyUrls.set(requestKey, request);
-  return request;
+  return getOrCreateMediaUrl(MEDIA_BODY_CACHE_NAME, assetId, roomId, mimeType, async () => {
+    const response = await fetch(url, { cache: "force-cache" });
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    return shouldCacheMediaBody(kind, blob.size) ? blob : null;
+  });
 };
 
 export const getCachedMediaBlob = async (assetId?: string): Promise<Blob | null> => {
@@ -443,14 +468,16 @@ export const getCachedMediaBlob = async (assetId?: string): Promise<Blob | null>
   void cleanupLegacyMediaCaches();
 
   try {
-    const cache = await caches.open(resolveCacheName(MEDIA_BODY_CACHE_NAME));
+    const ownerId = getBrowserCacheOwnerId();
+    const cache = await caches.open(resolveCacheName(MEDIA_BODY_CACHE_NAME, ownerId));
     const cachedResponse = await cache.match(bodyCacheKey(assetId));
     if (!cachedResponse) {
       return null;
     }
 
     const blob = await cachedResponse.blob();
-    if (blob.size > 0) void touchMediaIndexEntry(MEDIA_BODY_CACHE_NAME, assetId).catch(() => undefined);
+    if (ownerId !== getBrowserCacheOwnerId()) return null;
+    if (blob.size > 0) void touchMediaIndexEntry(MEDIA_BODY_CACHE_NAME, assetId, ownerId).catch(() => undefined);
     return blob.size > 0 ? blob : null;
   } catch (error) {
     console.warn("Cached media blob unavailable:", error);
@@ -541,37 +568,7 @@ export const getCachedVideoPosterUrl = async (input: {
     return null;
   }
 
-  const key = posterCacheKey(assetId);
-  const requestKey = `${resolveCacheName(VIDEO_POSTER_CACHE_NAME)}:${key}`;
-  const existingRequest = inFlightPosterUrls.get(requestKey);
-  if (existingRequest) {
-    return existingRequest;
-  }
-
-  const request = (async () => {
-    try {
-      const cachedUrl = await getBlobObjectUrlFromCache(VIDEO_POSTER_CACHE_NAME, key, assetId, roomId);
-      if (cachedUrl) {
-        return cachedUrl;
-      }
-
-      const blob = await createVideoPosterBlob(videoUrl);
-      if (!blob || blob.size === 0) {
-        return null;
-      }
-
-      await putBlobInCache(VIDEO_POSTER_CACHE_NAME, assetId, key, blob, "image/jpeg", roomId);
-      return rememberObjectUrl(getCacheObjectUrlKey(resolveCacheName(VIDEO_POSTER_CACHE_NAME), key), blob);
-    } catch (error) {
-      console.warn("Video poster cache skipped:", error);
-      return null;
-    } finally {
-      inFlightPosterUrls.delete(requestKey);
-    }
-  })();
-
-  inFlightPosterUrls.set(requestKey, request);
-  return request;
+  return getOrCreateMediaUrl(VIDEO_POSTER_CACHE_NAME, assetId, roomId, "image/jpeg", () => createVideoPosterBlob(videoUrl));
 };
 
 export const cacheMediaBlob = async (input: {
@@ -585,19 +582,8 @@ export const cacheMediaBlob = async (input: {
   if (!assetId || !canUseBrowserCache() || !shouldCacheMediaBody(kind, blob.size)) return;
   void cleanupLegacyMediaCaches();
   const key = bodyCacheKey(assetId);
-  const requestKey = `${resolveCacheName(MEDIA_BODY_CACHE_NAME)}:${key}`;
-  const existingWrite = inFlightBodyWrites.get(requestKey);
-  if (existingWrite) return existingWrite;
-  const write = putBlobInCache(
-    MEDIA_BODY_CACHE_NAME,
-    assetId,
-    key,
-    blob,
-    mimeType,
-    roomId,
-  ).finally(() => inFlightBodyWrites.delete(requestKey));
-  inFlightBodyWrites.set(requestKey, write);
-  return write;
+  const ownerId = getBrowserCacheOwnerId();
+  return putBlobInCache(MEDIA_BODY_CACHE_NAME, assetId, key, blob, mimeType, roomId, ownerId);
 };
 
 const deleteIndexedMediaEntry = async (entry: MediaCacheEntry, ownerId = getBrowserCacheOwnerId()) => {
@@ -610,30 +596,36 @@ const deleteIndexedMediaEntry = async (entry: MediaCacheEntry, ownerId = getBrow
 
 export const clearCachedMediaAsset = async (assetId: string): Promise<void> => {
   if (!assetId || !canUseBrowserCache()) return;
-  const entries = await readAllMediaIndexEntries().catch(() => []);
-  const matches = entries.filter(entry => entry.assetId === assetId);
-  if (matches.length > 0) {
-    await Promise.all(matches.map(entry => deleteIndexedMediaEntry(entry)));
-  }
+  const ownerId = getBrowserCacheOwnerId();
   await Promise.all(([MEDIA_BODY_CACHE_NAME, VIDEO_POSTER_CACHE_NAME] as const).map(async cacheName => {
     const key = cacheName === MEDIA_BODY_CACHE_NAME ? bodyCacheKey(assetId) : posterCacheKey(assetId);
-    const resolvedCacheName = resolveCacheName(cacheName);
+    const resolvedCacheName = resolveCacheName(cacheName, ownerId);
+    const objectUrlKey = getCacheObjectUrlKey(resolvedCacheName, key);
+    inFlightUrls.delete(objectUrlKey);
+    inFlightUrls.delete(`cache:${objectUrlKey}`);
+    await inFlightWrites.get(objectUrlKey)?.promise.catch(() => undefined);
     const cache = await caches.open(resolvedCacheName);
     await cache.delete(key);
+    await deleteMediaIndexEntry(mediaEntryKey(cacheName, assetId), ownerId).catch(() => undefined);
     deleteRememberedObjectUrl(resolvedCacheName, key);
   }));
 };
 
 export const clearCachedMediaForRoom = async (roomId: string): Promise<void> => {
   if (!roomId || !canUseBrowserCache()) return;
-  const entries = await readAllMediaIndexEntries().catch(() => []);
+  const ownerId = getBrowserCacheOwnerId();
+  for (const [key, pending] of inFlightUrls) {
+    if (pending.ownerId === ownerId && pending.roomId === roomId) inFlightUrls.delete(key);
+  }
+  await finishMediaWrites(ownerId, roomId);
+  const entries = await readAllMediaIndexEntries(ownerId).catch(() => []);
   const matches = entries.filter(entry => entry.roomId === roomId);
   if (matches.length > 0) {
-    await Promise.all(matches.map(entry => deleteIndexedMediaEntry(entry)));
+    await Promise.all(matches.map(entry => deleteIndexedMediaEntry(entry, ownerId)));
   }
 
   await Promise.all(([MEDIA_BODY_CACHE_NAME, VIDEO_POSTER_CACHE_NAME] as const).map(async cacheName => {
-    const resolvedCacheName = resolveCacheName(cacheName);
+    const resolvedCacheName = resolveCacheName(cacheName, ownerId);
     const cache = await caches.open(resolvedCacheName);
     const requests = await cache.keys();
     await Promise.all(requests.map(async request => {
@@ -646,6 +638,10 @@ export const clearCachedMediaForRoom = async (roomId: string): Promise<void> => 
 };
 
 export const clearCachedMediaForClient = async (ownerId: string): Promise<void> => {
+  for (const [key, pending] of inFlightUrls) {
+    if (pending.ownerId === ownerId) inFlightUrls.delete(key);
+  }
+  await finishMediaWrites(ownerId);
   const resolvedNames = ([MEDIA_BODY_CACHE_NAME, VIDEO_POSTER_CACHE_NAME] as const)
     .map(cacheName => resolveCacheName(cacheName, ownerId));
   if (typeof caches !== "undefined") {

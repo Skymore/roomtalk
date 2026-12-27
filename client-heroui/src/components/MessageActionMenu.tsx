@@ -71,14 +71,19 @@ export function MessageActionMenu({ anchor, actions, label, details, onCopyText,
       menu.style.top = Math.max(y + 10, Math.min(desiredTop, y + height - menu.offsetHeight - 10)) + 'px';
       menu.style.setProperty('--tip-x', Math.max(18, Math.min(menu.offsetWidth - 18, center - left)) + 'px');
       menu.dataset.side = above ? 'above' : 'below';
+      return rect;
     };
-    position();
+    const initialRect = position();
     if (!menu.contains(document.activeElement)) {
       menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
     }
 
     const dismiss = (event: Event) => {
-      if (!(event.target instanceof Node && menu.contains(event.target))) onClose();
+      if (event.target instanceof Node && menu.contains(event.target)) return;
+      // A scroll queued before the context menu opened can arrive after focus.
+      const rect = anchor.element.getBoundingClientRect();
+      if (rect.top !== initialRect.top || rect.left !== initialRect.left
+        || (event.target instanceof Node && anchor.element.contains(event.target))) onClose();
     };
     window.addEventListener('scroll', dismiss, true);
     window.addEventListener('resize', position);

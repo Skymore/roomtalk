@@ -1624,6 +1624,26 @@ describe('useRoomMessageEvents event-log synchronization', () => {
     expect(screen.getByTestId('state').dataset.messages).toContain('server-message');
   });
 
+  it('does not restore a deleted room from an in-flight revalidation snapshot', async () => {
+    cacheMock.memory = {
+      roomId: 'room-1', messages: [message()], lastAppliedSeq: 1, hasMore: false, cachedAt: Date.now(),
+    };
+    let release!: (value: RoomSnapshotPayload) => void;
+    socketMock.requestSnapshot.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    render(<Harness />);
+    await waitFor(() => expect(socketMock.requestSnapshot).toHaveBeenCalledTimes(1));
+    act(() => socketMock.trigger('room_event_available', {
+      roomId: 'room-1', headSeq: 2,
+      events: [event(2, { type: 'room.deleted', payload: { roomId: 'room-1' } })],
+    }));
+    await act(async () => release(snapshot({ messages: [message()], snapshotSeq: 1 })));
+    const state = screen.getByTestId('state').dataset;
+    expect(state.seq).toBe('2');
+    expect(state.messages).toBe('');
+    expect(cacheMock.writeCachedRoomMessageWindow).not.toHaveBeenCalled();
+    expect(socketMock.requestEvents).not.toHaveBeenCalled();
+  });
+
   it('clears durable and media caches on a room deletion event', async () => {
     const onRoomDeleted = vi.fn();
     cacheMock.memory = {

@@ -249,6 +249,7 @@ async function persistTouchedRoomWindow(window: StoredRoomMessageWindow): Promis
 
 const trimStoredRoomWindows = async (): Promise<void> => {
   if (!isIndexedDBAvailable()) return;
+  const ownerId = getBrowserCacheOwnerId();
   const db = await openCacheDb();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -268,7 +269,7 @@ const trimStoredRoomWindows = async (): Promise<void> => {
           const isExpired = now - (window.lastAccessedAt ?? window.cachedAt) > MESSAGE_CACHE_MAX_AGE_MS;
           if (index >= MAX_CACHED_ROOMS || isExpired) {
             store.delete(window.roomId);
-            const key = memoryCacheKey(window.roomId);
+            const key = scopedRoomKey(window.roomId, ownerId);
             memoryCache.delete(key);
             lastPersistedTouchByRoom.delete(key);
           }
@@ -297,12 +298,21 @@ const trimStoredRoomWindowsIfDue = (): Promise<void> => {
   return messageCacheTrimPromise;
 };
 
-const sanitizeCachedMessages = (messages: Message[]) => messages
-  .filter(message => !message.id.startsWith('temp-') && message.deliveryStatus !== 'pending')
-  .map(message => {
+const sanitizeCachedMessages = (messages: Message[]) => {
+  const retained: Message[] = [];
+  let truncated = false;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.id.startsWith('temp-') || message.deliveryStatus === 'pending') continue;
+    if (retained.length === MAX_CACHED_MESSAGES) {
+      truncated = true;
+      break;
+    }
     const { localMediaPending: _localMediaPending, localMediaPreviewUrl: _localMediaPreviewUrl, ...stored } = message;
-    return stored;
-  });
+    retained.push(stored);
+  }
+  return { messages: retained.reverse(), truncated };
+};
 
 const deleteStoredRoomMessageWindowIf = async (
   roomId: string,
@@ -333,9 +343,12 @@ export const readCachedRoomMessageWindow = async (roomId: string): Promise<Cache
   if (isRoomInvalidated(roomId)) {
     return null;
   }
+  const ownerId = getBrowserCacheOwnerId();
   const requestedGeneration = getCacheGeneration(roomId);
   try {
     const stored = await withStore<StoredRoomMessageWindow | undefined>('readonly', store => store.get(roomId)) || null;
+    // Do not hydrate memory or touch IndexedDB for a different account.
+    if (ownerId !== getBrowserCacheOwnerId()) return null;
     const generationChanged = requestedGeneration !== getCacheGeneration(roomId);
     const storedGenerationIsStale = Boolean(stored && !isCurrentGeneration(stored, roomId));
     if (
@@ -377,6 +390,7 @@ const flushPendingRoomMessageWrite = async (key: string, pending: PendingRoomMes
           && getCacheGeneration(trimmed.roomId) === cacheGeneration
         ) {
           await withStore('readwrite', store => store.put(trimmed));
+          if (getBrowserCacheOwnerId() !== pending.ownerId) continue;
           // Invalidation may have happened while the IndexedDB transaction was
           // in flight. Delete once more so completion order cannot revive it.
           if (isRoomInvalidated(trimmed.roomId) || getCacheGeneration(trimmed.roomId) !== cacheGeneration) {
@@ -414,9 +428,11 @@ export const writeCachedRoomMessageWindow = (window: CachedRoomMessageWindow): P
   void ensurePersistentBrowserStorage();
   const cacheGeneration = getCacheGeneration(window.roomId);
   const now = Date.now();
+  const { messages, truncated } = sanitizeCachedMessages(window.messages);
   const trimmed: StoredRoomMessageWindow = {
     ...window,
-    messages: sanitizeCachedMessages(window.messages).slice(-MAX_CACHED_MESSAGES),
+    messages,
+    ...(truncated ? { hasMore: true, oldestMessageId: messages[0].id } : {}),
     turns: window.turns?.slice(-MAX_CACHED_AGENT_TURNS),
     cachedAt: now,
     lastAccessedAt: now,

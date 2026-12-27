@@ -450,7 +450,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
 
     pendingScrollFrameRef.current = requestAnimationFrame(() => {
       pendingScrollFrameRef.current = null;
-      // The reader may have scrolled up since the layout or resize event.
+      // A queued bottom pin must not move the message under its open action menu.
+      if (document.activeElement?.closest('[data-message-menu]')) return;
       if (isNearBottomRef.current) scrollToBottom(behavior);
     });
   }, [scrollToBottom]);
@@ -486,6 +487,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     if (!timeline) return;
     const top = container.getBoundingClientRect().top;
     for (const row of timeline.children) {
+      // Prepending older messages can merge time groups and remove this separator.
+      if (row.tagName === 'TIME') continue;
       const rect = row.getBoundingClientRect();
       if (rect.bottom > top) {
         readingAnchorRef.current = { row, offset: rect.top - top, scrollTop: container.scrollTop };

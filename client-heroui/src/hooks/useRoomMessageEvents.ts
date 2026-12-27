@@ -673,13 +673,13 @@ export const useRoomMessageEvents = ({
       canonicalMessages = applyUnpersistedAIErrorOverlays(reconcileAIEvents(reduced.messages));
       canonicalTurns = reduced.turns;
       reduced.deletedMediaAssetIds.forEach(assetId => void clearCachedMediaAsset(assetId));
-      if (reduced.roomMediaCacheInvalidated) void clearCachedMediaForRoom(roomId);
+      if (reduced.roomMediaCacheInvalidated || reduced.roomDeleted) void clearCachedMediaForRoom(roomId);
       if (reduced.roomDeleted) {
-        pendingAIEvents.clear();
-        transientStreamGate.clear();
-        unpersistedAIErrorByMessageId.clear();
-        void clearCachedRoomMessageWindow(roomId);
-        void clearCachedMediaForRoom(roomId);
+        // A tombstone is terminal even if React keeps this view mounted while
+        // navigating away. Discard any snapshot or replay still in flight.
+        disposeSubscription();
+        setIsLoading(false);
+        setIsLoadingMore(false);
       }
       if (reduced.updatedRoom) onRoomUpdated?.(reduced.updatedRoom);
       if (reduced.membersChanged) onMembersChanged?.(roomId);
@@ -722,7 +722,7 @@ export const useRoomMessageEvents = ({
           setHasMore(false);
         }
       }
-      if (syncState.needsHistorySnapshot) {
+      if (reduced.roomDeleted || syncState.needsHistorySnapshot) {
         void clearCachedRoomMessageWindow(roomId);
       } else {
         cacheWindow(canonicalMessages, reduced.turns, nextSeq);
@@ -1159,12 +1159,14 @@ export const useRoomMessageEvents = ({
     document.addEventListener('visibilitychange', handlePageResume);
 
     const loadingTimeout = setTimeout(() => setIsLoading(false), 5_000);
-    return () => {
+    const disposeSubscription = () => {
+      if (cancelled) return;
       cancelled = true;
       clearTimeout(loadingTimeout);
       if (replayRetryTimer) clearTimeout(replayRetryTimer);
       pendingAIEvents.clear();
       transientStreamGate.clear();
+      unpersistedAIErrorByMessageId.clear();
       if (requestHistoryRef.current === issueHistoryRequest) requestHistoryRef.current = null;
       socket.off('room_event_available', handleRoomEventAvailable);
       socket.off('room_sync_required', handleRoomSyncRequired);
@@ -1181,6 +1183,7 @@ export const useRoomMessageEvents = ({
       window.removeEventListener('pageshow', handlePageResume);
       document.removeEventListener('visibilitychange', handlePageResume);
     };
+    return disposeSubscription;
   }, [
     roomId,
     getCurrentAgentTurns,

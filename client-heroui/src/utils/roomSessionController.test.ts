@@ -277,6 +277,71 @@ describe('RoomSessionController', () => {
     });
   });
 
+  it.each(['register', 'join'])('settles a pending %s when reconnect never succeeds and can still resume', async stage => {
+    vi.useFakeTimers();
+    transport.establish('socket-1');
+    const joining = controller.selectRoom({ roomId: 'room-1' }).catch(error => error);
+    await flushPromises();
+    if (stage === 'join') {
+      transport.registerCallbacks[0]({ success: true });
+      await flushPromises();
+    }
+    transport.disconnect();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(controller.getSnapshot().phase).toBe('unavailable');
+    expect(await joining).toMatchObject({ message: 'Timed out while connecting to server' });
+
+    transport.establish('socket-2');
+    await flushPromises();
+    transport.registerCallbacks[1]({ success: true });
+    await flushPromises();
+    transport.joins.at(-1)!.callback({ success: true, room: room('room-1') });
+    await flushPromises();
+    expect(controller.isReady('room-1')).toBe(true);
+  });
+
+  it('limits re-registration to the remaining join attempts and allows retry', async () => {
+    transport.establish('socket-1');
+    const joining = controller.selectRoom({ roomId: 'room-1' }).catch(error => error);
+    await flushPromises();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      transport.registerCallbacks[attempt]({ success: true });
+      await flushPromises();
+      transport.joins[attempt].callback({ success: false, code: 'NOT_REGISTERED', error: 'You are not registered' });
+      await flushPromises();
+    }
+    expect(transport.registerCallbacks).toHaveLength(3);
+    expect(controller.getSnapshot().phase).toBe('unavailable');
+    expect(await joining).toMatchObject({ code: 'NOT_REGISTERED' });
+
+    const retry = controller.ensureRoom('room-1');
+    await flushPromises();
+    transport.registerCallbacks[3]({ success: true });
+    await flushPromises();
+    transport.joins[3].callback({ success: true, room: room('room-1') });
+    await expect(retry).resolves.toMatchObject({ room: { id: 'room-1' } });
+  });
+
+  it('keeps the current room joined when an older same-room acknowledgement arrives after a switch back', async () => {
+    transport.establish('socket-1');
+    const first = controller.selectRoom({ roomId: 'room-1' }).catch(error => error);
+    await flushPromises();
+    transport.registerCallbacks[0]({ success: true });
+    await flushPromises();
+    const second = controller.selectRoom({ roomId: 'room-2' }).catch(error => error);
+    await flushPromises();
+    const current = controller.selectRoom({ roomId: 'room-1' });
+    await flushPromises();
+    transport.joins[2].callback({ success: true, room: room('room-1') });
+    await current;
+    transport.joins[0].callback({ success: true, room: room('room-1') });
+    transport.joins[1].callback({ success: true, room: room('room-2') });
+    await flushPromises();
+    expect(transport.leaves).toEqual(['room-2']);
+    expect(await first).toBeInstanceOf(RoomSessionSupersededError);
+    expect(await second).toBeInstanceOf(RoomSessionSupersededError);
+  });
+
   it('keeps the active registration drive alive when a same-room resume arrives before its ack', async () => {
     transport.establish('socket-1');
     const joining = controller.selectRoom({ roomId: 'room-1', source: 'storage' });

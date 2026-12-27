@@ -199,6 +199,18 @@ describe('MessageItem replies', () => {
     expect(onReply).toHaveBeenCalledWith(message);
   });
 
+  it('ignores a queued scroll after right click and closes when the message actually moves', () => {
+    const { container } = render(<MessageItem message={message} roomPermissions={null} onReply={vi.fn()} />);
+    const body = container.querySelector<HTMLElement>('[data-message-body]')!;
+    const bounds = vi.spyOn(body, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 200, 80));
+    openMenu();
+    fireEvent.scroll(container);
+    expect(screen.getByRole('menu')).toBeTruthy();
+    bounds.mockReturnValue(new DOMRect(20, 80, 200, 80));
+    fireEvent.scroll(container);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('ignores WebKit auto-selection on right click but preserves an existing selection', () => {
     render(<MessageItem message={message} roomPermissions={null} onReply={vi.fn()} />);
     const target = screen.getByText('follow up');

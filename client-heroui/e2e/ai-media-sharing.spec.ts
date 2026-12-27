@@ -52,7 +52,7 @@ test('requires both confirmations before switching to a premium model', async ({
   await page.getByRole('button', { name: 'AI Settings' }).click();
   const settingsDialog = page.getByRole('dialog', { name: 'AI Settings' });
   await settingsDialog.getByRole('button', { name: /Select AI Model/ }).click();
-  await page.getByRole('option', { name: /Claude Opus 5\.5/ }).click();
+  await page.getByRole('option', { name: /Claude Opus 5\.6/ }).click();
 
   const pricingDialog = page.getByRole('dialog', { name: 'Confirm premium model pricing' });
   await expect(pricingDialog).toBeVisible();
@@ -63,7 +63,7 @@ test('requires both confirmations before switching to a premium model', async ({
   await expect(switchDialog).toBeVisible();
   await switchDialog.getByRole('button', { name: 'Switch model' }).click();
 
-  await expect(settingsDialog.getByTestId('ai-model-select')).toContainText('Claude Opus 5.5');
+  await expect(settingsDialog.getByTestId('ai-model-select')).toContainText('Claude Opus 5.6');
   await settingsDialog.getByRole('button', { name: 'Apply' }).click();
 });
 
