@@ -532,6 +532,10 @@ def _roomtalk_tool_env(request: RunnerRequest, env: dict[str, str], workspace: P
         "ROOMTALK_CODE_AGENT_TURN_ID": request.turn_id,
         "ROOMTALK_CODE_AGENT_CLI_ACCESS": "read-only" if read_only else "full",
         "ROOMTALK_WORKSPACE": str(workspace),
+        "npm_config_cache": "/tmp/roomtalk-cache/npm",
+        "PIP_CACHE_DIR": "/tmp/roomtalk-cache/pip",
+        "UV_CACHE_DIR": "/tmp/roomtalk-cache/uv",
+        "MPLCONFIGDIR": "/tmp/roomtalk-cache/matplotlib",
     }
     room_context_keys = (
         ("ROOMTALK_ROOM_CONTEXT_SOCKET",)
@@ -539,6 +543,8 @@ def _roomtalk_tool_env(request: RunnerRequest, env: dict[str, str], workspace: P
         else ("ROOMTALK_ROOM_CONTEXT_URL", "ROOMTALK_ROOM_CONTEXT_TOKEN")
     )
     read_only_keys = (
+        "NODE_PATH",
+        "PLAYWRIGHT_BROWSERS_PATH",
         "PYTHONPATH",
         "CODE_AGENT_WORKSPACE_ROOT",
         "ROOMTALK_GITHUB_TOKEN_PATH",

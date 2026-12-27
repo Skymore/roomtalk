@@ -74,6 +74,7 @@ class FakeE2BDriver implements E2BSandboxDriver {
   createHandle(id: string): E2BSandboxDriverHandle {
     return {
       id,
+      downloadUrl: async path => 'https://sandbox.test' + path,
       getHost: (port: number) => `${port}-${id}.sandbox.e2b.dev`,
       setTimeout: async (timeoutMs, options) => {
         this.timeoutUpdates.push({
@@ -132,7 +133,9 @@ class FakeE2BDriver implements E2BSandboxDriver {
             };
           }
           setTimeout(() => {
-            if (command.includes('__ROOMTALK_WORKSPACE_MUTATION_OK__')) {
+            if (command.includes('__ROOMTALK_WORKSPACE_ARCHIVE_BYTES__')) {
+              stdout.end('__ROOMTALK_WORKSPACE_ARCHIVE_BYTES__\n536870912\n');
+            } else if (command.includes('__ROOMTALK_WORKSPACE_MUTATION_OK__')) {
               stdout.end(command.includes('/workspace/escape')
                 ? '__ROOMTALK_WORKSPACE_MUTATION_OUTSIDE__\n'
                 : '__ROOMTALK_WORKSPACE_MUTATION_OK__\n');
@@ -488,22 +491,64 @@ describe('E2BCodeAgentSandboxService', () => {
     }]);
   });
 
+  it('omits tool caches while keeping research files and similarly named project directories', async () => {
+    const driver = new FakeE2BDriver();
+    const service = new E2BCodeAgentSandboxService(driver, { templateId: 'roomtalk-code-agent' });
+    const source = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+    const root = mkdtempSync(path.join(tmpdir(), 'roomtalk-cache-'));
+    const workspace = path.join(root, 'work');
+    const archive = path.join(root, 'export.tar.gz');
+    const keep = ['reports/data.pdf', 'browsers/check.cjs', 'browsers/.links/pkg', 'uv-cache/CACHEDIR.TAG',
+      'npm-cache/notes.md', 'pip-cache/script.py', 'other/chromium-1/INSTALLATION_COMPLETE', 'other/uv-cache/archive-v0/data'];
+    const skip = ['browsers/chromium-1/INSTALLATION_COMPLETE', 'browsers/chromium_headless_shell-1/INSTALLATION_COMPLETE',
+      'uv-cache/archive-v0/pkg', 'npm-cache/_cacache/pkg', 'pip-cache/http-v2/pkg', '__pycache__/module.pyc'];
+    try {
+      for (const name of [...keep, ...skip]) {
+        mkdirSync(path.dirname(path.join(workspace, name)), { recursive: true });
+        writeFileSync(path.join(workspace, name), 'content');
+      }
+      await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3 });
+      const command = driver.commands[0].replace(/^workspace=.*$/m, `workspace='${workspace}'`)
+        .replace(/^archive=.*$/m, `archive='${archive}'`);
+      const result = spawnSync('bash', ['-c', command], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      const names = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' }).stdout.split('\n');
+      for (const name of keep) assert.ok(names.includes(name), name);
+      for (const name of skip) assert.ok(!names.includes(name), name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes oversized archives before transfer', async () => {
+    const driver = new FakeE2BDriver();
+    const service = new E2BCodeAgentSandboxService(driver, { templateId: 'roomtalk-code-agent' });
+    const source = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+    await assert.rejects(service.exportWorkspaceArchive(source, { maxBytes: 1024 }), /exceeds max size: 536870912/);
+    assert.equal(driver.fileRemoveRequests.length, 1);
+    assert.deepEqual(driver.fileReadRequests, []);
+  });
+
   it('exports and imports workspace archives for sandbox migration', async () => {
     const driver = new FakeE2BDriver();
     const service = new E2BCodeAgentSandboxService(driver, { templateId: 'roomtalk-code-agent' });
     const source = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
     const target = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
-    driver.fileReadBodies.set('/tmp/roomtalk-codex/workspace-export-1.tar.gz', Buffer.from('workspace-archive', 'utf8'));
     const originalNow = Date.now;
     Date.now = () => 1;
     try {
-      const archive = await service.exportWorkspaceArchive(source, { maxBytes: 1024 });
+      const archive = await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3 });
+      assert.equal(archive.byteSize, 512 * 1024 * 1024);
+      assert.equal(driver.fileRemoveRequests.length, 0);
       await service.importWorkspaceArchive(target, archive);
+      await archive.dispose?.();
 
-      assert.equal(archive.body.toString('utf8'), 'workspace-archive');
-      assert.equal(archive.byteSize, 'workspace-archive'.length);
-      assert.equal(driver.fileWriteRequests[0].path, '/tmp/roomtalk-codex/workspace-import-1.tar.gz');
-      assert.equal(Buffer.from(driver.fileWriteRequests[0].data as Uint8Array).toString('utf8'), 'workspace-archive');
+      assert.deepEqual(driver.fileReadRequests, []);
+      assert.deepEqual(driver.fileWriteRequests, []);
+      assert.deepEqual(driver.commandOptions[driver.commands.findIndex(command => command.includes('ROOMTALK_ARCHIVE_URL'))].env, {
+        ROOMTALK_ARCHIVE_URL: 'https://sandbox.test/tmp/roomtalk-codex/workspace-export-1.tar.gz',
+        ROOMTALK_ARCHIVE_BYTES: '536870912',
+      });
       assert.equal(driver.commands.some(command => command.includes('tarfile.open(archive, "w:gz"')), true);
       assert.equal(driver.commands.some(command => command.includes('skip_dir_names = {".git", "node_modules", ".npm", ".npm-cache", ".pnpm-store"}')), true);
       assert.equal(driver.commands.some(command => command.includes('tarfile.open(archive, "r:gz"')), true);
@@ -711,7 +756,7 @@ describe('E2BCodeAgentSandboxService', () => {
     assert.match(driver.commands[0], /node_modules\/ \.npm\/ \.pnpm-store\/ \.yarn\/ dist\/ build\/ \.next\/ \.nuxt\/ coverage\/ \.cache\//);
     assert.match(driver.commands[0], /git add -A/);
     assert.match(driver.commands[0], /git commit -m "workspace baseline"/);
-    assert.deepEqual(driver.commandOptions, [{ timeoutMs: 30_000 }]);
+    assert.deepEqual(driver.commandOptions, [{ timeoutMs: 120_000 }]);
   });
 
   it('creates an empty baseline for a newly initialized empty workspace', async () => {
@@ -1045,7 +1090,7 @@ describe('E2BCodeAgentSandboxService', () => {
     assert.deepEqual(driver.fileWriteRequests, []);
     assert.deepEqual(driver.fileMakeDirRequests, []);
     assert.deepEqual(driver.fileRenameRequests, []);
-    assert.deepEqual(driver.fileRemoveRequests, []);
+    assert.equal(driver.fileRemoveRequests.length, 0);
   });
 
   it('fails loudly when the driver cannot execute commands or kill sandboxes', async () => {

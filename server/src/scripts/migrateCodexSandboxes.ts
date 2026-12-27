@@ -229,14 +229,18 @@ const migrateCandidate = async (
       maxBytes: plan.maxArchiveBytes,
       timeoutMs: plan.archiveTimeoutMs,
     });
-    newHandle = await sandboxService.create({
-      roomId: candidate.roomId,
-      creatorId: candidate.creatorId,
-      ttlMs: plan.sandboxTtlMs,
-    });
-    await sandboxService.importWorkspaceArchive(newHandle, archive, {
-      timeoutMs: plan.archiveTimeoutMs,
-    });
+    try {
+      newHandle = await sandboxService.create({
+        roomId: candidate.roomId,
+        creatorId: candidate.creatorId,
+        ttlMs: plan.sandboxTtlMs,
+      });
+      await sandboxService.importWorkspaceArchive(newHandle, archive, {
+        timeoutMs: plan.archiveTimeoutMs,
+      });
+    } finally {
+      await archive.dispose?.();
+    }
 
     const newProbe = await probeCodexCapability(sandboxService, newHandle, plan.runnerEnv, plan.artifactVersion);
     if (!newProbe.ok) {

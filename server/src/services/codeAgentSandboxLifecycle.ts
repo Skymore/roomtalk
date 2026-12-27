@@ -53,7 +53,7 @@ export interface CodeAgentSandboxLifecycleStore {
   recoverInterruptedCodeAgentRoomStates?(now?: string): Promise<number>;
 }
 
-export const DEFAULT_ARTIFACT_MIGRATION_MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_ARTIFACT_MIGRATION_MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024;
 export const DEFAULT_ARTIFACT_MIGRATION_TIMEOUT_MS = 5 * 60 * 1000;
 
 const defaultOptions: CodeAgentSandboxLifecycleOptions = {
@@ -317,14 +317,18 @@ export class CodeAgentSandboxLifecycleService {
         maxBytes: this.options.artifactMigrationMaxArchiveBytes,
         timeoutMs: this.options.artifactMigrationTimeoutMs,
       });
-      newHandle = await this.sandboxService.create({
-        roomId: room.id,
-        creatorId: room.creatorId,
-        ttlMs: this.options.sandboxTtlMs,
-      });
-      await this.sandboxService.importWorkspaceArchive(newHandle, archive, {
-        timeoutMs: this.options.artifactMigrationTimeoutMs,
-      });
+      try {
+        newHandle = await this.sandboxService.create({
+          roomId: room.id,
+          creatorId: room.creatorId,
+          ttlMs: this.options.sandboxTtlMs,
+        });
+        await this.sandboxService.importWorkspaceArchive(newHandle, archive, {
+          timeoutMs: this.options.artifactMigrationTimeoutMs,
+        });
+      } finally {
+        await archive.dispose?.();
+      }
       await this.initializeNewSandboxWorkspace(newHandle);
 
       const readyRoom = await this.store.replaceRoomSandbox(room.id, room.sandboxId, {

@@ -273,6 +273,8 @@ def test_codex_cli_injects_roomtalk_tool_prompt_and_scoped_shell_env(tmp_path: P
 def test_codex_plan_shell_env_only_exposes_read_only_roomtalk_capabilities(tmp_path: Path):
     request = codex_request(tmp_path)
     values = codex_cli._roomtalk_tool_env(request, {
+        "NODE_PATH": "/usr/lib/node_modules",
+        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
         "CODE_AGENT_WORKSPACE_ROOT": str(tmp_path),
         "ROOMTALK_ROOM_CONTEXT_SOCKET": str(tmp_path / "context.sock"),
         "ROOMTALK_ROOM_CONTEXT_URL": "https://room.example/api/code-agent/room-context",
@@ -285,6 +287,10 @@ def test_codex_plan_shell_env_only_exposes_read_only_roomtalk_capabilities(tmp_p
         "ROOMTALK_E2B_PORT_HOST_TEMPLATE": "{port}.sandbox.e2b.dev",
     }, tmp_path)
 
+    assert values["NODE_PATH"] == "/usr/lib/node_modules"
+    assert values["PLAYWRIGHT_BROWSERS_PATH"] == "/ms-playwright"
+    for name in ("npm_config_cache", "PIP_CACHE_DIR", "UV_CACHE_DIR", "MPLCONFIGDIR"):
+        assert values[name].startswith("/tmp/roomtalk-cache/")
     assert values["ROOMTALK_CODE_AGENT_CLI_ACCESS"] == "read-only"
     assert values["ROOMTALK_ROOM_CONTEXT_SOCKET"] == str(tmp_path / "context.sock")
     assert "ROOMTALK_ROOM_CONTEXT_TOKEN" not in values

@@ -174,10 +174,9 @@ export interface CodeAgentWorkspaceAsset {
   truncated: boolean;
 }
 
-export interface CodeAgentWorkspaceArchive {
-  body: Buffer;
-  byteSize: number;
-}
+export type CodeAgentWorkspaceArchive =
+  | { byteSize: number; body: Buffer; dispose?: never }
+  | { byteSize: number; downloadUrl: string; dispose: () => Promise<void> };
 
 export interface CodeAgentWorkspaceCheckpointFile {
   path: string;

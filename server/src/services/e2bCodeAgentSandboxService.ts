@@ -41,6 +41,7 @@ import { Readable, Writable } from 'stream';
 
 export interface E2BSandboxDriverHandle {
   id: string;
+  downloadUrl?(path: string, options: { useSignatureExpiration: number }): Promise<string>;
   getHost?(port: number): string;
   setTimeout?(timeoutMs: number, options?: CodeAgentSandboxTimeoutUpdateOptions): Promise<void>;
   commands?: {
@@ -239,7 +240,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       '  fi',
       'fi',
     ].join('\n');
-    const result = await connected.commands.run(command, { timeoutMs: 30_000 });
+    const result = await connected.commands.run(command, { timeoutMs: 120_000 });
     const completed = await result.completed;
     if (completed && completed.exitCode !== 0) {
       throw new Error(`E2B workspace version control initialization failed with exit code ${completed.exitCode}`);
@@ -621,7 +622,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     options: ExportCodeAgentWorkspaceArchiveOptions = {}
   ): Promise<CodeAgentWorkspaceArchive> {
     const connected = await this.driver.connect(handle.id);
-    if (!connected.commands?.run || !connected.files?.read) {
+    if (!connected.commands?.run || !connected.downloadUrl || !connected.files?.remove) {
       throw new Error('E2B sandbox driver handle does not support workspace archive export');
     }
 
@@ -649,6 +650,20 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       'skip_dir_names = {".git", "node_modules", ".npm", ".npm-cache", ".pnpm-store"}',
       'skipped = 0',
       '',
+      'def skip_directory(parent: Path, name: str) -> bool:',
+      '    if name in skip_dir_names:',
+      '        return True',
+      '    path = parent / name',
+      '    if parent.name == "uv-cache" and name.startswith(("archive-v", "wheels-v", "sdists-v", "simple-v", "interpreter-v")):',
+      '        return (parent / "CACHEDIR.TAG").is_file()',
+      '    if parent.name == "npm-cache" and name in {"_cacache", "_logs"}:',
+      '        return (parent / "_cacache").is_dir()',
+      '    if parent.name == "pip-cache" and name in {"http-v2", "selfcheck", "wheels"}:',
+      '        return (parent / "http-v2").is_dir()',
+      '    if name.startswith(("chromium-", "chromium_headless_shell-", "ffmpeg-")):',
+      '        return (parent / ".links").is_dir() and (path / "INSTALLATION_COMPLETE").is_file()',
+      '    return False',
+      '',
       'def to_arcname(path: Path) -> str:',
       '    relative = path.relative_to(workspace)',
       '    return "." if str(relative) == "." else relative.as_posix()',
@@ -665,10 +680,10 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       '        skipped += 1',
       '        print(f"skipped {path}: {exc}", file=sys.stderr)',
       '',
-      'with tarfile.open(archive, "w:gz", dereference=False) as tar:',
+      'with tarfile.open(archive, "w:gz", dereference=False, compresslevel=1) as tar:',
       '    for root, dirs, files in os.walk(workspace, topdown=True, followlinks=False):',
       '        root_path = Path(root)',
-      '        dirs[:] = [dirname for dirname in dirs if dirname not in skip_dir_names]',
+      '        dirs[:] = [dirname for dirname in dirs if not skip_directory(root_path, dirname)]',
       '        if root_path != workspace:',
       '            add_entry(tar, root_path)',
       '        for dirname in list(dirs):',
@@ -676,6 +691,8 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       '            if dir_path.is_symlink():',
       '                add_entry(tar, dir_path)',
       '        for filename in files:',
+      '            if root_path.name == "__pycache__" and filename.endswith(".pyc"):',
+      '                continue',
       '            add_entry(tar, root_path / filename)',
       '',
       'if skipped:',
@@ -686,6 +703,11 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       'printf "\\n"',
     ].join('\n');
 
+    const dispose = async () => {
+      await connected.files!.remove!(archivePath).catch(error => {
+        this.options.logger?.warn('Unable to delete E2B workspace export archive', { error, sandboxId: handle.id, archivePath });
+      });
+    };
     try {
       const result = await connected.commands.run(command, { timeoutMs: options.timeoutMs ?? 120_000 });
       const stdoutPromise = collectReadableText(result.stdout, 64 * 1024);
@@ -696,18 +718,18 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
         throw new Error(formatE2BCommandFailure('E2B workspace archive export', completed.exitCode, stdout, stderr));
       }
       const maxBytes = options.maxBytes ?? 200 * 1024 * 1024;
-      const archive = await readWorkspaceFileBytes(connected.files.read, archivePath, maxBytes);
-      if (archive.truncated || archive.byteSize > maxBytes) {
-        throw new Error(`E2B workspace archive exceeds max size: ${archive.byteSize} bytes`);
+      const byteSize = Number(stdout.match(/__ROOMTALK_WORKSPACE_ARCHIVE_BYTES__\s+(\d+)/)?.[1]);
+      if (!Number.isSafeInteger(byteSize) || byteSize <= 0) throw new Error('Invalid E2B workspace archive size');
+      if (byteSize > maxBytes) {
+        throw new Error(`E2B workspace archive exceeds max size: ${byteSize} bytes`);
       }
-      return {
-        body: archive.buffer,
-        byteSize: archive.byteSize,
-      };
-    } finally {
-      await connected.files.remove?.(archivePath).catch(error => {
-        this.options.logger?.warn('Unable to delete E2B workspace export archive', { error, sandboxId: handle.id, archivePath });
+      const downloadUrl = await connected.downloadUrl(archivePath, {
+        useSignatureExpiration: Math.ceil((options.timeoutMs ?? 120_000) / 1000),
       });
+      return { downloadUrl, byteSize, dispose };
+    } catch (error) {
+      await dispose();
+      throw error;
     }
   }
 
@@ -717,13 +739,12 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     options: ImportCodeAgentWorkspaceArchiveOptions = {}
   ): Promise<void> {
     const connected = await this.driver.connect(handle.id);
-    if (!connected.commands?.run || !connected.files?.write) {
+    if (!connected.commands?.run || !connected.files?.remove || !('downloadUrl' in archive)) {
       throw new Error('E2B sandbox driver handle does not support workspace archive import');
     }
 
     const archivePath = `/tmp/roomtalk-codex/workspace-import-${Date.now()}.tar.gz`;
     await this.ensureSecretDirectory(connected, archivePath);
-    await connected.files.write(archivePath, archive.body);
 
     const workspace = shellQuote(handle.workspace || this.options.workspace || '/workspace');
     const quotedArchive = shellQuote(archivePath);
@@ -733,6 +754,8 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       `archive=${quotedArchive}`,
       'export ROOMTALK_WORKSPACE="$workspace"',
       'export ROOMTALK_ARCHIVE="$archive"',
+      'curl -fsS --max-filesize "${ROOMTALK_ARCHIVE_BYTES}" -o "$archive" "$ROOMTALK_ARCHIVE_URL"',
+      'test "$(wc -c < "$archive")" -eq "$ROOMTALK_ARCHIVE_BYTES"',
       'mkdir -p "$workspace"',
       'python - <<\'PY\'',
       'import os',
@@ -766,7 +789,10 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     ].join('\n');
 
     try {
-      const result = await connected.commands.run(command, { timeoutMs: options.timeoutMs ?? 120_000 });
+      const result = await connected.commands.run(command, {
+        timeoutMs: options.timeoutMs ?? 120_000,
+        env: { ROOMTALK_ARCHIVE_URL: archive.downloadUrl, ROOMTALK_ARCHIVE_BYTES: String(archive.byteSize) },
+      });
       const stdoutPromise = collectReadableText(result.stdout, 64 * 1024);
       const stderrPromise = collectReadableText(result.stderr, 64 * 1024);
       const completed = await result.completed;

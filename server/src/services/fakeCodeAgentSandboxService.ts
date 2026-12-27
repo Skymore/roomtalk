@@ -422,6 +422,7 @@ export class FakeCodeAgentSandboxService implements CodeAgentSandboxService {
     if (!this.sandboxes.has(handle.id)) {
       throw new Error(`Fake code-agent sandbox not found: ${handle.id}`);
     }
+    if (!('body' in archive)) throw new Error('Expected an in-memory fake workspace archive');
     const payload = JSON.parse(archive.body.toString('utf8')) as FakeWorkspaceArchivePayload;
     const fileContents = new Map<string, string>();
     const fileBytes = new Map<string, Buffer>();

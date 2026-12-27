@@ -62,6 +62,7 @@ interface E2BSdkPty {
 
 interface E2BSdkSandbox {
   sandboxId: string;
+  downloadUrl?(path: string, options: { useSignatureExpiration: number }): Promise<string>;
   getHost?(port: number): string;
   setTimeout?(timeoutMs: number, options?: { requestTimeoutMs?: number; signal?: AbortSignal }): Promise<void>;
   commands: E2BSdkCommands;
@@ -195,6 +196,7 @@ class E2BSdkDriver implements E2BSandboxDriver {
   private wrapSandbox(sandbox: E2BSdkSandbox): E2BSandboxDriverHandle {
     return {
       id: sandbox.sandboxId,
+      downloadUrl: sandbox.downloadUrl ? (path, options) => sandbox.downloadUrl!(path, options) : undefined,
       getHost: sandbox.getHost ? (port: number) => sandbox.getHost!(port) : undefined,
       setTimeout: sandbox.setTimeout
         ? (timeoutMs, options) => sandbox.setTimeout!(timeoutMs, options)
