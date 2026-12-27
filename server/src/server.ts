@@ -45,6 +45,7 @@ import { createPostgresPool } from './repositories/postgresPool';
 import { PostgresPool, PostgresStore } from './repositories/postgresStore';
 import { CompositeRoomStore, RoomAIUsageSettlement } from './repositories/store';
 import { AI_ROLE_GENERATOR_MODEL_ID, calculateAICost, normalizeUsage, createAIModelRegistry, DEFAULT_AI_MODEL_ID } from './services/aiModels';
+import { registerClientAssets } from './routes/clientAssets';
 import { registerApiRoutes } from './routes/apiRoutes';
 import { registerCodeWorkspaceAssetRoutes } from './routes/codeWorkspaceAssetRoutes';
 import { registerPublishedStaticSiteRoutes } from './routes/publishedStaticSiteRoutes';
@@ -217,7 +218,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use(httpLogger);
 
 // 提供前端构建后的静态文件服务
-app.use(express.static(clientDistPath));
+registerClientAssets(app, clientDistPath);
 
 // 创建 HTTP 服务器
 const server = http.createServer(app);
