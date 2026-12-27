@@ -1,10 +1,11 @@
 import assert from 'assert/strict';
 import { describe, it } from 'node:test';
 import { spawnSync } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { PassThrough, Writable } from 'stream';
+import { pathToFileURL } from 'url';
 import { E2BCodeAgentSandboxService, E2BSandboxDriver, E2BSandboxDriverHandle } from './e2bCodeAgentSandboxService';
 
 class FakeE2BDriver implements E2BSandboxDriver {
@@ -507,7 +508,9 @@ describe('E2BCodeAgentSandboxService', () => {
         mkdirSync(path.dirname(path.join(workspace, name)), { recursive: true });
         writeFileSync(path.join(workspace, name), 'content');
       }
-      await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3 });
+      linkSync(path.join(workspace, 'reports/data.pdf'), path.join(workspace, 'reports/copy.pdf'));
+      symlinkSync('reports/data.pdf', path.join(workspace, 'latest.pdf'));
+      const exported = await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3 });
       const command = driver.commands[0].replace(/^workspace=.*$/m, `workspace='${workspace}'`)
         .replace(/^archive=.*$/m, `archive='${archive}'`);
       const result = spawnSync('bash', ['-c', command], { encoding: 'utf8' });
@@ -515,6 +518,53 @@ describe('E2BCodeAgentSandboxService', () => {
       const names = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' }).stdout.split('\n');
       for (const name of keep) assert.ok(names.includes(name), name);
       for (const name of skip) assert.ok(!names.includes(name), name);
+
+      const target = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+      await service.importWorkspaceArchive(target, exported);
+      const restored = path.join(root, 'restored');
+      const download = driver.commands.find(value => value.includes('ROOMTALK_ARCHIVE_URL'))!;
+      const restore = download.replace(/^workspace=.*$/m, `workspace='${restored}'`)
+        .replace(/^archive=.*$/m, `archive='${root}/import.tar.gz'`);
+      const imported = spawnSync('bash', ['-c', restore], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ROOMTALK_ARCHIVE_URL: pathToFileURL(archive).href,
+          ROOMTALK_ARCHIVE_BYTES: String(statSync(archive).size),
+        },
+      });
+      assert.equal(imported.status, 0, imported.stderr);
+      for (const name of [...keep, 'reports/copy.pdf', 'latest.pdf']) {
+        assert.equal(readFileSync(path.join(restored, name), 'utf8'), 'content');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails migration instead of reporting success for a missing workspace or a file read error', async () => {
+    const driver = new FakeE2BDriver();
+    const service = new E2BCodeAgentSandboxService(driver, { templateId: 'roomtalk-code-agent' });
+    const source = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+    const root = mkdtempSync(path.join(tmpdir(), 'roomtalk-export-'));
+    const workspace = path.join(root, 'source');
+    try {
+      await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3 });
+      const command = driver.commands[0].replace(/^workspace=.*$/m, `workspace='${workspace}'`)
+        .replace(/^archive=.*$/m, `archive='${root}/export.tar.gz'`);
+      const missing = spawnSync('bash', ['-c', command], { encoding: 'utf8' });
+      assert.notEqual(missing.status, 0);
+      mkdirSync(workspace);
+      writeFileSync(path.join(workspace, 'report.txt'), 'content');
+      const broken = command.replace('import tarfile', [
+        'import tarfile',
+        'from unittest.mock import Mock',
+        'tarfile.TarFile.add = Mock(side_effect=OSError("read failed"))',
+      ].join('\n'));
+      const failed = spawnSync('bash', ['-c', broken], { encoding: 'utf8' });
+      assert.notEqual(failed.status, 0);
+      assert.match(failed.stderr, /read failed/);
+      assert.doesNotMatch(failed.stdout, /__ROOMTALK_WORKSPACE_ARCHIVE_BYTES__/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -537,12 +587,16 @@ describe('E2BCodeAgentSandboxService', () => {
     const originalNow = Date.now;
     Date.now = () => 1;
     try {
-      const archive = await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3 });
+      const archive = await service.exportWorkspaceArchive(source, { maxBytes: 1024 ** 3, timeoutMs: 300_000 });
       assert.equal(archive.byteSize, 512 * 1024 * 1024);
       assert.equal(driver.fileRemoveRequests.length, 0);
-      await service.importWorkspaceArchive(target, archive);
+      await service.importWorkspaceArchive(target, archive, { timeoutMs: 300_000 });
       await archive.dispose?.();
 
+      assert.deepEqual(driver.connectInputs, [
+        { sandboxId: source.id, input: { timeoutMs: 600_000 } },
+        { sandboxId: target.id, input: { timeoutMs: 300_000 } },
+      ]);
       assert.deepEqual(driver.fileReadRequests, []);
       assert.deepEqual(driver.fileWriteRequests, []);
       assert.deepEqual(driver.commandOptions[driver.commands.findIndex(command => command.includes('ROOMTALK_ARCHIVE_URL'))].env, {

@@ -234,6 +234,7 @@ node scripts/local-production.mjs --profile edge exec -T app \
 - 非 secret Compose interpolation 放在 ignored `.env.compose`；真实 PostgreSQL、S3、provider、OAuth、E2B、Codex 与 GitHub credential 都不能提交。
 - `server/.env` 保持 ignored 且只在本地使用。
 - 生产 E2B 必须同时对齐 template、artifact version、source ref、runner dependency 和 smoke 证据。
+- 本地生产的 E2B 模板使用 `roomtalk-code-agent-<日期>-<版本>` 命名时，部署脚本保留钥匙串中的团队前缀，并按当前检出的 `ops/code-agent-sandbox/artifact.lock.json` 同步模板名、制品版本和引擎提交。先构建并验证该模板再部署。自定义模板 ID 和开发模式仍使用原配置。
 - 应用或配置变更通过 `node scripts/local-production.mjs --profile edge up -d --build` 生效。该命令先运行 migration job，再替换 App 与 Worker；随后验证 Compose health、Worker health、loopback 与公网 `/api/status`。
 - `/api/health/live` 只用于进程 liveness；`/api/health/ready` 与 `/api/status` 会验证 PostgreSQL schema、realtime Redis、对象存储和 Socket adapter。Serving dependency 不可用时返回 `503` 与 `rooms: null`；只有 queue 不可用时，App 仍 ready 但状态为 `degraded`，因为 PostgreSQL 能安全延迟 dispatch。
 - 主 `ruit.me` Tunnel 使用 ignored `CLOUDFLARE_TUNNEL_CONFIG_FILE` 与 `CLOUDFLARE_TUNNEL_CREDENTIALS_FILE` 路径。单独管理的 `ai-chat.wenlin.dev` Tunnel 从 Keychain 环境读取 `CLOUDFLARE_WENLIN_TUNNEL_TOKEN`；不得提交或打印该 token。

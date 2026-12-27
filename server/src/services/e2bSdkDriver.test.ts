@@ -1,6 +1,7 @@
 import assert from 'assert/strict';
 import { once } from 'events';
 import { describe, it } from 'node:test';
+import { CodeAgentSandboxNotFoundError } from './codeAgentSandboxService';
 import { createE2BSdkDriver } from './e2bSdkDriver';
 
 class FakeCommandHandle {
@@ -147,6 +148,22 @@ const createRejectingCommandSandboxClass = () => {
 };
 
 describe('E2B SDK driver', () => {
+  it('distinguishes a missing sandbox from a temporary SDK connection failure', async () => {
+    const { SandboxNotFoundError, TimeoutError } = await import('e2b');
+    const timeout = new TimeoutError('connection timed out');
+    const driver = createE2BSdkDriver({
+      sandboxClass: {
+        ...createFakeSandboxClass().sandboxClass,
+        async connect(id) {
+          if (id === 'missing') throw new SandboxNotFoundError('not found');
+          throw timeout;
+        },
+      },
+    });
+    await assert.rejects(driver.connect('missing'), CodeAgentSandboxNotFoundError);
+    await assert.rejects(driver.connect('existing'), error => error === timeout);
+  });
+
   it('wraps SDK create, connect, command streams, stdin, listing, and kill', async () => {
     const fake = createFakeSandboxClass();
     const driver = createE2BSdkDriver({

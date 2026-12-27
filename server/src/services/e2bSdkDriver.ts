@@ -1,4 +1,5 @@
 import { PassThrough, Writable } from 'stream';
+import { CodeAgentSandboxNotFoundError } from './codeAgentSandboxService';
 import {
   E2BCommandResult,
   E2BFileEntry,
@@ -142,6 +143,12 @@ class E2BSdkDriver implements E2BSandboxDriver {
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.requestTimeoutMs !== undefined ? { requestTimeoutMs: input.requestTimeoutMs } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
+    }).catch(async error => {
+      const { SandboxNotFoundError } = await import('e2b');
+      if (error instanceof SandboxNotFoundError) {
+        throw new CodeAgentSandboxNotFoundError(error.message);
+      }
+      throw error;
     });
     return this.wrapSandbox(sandbox);
   }

@@ -2,6 +2,8 @@ import { Readable, Writable } from 'stream';
 
 export type CodeAgentSandboxProvider = 'fake' | 'e2b';
 
+export class CodeAgentSandboxNotFoundError extends Error {}
+
 export interface CodeAgentSandboxHandle {
   id: string;
   provider: CodeAgentSandboxProvider;

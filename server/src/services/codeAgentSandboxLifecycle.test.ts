@@ -630,6 +630,24 @@ describe('CodeAgentSandboxLifecycleService', () => {
     assert.equal((await store.getRoomById('room-1'))?.sandboxStatus, 'ready');
   });
 
+  it('keeps the workspace and session attached after a transient reconnect failure', async () => {
+    const store = new MemoryRoomStore([room()]);
+    const { lifecycle, sandboxService } = createLifecycle(store);
+    const first = await lifecycle.ensureReadySandbox('room-1', 'client-1');
+    assert.ok(first.ok);
+    const saved = await store.saveRoom({ ...first.room, codeAgentSessionId: 'existing-session' });
+
+    sandboxService.failNext('connect');
+    const failed = await lifecycle.ensureReadySandbox('room-1', 'client-1');
+    assert.equal(failureReason(failed), 'sandbox_error');
+    assert.deepEqual(await store.getRoomById('room-1'), saved);
+    const retried = await lifecycle.ensureReadySandbox('room-1', 'client-1');
+    assert.ok(retried.ok);
+    assert.equal(retried.created, false);
+    assert.equal(retried.handle.id, first.handle.id);
+    assert.equal(await sandboxService.countActiveSandboxes(), 1);
+  });
+
   it('recreates missing sandboxes but reuses live near-expiry sandboxes before extending them', async () => {
     const store = new MemoryRoomStore([
       room({ sandboxStatus: 'ready', sandboxId: 'missing-sandbox', sandboxUpdatedAt: '2026-05-03T00:00:00.000Z' }),
@@ -763,6 +781,17 @@ describe('CodeAgentSandboxLifecycleService', () => {
     assert.equal(await sandboxService.countActiveSandboxes(), 1);
   });
 
+  it('avoids provider list calls for unlimited sandboxes', async () => {
+    const store = new MemoryRoomStore([room()]);
+    const { lifecycle, sandboxService } = createLifecycle(store, undefined, undefined, {
+      maxActiveSandboxes: Infinity,
+      maxActiveSandboxesPerUser: Infinity,
+    });
+    sandboxService.countActiveSandboxes = async () => assert.fail('unexpected global count');
+    sandboxService.countActiveSandboxesForUser = async () => assert.fail('unexpected per-user count');
+    assert.ok((await lifecycle.ensureReadySandbox('room-1', 'client-1')).ok);
+  });
+
   it('enforces global and per-user active sandbox limits before creating', async () => {
     const store = new MemoryRoomStore([room({ id: 'room-1' }), room({ id: 'room-2' })]);
     const sandboxService = new FakeCodeAgentSandboxService(() => new Date('2026-05-03T00:00:00.000Z'));
@@ -842,6 +871,19 @@ describe('CodeAgentSandboxLifecycleService', () => {
     assert.equal(result.destroyed, false);
     assert.match(result.error?.message || '', /destroy failed/);
     assert.equal((await store.getRoomById('room-1'))?.sandboxStatus, 'ready');
+  });
+
+  it('does not expire a concurrent replacement when finishing destruction of an old sandbox', async () => {
+    const store = new MemoryRoomStore([room()]);
+    const { lifecycle } = createLifecycle(store);
+    const ensured = await lifecycle.ensureReadySandbox('room-1', 'client-1');
+    assert.ok(ensured.ok);
+    store.roomBeforeNextSandboxStatusCas = { sandboxId: 'replacement', sandboxStatus: 'ready' };
+
+    await lifecycle.destroyRoomSandbox('room-1', 'client-1');
+    const current = await store.getRoomById('room-1');
+    assert.equal(current?.sandboxId, 'replacement');
+    assert.equal(current?.sandboxStatus, 'ready');
   });
 
   it('does not overwrite a concurrent creating transition while destroying a previous sandbox', async () => {

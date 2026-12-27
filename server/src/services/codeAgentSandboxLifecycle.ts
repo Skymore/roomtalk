@@ -2,6 +2,7 @@ import { Logger } from '../logger';
 import { Room, RoomSandboxStatus } from '../types';
 import {
   CodeAgentSandboxHandle,
+  CodeAgentSandboxNotFoundError,
   CodeAgentSandboxService,
   CodeAgentSandboxTimeoutUpdateOptions,
 } from './codeAgentSandboxService';
@@ -101,7 +102,15 @@ export class CodeAgentSandboxLifecycleService {
           return this.migrateReadySandboxArtifact(room, handle);
         }
         return { ok: true, room, handle, created: false };
-      } catch {
+      } catch (error) {
+        if (!(error instanceof CodeAgentSandboxNotFoundError)) {
+          this.logger.warn('Unable to reconnect code-agent sandbox; preserving workspace', {
+            roomId: room.id,
+            sandboxId: room.sandboxId,
+            errorName: error instanceof Error ? error.name : undefined,
+          });
+          return { ok: false, reason: 'sandbox_error', room, error: error as Error };
+        }
         const expiredRoom = await this.store.compareAndSetRoomSandboxStatus(
           room.id,
           ['ready'],
@@ -112,7 +121,7 @@ export class CodeAgentSandboxLifecycleService {
         if (!expiredRoom) {
           return this.reconcileConcurrentReadySandbox(room);
         }
-        this.logger.warn('code-agent sandbox reconnect failed; marking sandbox expired', {
+        this.logger.warn('code-agent sandbox not found; marking sandbox expired', {
           roomId: room.id,
           sandboxId: room.sandboxId,
         });
@@ -211,7 +220,7 @@ export class CodeAgentSandboxLifecycleService {
 
     try {
       await this.sandboxService.destroy(room.sandboxId);
-      await this.store.compareAndSetRoomSandboxStatus(room.id, ['ready', 'error', 'expired', 'none'], 'expired', this.now().toISOString());
+      await this.store.compareAndSetRoomSandboxStatus(room.id, ['ready', 'error', 'expired', 'none'], 'expired', this.now().toISOString(), room.sandboxId);
       return { destroyed: true, room };
     } catch (error) {
       this.logger.error('Error destroying code-agent sandbox', { error, roomId, sandboxId: room.sandboxId });
@@ -521,12 +530,16 @@ export class CodeAgentSandboxLifecycleService {
   }
 
   private async checkActiveLimits(creatorId: string, replacingActiveSandboxes = 0): Promise<string | null> {
-    const globalCount = await this.sandboxService.countActiveSandboxes?.();
+    const globalCount = Number.isFinite(this.options.maxActiveSandboxes)
+      ? await this.sandboxService.countActiveSandboxes?.()
+      : undefined;
     if (globalCount !== undefined && Math.max(0, globalCount - replacingActiveSandboxes) >= this.options.maxActiveSandboxes) {
       return 'code-agent sandbox global limit exceeded';
     }
 
-    const userCount = await this.sandboxService.countActiveSandboxesForUser?.(creatorId);
+    const userCount = Number.isFinite(this.options.maxActiveSandboxesPerUser)
+      ? await this.sandboxService.countActiveSandboxesForUser?.(creatorId)
+      : undefined;
     if (userCount !== undefined && Math.max(0, userCount - replacingActiveSandboxes) >= this.options.maxActiveSandboxesPerUser) {
       return 'code-agent sandbox per-user limit exceeded';
     }

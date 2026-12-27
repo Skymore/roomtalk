@@ -193,7 +193,8 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
   }
 
   async initializeWorkspaceVersionControl(handle: CodeAgentSandboxHandle): Promise<void> {
-    const connected = await this.driver.connect(handle.id);
+    const timeoutMs = 120_000;
+    const connected = await this.driver.connect(handle.id, { timeoutMs });
     if (!connected.commands?.run) {
       throw new Error('E2B sandbox driver handle does not support command execution');
     }
@@ -240,7 +241,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       '  fi',
       'fi',
     ].join('\n');
-    const result = await connected.commands.run(command, { timeoutMs: 120_000 });
+    const result = await connected.commands.run(command, { timeoutMs });
     const completed = await result.completed;
     if (completed && completed.exitCode !== 0) {
       throw new Error(`E2B workspace version control initialization failed with exit code ${completed.exitCode}`);
@@ -621,7 +622,9 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     handle: CodeAgentSandboxHandle,
     options: ExportCodeAgentWorkspaceArchiveOptions = {}
   ): Promise<CodeAgentWorkspaceArchive> {
-    const connected = await this.driver.connect(handle.id);
+    const timeoutMs = options.timeoutMs ?? 120_000;
+    // The source must remain available for both export and the replacement's download.
+    const connected = await this.driver.connect(handle.id, { timeoutMs: timeoutMs * 2 });
     if (!connected.commands?.run || !connected.downloadUrl || !connected.files?.remove) {
       throw new Error('E2B sandbox driver handle does not support workspace archive export');
     }
@@ -637,7 +640,6 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       'export ROOMTALK_ARCHIVE="$archive"',
       'mkdir -p "$(dirname "$archive")"',
       'rm -f "$archive"',
-      'if [ ! -d "$workspace" ]; then mkdir -p "$workspace"; fi',
       'python - <<\'PY\'',
       'import os',
       'import stat',
@@ -670,18 +672,17 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       '',
       'def add_entry(tar: tarfile.TarFile, path: Path) -> None:',
       '    global skipped',
-      '    try:',
-      '        mode = os.lstat(path).st_mode',
-      '        if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode) or stat.S_ISCHR(mode) or stat.S_ISBLK(mode):',
-      '            skipped += 1',
-      '            return',
-      '        tar.add(path, arcname=to_arcname(path), recursive=False)',
-      '    except (FileNotFoundError, PermissionError, OSError) as exc:',
+      '    mode = os.lstat(path).st_mode',
+      '    if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode) or stat.S_ISCHR(mode) or stat.S_ISBLK(mode):',
       '        skipped += 1',
-      '        print(f"skipped {path}: {exc}", file=sys.stderr)',
+      '        return',
+      '    tar.add(path, arcname=to_arcname(path), recursive=False)',
+      '',
+      'def fail_walk(error: OSError) -> None:',
+      '    raise error',
       '',
       'with tarfile.open(archive, "w:gz", dereference=False, compresslevel=1) as tar:',
-      '    for root, dirs, files in os.walk(workspace, topdown=True, followlinks=False):',
+      '    for root, dirs, files in os.walk(workspace, topdown=True, followlinks=False, onerror=fail_walk):',
       '        root_path = Path(root)',
       '        dirs[:] = [dirname for dirname in dirs if not skip_directory(root_path, dirname)]',
       '        if root_path != workspace:',
@@ -709,7 +710,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       });
     };
     try {
-      const result = await connected.commands.run(command, { timeoutMs: options.timeoutMs ?? 120_000 });
+      const result = await connected.commands.run(command, { timeoutMs });
       const stdoutPromise = collectReadableText(result.stdout, 64 * 1024);
       const stderrPromise = collectReadableText(result.stderr, 64 * 1024);
       const completed = await result.completed;
@@ -724,7 +725,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
         throw new Error(`E2B workspace archive exceeds max size: ${byteSize} bytes`);
       }
       const downloadUrl = await connected.downloadUrl(archivePath, {
-        useSignatureExpiration: Math.ceil((options.timeoutMs ?? 120_000) / 1000),
+        useSignatureExpiration: Math.ceil(timeoutMs / 1000),
       });
       return { downloadUrl, byteSize, dispose };
     } catch (error) {
@@ -738,7 +739,8 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
     archive: CodeAgentWorkspaceArchive,
     options: ImportCodeAgentWorkspaceArchiveOptions = {}
   ): Promise<void> {
-    const connected = await this.driver.connect(handle.id);
+    const timeoutMs = options.timeoutMs ?? 120_000;
+    const connected = await this.driver.connect(handle.id, { timeoutMs });
     if (!connected.commands?.run || !connected.files?.remove || !('downloadUrl' in archive)) {
       throw new Error('E2B sandbox driver handle does not support workspace archive import');
     }
@@ -774,7 +776,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
       '',
       'def safe_members(tar: tarfile.TarFile):',
       '    root = workspace.resolve()',
-      '    for member in tar.getmembers():',
+      '    for member in tar:',
       '        member_path = Path(member.name)',
       '        if member_path.is_absolute() or ".." in member_path.parts:',
       '            raise RuntimeError(f"Unsafe archive member: {member.name}")',
@@ -790,7 +792,7 @@ export class E2BCodeAgentSandboxService implements CodeAgentSandboxService {
 
     try {
       const result = await connected.commands.run(command, {
-        timeoutMs: options.timeoutMs ?? 120_000,
+        timeoutMs,
         env: { ROOMTALK_ARCHIVE_URL: archive.downloadUrl, ROOMTALK_ARCHIVE_BYTES: String(archive.byteSize) },
       });
       const stdoutPromise = collectReadableText(result.stdout, 64 * 1024);

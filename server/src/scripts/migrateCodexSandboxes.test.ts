@@ -1,7 +1,9 @@
 import assert from 'assert/strict';
 import { Readable } from 'stream';
 import { describe, it } from 'node:test';
-import { buildCodexSandboxMigrationPlan, isCodexSandboxMigrationCandidateRoom, probeCodexCapability } from './migrateCodexSandboxes';
+import { buildCodexSandboxMigrationPlan, isCodexSandboxMigrationCandidateRoom, migrateCodexSandboxCandidate, probeCodexCapability } from './migrateCodexSandboxes';
+import { Logger } from '../logger';
+import { FakeCodeAgentSandboxService } from '../services/fakeCodeAgentSandboxService';
 import { CodeAgentSandboxHandle, CodeAgentSandboxService } from '../services/codeAgentSandboxService';
 import { Room } from '../types';
 
@@ -39,6 +41,7 @@ describe('buildCodexSandboxMigrationPlan', () => {
     assert.equal(plan.run, true);
     if (!plan.run) return;
     assert.equal(plan.dryRun, true);
+    assert.equal(plan.maxArchiveBytes, 1024 ** 3);
     assert.equal(plan.persistenceStore, 'postgres');
     assert.equal(plan.e2bTemplateId, 'roomtalk-code-agent-dual-cli');
     assert.equal(plan.runnerEnv.PYTHONPATH, '/opt/code-agent-engine/src:/opt/roomtalk_code_agent_runner');
@@ -88,6 +91,68 @@ describe('isCodexSandboxMigrationCandidateRoom', () => {
     assert.equal(isCodexSandboxMigrationCandidateRoom({ ...room, codeAgentStatus: 'running' }), false);
     assert.equal(isCodexSandboxMigrationCandidateRoom({ ...room, sandboxId: undefined }), false);
     assert.equal(isCodexSandboxMigrationCandidateRoom({ ...room, type: 'chat' }), false);
+  });
+});
+
+describe('migrateCodexSandboxCandidate', () => {
+  const logger = new Logger('SandboxMigrationTest');
+  const setup = async () => {
+    const plan = buildCodexSandboxMigrationPlan({ ...baseEnv, CODEX_SANDBOX_MIGRATION_DRY_RUN: 'false' });
+    assert.ok(plan.run);
+    const service = new FakeCodeAgentSandboxService();
+    const old = await service.create({ roomId: 'room-1', creatorId: 'client-1', ttlMs: 60_000 });
+    const candidate = { roomId: old.roomId, creatorId: old.creatorId, sandboxId: old.id };
+    const current: Room = {
+      id: old.roomId, name: 'Room', description: '', createdAt: old.createdAt, creatorId: old.creatorId,
+      type: 'codeAgent', sandboxId: old.id, sandboxStatus: 'ready', codeAgentStatus: 'idle',
+    };
+    service.startRunner = input => input.handle.id === old.id
+      ? createProbeService('', 'old version', 44).startRunner(input)
+      : createProbeService('__ROOMTALK_CODEX_READY__\n', '', 0).startRunner(input);
+    return { plan, service, candidate, current };
+  };
+
+  it('uses the shared replacement operation with both artifact pins and the original sandbox ID', async () => {
+    const { plan, service, candidate, current } = await setup();
+    const result = await migrateCodexSandboxCandidate(candidate, plan, {
+      getRoomById: async () => current,
+      async replaceRoomSandbox(id, oldId, next) {
+        assert.equal(id, current.id);
+        assert.equal(oldId, current.sandboxId);
+        assert.equal(next.sandboxArtifactVersion, baseEnv.CODE_AGENT_ARTIFACT_VERSION);
+        assert.equal(next.sandboxCodeAgentSourceRef, baseEnv.CODE_AGENT_SOURCE_REF);
+        assert.equal(next.sandboxStatus, 'ready');
+        return { ...current, ...next };
+      },
+    }, service, logger);
+    assert.equal(result.status, 'migrated', result.error);
+    assert.deepEqual(service.initializedWorkspaceVersionControlSandboxIds, [result.newSandboxId]);
+    assert.deepEqual(service.destroyedSandboxIds, []);
+  });
+
+  it('keeps the original sandbox when a turn starts during the transfer', async () => {
+    const { plan, service, candidate, current } = await setup();
+    const result = await migrateCodexSandboxCandidate(candidate, { ...plan, destroyOld: true }, {
+      getRoomById: async () => ({ ...current, codeAgentStatus: 'running' }),
+      replaceRoomSandbox: async () => assert.fail('unexpected replacement'),
+    }, service, logger);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error || '', /Room changed/);
+    assert.deepEqual(service.destroyedSandboxIds, service.importedWorkspaceArchiveSandboxIds);
+    assert.equal((await service.connect(candidate.sandboxId)).id, candidate.sandboxId);
+  });
+
+  it('does not replace a sandbox when the initial capability probe could not run', async () => {
+    const { plan, service, candidate, current } = await setup();
+    service.startRunner = async () => { throw new Error('temporary connection failure'); };
+    const result = await migrateCodexSandboxCandidate(candidate, plan, {
+      getRoomById: async () => current,
+      replaceRoomSandbox: async () => assert.fail('unexpected replacement'),
+    }, service, logger);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'temporary connection failure');
+    assert.deepEqual(service.exportedWorkspaceArchiveSandboxIds, []);
+    assert.deepEqual(service.destroyedSandboxIds, []);
   });
 });
 

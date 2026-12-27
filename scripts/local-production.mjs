@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
+import { productionSandboxPins } from './code-agent/production-pins.mjs'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -111,6 +112,8 @@ const storedEnv = JSON.parse(raw)
 if (!storedEnv || Array.isArray(storedEnv) || typeof storedEnv !== 'object') {
   throw new Error(`Keychain item ${keychainItem} does not contain an environment object`)
 }
+
+Object.assign(storedEnv, productionSandboxPins(storedEnv))
 
 const localObjectStorage = !storedEnv.MEDIA_STORAGE_ENDPOINT || storedEnv.MEDIA_STORAGE_ENDPOINT === 'http://object-storage:8333'
 if (localObjectStorage) {

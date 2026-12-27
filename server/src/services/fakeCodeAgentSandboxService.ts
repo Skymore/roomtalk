@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'crypto';
 import {
   CodeAgentRunnerProcess,
   CodeAgentSandboxHandle,
+  CodeAgentSandboxNotFoundError,
   CodeAgentSandboxService,
   CodeAgentSandboxTimeoutUpdateOptions,
   CodeAgentWorkspaceChanges,
@@ -117,7 +118,7 @@ export class FakeCodeAgentSandboxService implements CodeAgentSandboxService {
     this.consumeFailure('connect');
     const handle = this.sandboxes.get(sandboxId);
     if (!handle) {
-      throw new Error(`Fake code-agent sandbox not found: ${sandboxId}`);
+      throw new CodeAgentSandboxNotFoundError(`Fake code-agent sandbox not found: ${sandboxId}`);
     }
     return handle;
   }

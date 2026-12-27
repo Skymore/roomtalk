@@ -3,7 +3,10 @@ import { createClient, RedisClientType } from 'redis';
 import { Readable } from 'stream';
 import { Logger } from '../logger';
 import { createPostgresPool } from '../repositories/postgresPool';
-import { PostgresPool } from '../repositories/postgresStore';
+import { PostgresPool, PostgresStore } from '../repositories/postgresStore';
+import { RedisStore } from '../repositories/redisStore';
+import { RoomStore } from '../repositories/store';
+import { DEFAULT_ARTIFACT_MIGRATION_MAX_ARCHIVE_BYTES, DEFAULT_ARTIFACT_MIGRATION_TIMEOUT_MS } from '../services/codeAgentSandboxLifecycle';
 import { Room } from '../types';
 import { CodeAgentSandboxHandle, CodeAgentSandboxService } from '../services/codeAgentSandboxService';
 import {
@@ -27,7 +30,7 @@ interface SandboxMigrationCandidate {
 
 interface SandboxMigrationRoomIndex {
   listCandidates(roomId?: string, limit?: number): Promise<SandboxMigrationCandidate[]>;
-  updateSandboxId(candidate: SandboxMigrationCandidate, nextSandboxId: string, updatedAt: string): Promise<boolean>;
+  store: Pick<RoomStore, 'getRoomById' | 'replaceRoomSandbox'>;
   close(): Promise<void>;
 }
 
@@ -84,8 +87,6 @@ interface MigrationResult {
 
 const CODEX_READY_MARKER = '__ROOMTALK_CODEX_READY__';
 const DEFAULT_LIMIT = 50;
-const DEFAULT_MAX_ARCHIVE_BYTES = 500 * 1024 * 1024;
-const DEFAULT_ARCHIVE_TIMEOUT_MS = 5 * 60 * 1000;
 
 export const buildCodexSandboxMigrationPlan = (env: NodeJS.ProcessEnv): CodexSandboxMigrationPlan => {
   if (env.RUN_CODEX_SANDBOX_MIGRATION !== 'true') {
@@ -123,8 +124,8 @@ export const buildCodexSandboxMigrationPlan = (env: NodeJS.ProcessEnv): CodexSan
     roomId: env.CODEX_SANDBOX_MIGRATION_ROOM_ID,
     limit: parsePositiveInteger(env.CODEX_SANDBOX_MIGRATION_LIMIT, DEFAULT_LIMIT),
     destroyOld: env.CODEX_SANDBOX_MIGRATION_DESTROY_OLD === 'true',
-    maxArchiveBytes: parsePositiveInteger(env.CODEX_SANDBOX_MIGRATION_MAX_ARCHIVE_BYTES, DEFAULT_MAX_ARCHIVE_BYTES),
-    archiveTimeoutMs: parsePositiveInteger(env.CODEX_SANDBOX_MIGRATION_ARCHIVE_TIMEOUT_MS, DEFAULT_ARCHIVE_TIMEOUT_MS),
+    maxArchiveBytes: parsePositiveInteger(env.CODEX_SANDBOX_MIGRATION_MAX_ARCHIVE_BYTES, DEFAULT_ARTIFACT_MIGRATION_MAX_ARCHIVE_BYTES),
+    archiveTimeoutMs: parsePositiveInteger(env.CODEX_SANDBOX_MIGRATION_ARCHIVE_TIMEOUT_MS, DEFAULT_ARTIFACT_MIGRATION_TIMEOUT_MS),
     sandboxTtlMs: parsePositiveInteger(env.CODE_AGENT_SANDBOX_TTL_MS, defaultSandboxTtlMs),
     runnerEnv: {
       PYTHONUNBUFFERED: '1',
@@ -183,7 +184,7 @@ export const runCodexSandboxMigration = async (
     });
 
     for (const candidate of candidates) {
-      const result = await migrateCandidate(candidate, plan, roomIndex, sandboxService, logger);
+      const result = await migrateCodexSandboxCandidate(candidate, plan, roomIndex.store, sandboxService, logger);
       results.push(result);
     }
     return results;
@@ -192,11 +193,11 @@ export const runCodexSandboxMigration = async (
   }
 };
 
-const migrateCandidate = async (
+export const migrateCodexSandboxCandidate = async (
   candidate: SandboxMigrationCandidate,
   plan: Extract<CodexSandboxMigrationPlan, { run: true }>,
-  roomIndex: SandboxMigrationRoomIndex,
-  sandboxService: E2BCodeAgentSandboxService,
+  store: SandboxMigrationRoomIndex['store'],
+  sandboxService: CodeAgentSandboxService,
   logger: Logger
 ): Promise<MigrationResult> => {
   let oldHandle: CodeAgentSandboxHandle;
@@ -207,6 +208,7 @@ const migrateCandidate = async (
   }
 
   const oldProbe = await probeCodexCapability(sandboxService, oldHandle, plan.runnerEnv, plan.artifactVersion);
+  if (oldProbe.error) return failed(candidate, oldProbe.error);
   if (oldProbe.ok) {
     logger.info('Codex sandbox already supports dual-cli runner', { roomId: candidate.roomId, sandboxId: candidate.sandboxId });
     return { roomId: candidate.roomId, oldSandboxId: candidate.sandboxId, status: 'already_ready' };
@@ -247,10 +249,22 @@ const migrateCandidate = async (
       throw new Error(`New sandbox does not support Codex CLI: ${summarizeProbeFailure(newProbe)}`);
     }
 
-    const updatedAt = new Date().toISOString();
-    const updated = await roomIndex.updateSandboxId(candidate, newHandle.id, updatedAt);
+    await sandboxService.initializeWorkspaceVersionControl?.(newHandle);
+    const current = await store.getRoomById(candidate.roomId);
+    if (!isCodexSandboxMigrationCandidateRoom(current) || current.sandboxId !== candidate.sandboxId) {
+      throw new Error('Room changed before migration update');
+    }
+    const updated = await store.replaceRoomSandbox(candidate.roomId, candidate.sandboxId, {
+      sandboxId: newHandle.id,
+      sandboxStatus: 'ready',
+      sandboxUpdatedAt: newHandle.createdAt,
+      sandboxArtifactVersion: plan.artifactVersion,
+      sandboxCodeAgentSourceRef: plan.codeAgentSourceRef,
+    });
     if (!updated) {
-      throw new Error('Room sandboxId changed before migration update');
+      const winner = await store.getRoomById(candidate.roomId);
+      if (!winner) return failed(candidate, new Error('Unable to verify room sandbox after migration update'));
+      if (winner.sandboxId !== newHandle.id) throw new Error('Room sandbox changed during migration update');
     }
 
     if (plan.destroyOld) {
@@ -362,16 +376,20 @@ const createRoomIndex = async (
   logger: Logger
 ): Promise<SandboxMigrationRoomIndex> => {
   if (plan.persistenceStore === 'postgres') {
-    return new PostgresSandboxMigrationRoomIndex(createPostgresPool(plan.databaseUrl!, logger));
+    return new PostgresSandboxMigrationRoomIndex(createPostgresPool(plan.databaseUrl!, logger), logger);
   }
 
   const redisClient: RedisClientType = createClient({ url: plan.redisUrl });
   await redisClient.connect();
-  return new RedisSandboxMigrationRoomIndex(redisClient);
+  return new RedisSandboxMigrationRoomIndex(redisClient, logger);
 };
 
 class PostgresSandboxMigrationRoomIndex implements SandboxMigrationRoomIndex {
-  constructor(private readonly pool: PostgresPool) {}
+  readonly store: PostgresStore;
+
+  constructor(private readonly pool: PostgresPool, logger: Logger) {
+    this.store = new PostgresStore(pool, logger);
+  }
 
   async listCandidates(roomId?: string, limit = DEFAULT_LIMIT): Promise<SandboxMigrationCandidate[]> {
     const result = await this.pool.query<{
@@ -399,27 +417,17 @@ class PostgresSandboxMigrationRoomIndex implements SandboxMigrationRoomIndex {
     }));
   }
 
-  async updateSandboxId(candidate: SandboxMigrationCandidate, nextSandboxId: string, updatedAt: string): Promise<boolean> {
-    const result = await this.pool.query(
-      `UPDATE rooms
-      SET sandbox_id = $2,
-        sandbox_status = 'ready',
-        sandbox_updated_at = $3::timestamptz,
-        updated_at = NOW()
-      WHERE id = $1
-        AND sandbox_id = $4`,
-      [candidate.roomId, nextSandboxId, updatedAt, candidate.sandboxId]
-    );
-    return result.rowCount === 1;
-  }
-
   async close(): Promise<void> {
     await this.pool.end?.();
   }
 }
 
 class RedisSandboxMigrationRoomIndex implements SandboxMigrationRoomIndex {
-  constructor(private readonly redisClient: RedisClientType) {}
+  readonly store: RedisStore;
+
+  constructor(private readonly redisClient: RedisClientType, logger: Logger) {
+    this.store = new RedisStore(redisClient, logger);
+  }
 
   async listCandidates(roomId?: string, limit = DEFAULT_LIMIT): Promise<SandboxMigrationCandidate[]> {
     const values = roomId
@@ -435,22 +443,6 @@ class RedisSandboxMigrationRoomIndex implements SandboxMigrationRoomIndex {
         sandboxId: room.sandboxId!,
         sandboxStatus: room.sandboxStatus,
       }));
-  }
-
-  async updateSandboxId(candidate: SandboxMigrationCandidate, nextSandboxId: string, updatedAt: string): Promise<boolean> {
-    const value = await this.redisClient.hGet('rooms', candidate.roomId);
-    const room = parseRoom(value);
-    if (!room || room.sandboxId !== candidate.sandboxId) {
-      return false;
-    }
-    await this.redisClient.hSet('rooms', candidate.roomId, JSON.stringify({
-      ...room,
-      sandboxId: nextSandboxId,
-      sandboxStatus: 'ready',
-      sandboxUpdatedAt: updatedAt,
-      updatedAt,
-    }));
-    return true;
   }
 
   async close(): Promise<void> {
