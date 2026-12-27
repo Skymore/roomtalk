@@ -3086,4 +3086,11 @@ export const POSTGRES_MIGRATIONS: PostgresMigration[] = [
       ALTER TABLE guest_ai_usage_events ADD CONSTRAINT guest_ai_usage_events_source_check
         CHECK (source IN ('assistant_run', 'code_agent_gateway', 'ai_role_draft', 'personal_chat_title'));`,
   },
+  {
+    id: '0061_room_message_recovery_indexes',
+    sql: `CREATE INDEX idx_room_messages_recover_queue ON room_messages (updated_at, room_id)
+        WHERE code_agent_queued_input->>'state' IN ('starting', 'steering');
+      CREATE INDEX idx_room_messages_stream_owner ON room_messages (ai_stream_owner_id)
+        WHERE status = 'streaming';`,
+  },
 ];

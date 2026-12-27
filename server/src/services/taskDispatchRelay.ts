@@ -93,7 +93,17 @@ export class TaskDispatchRelay {
       if (dispatches.length === 0) return;
       this.runAgain = true;
       for (const dispatch of dispatches) {
-        await this.dispatch(dispatch);
+        // A failed release is recovered when this claim expires. The remaining
+        // rows are already locked by us and should not wait for that timeout.
+        try {
+          await this.dispatch(dispatch);
+        } catch (error) {
+          this.options.logger.error('Failed to release assistant run dispatch', {
+            error,
+            runId: dispatch.runId,
+            relayId: this.options.relayId,
+          });
+        }
       }
     } catch (error) {
       this.options.logger.error('Assistant run dispatch relay tick failed', {

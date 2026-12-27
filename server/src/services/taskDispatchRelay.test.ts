@@ -52,6 +52,29 @@ describe('TaskDispatchRelay', () => {
     assert.equal(releases[0][3], 5_000);
   });
 
+  it('dispatches the rest of a claimed batch when releasing one failed job also fails', async () => {
+    const acknowledged: string[] = [];
+    const relay = new TaskDispatchRelay({
+      store: {
+        claimTaskDispatches: async () => [dispatch(), { ...dispatch(), runId: 'run-2' }],
+        markTaskDispatchDispatched: async runId => { acknowledged.push(runId); return true; },
+        releaseTaskDispatch: async () => { throw new Error('database connection reset'); },
+      },
+      queue: {
+        add: async (_name, data) => {
+          if (data.runId === 'run-1') throw new Error('enqueue failed');
+        },
+      },
+      logger: logger as any,
+      relayId: 'relay-1',
+    });
+
+    relay.start();
+    await relay.tick();
+    await relay.stop();
+    assert.deepEqual(acknowledged, ['run-2']);
+  });
+
   it('uses runId as the deterministic BullMQ job id before acknowledging dispatch', async () => {
     const calls: unknown[][] = [];
     const acknowledgements: unknown[][] = [];

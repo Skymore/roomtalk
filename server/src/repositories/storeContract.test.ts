@@ -1147,48 +1147,26 @@ class StatefulPostgresPool implements PostgresPool, PostgresClient {
       return { rows: [{ position }] as T[], rowCount: 1 };
     }
 
-    if (/END AS unit_key, MAX\(position\) AS max_position/.test(compactSql)) {
+    if (compactSql.startsWith('WITH recent_units AS (')) {
       const boundary = params[1] === null ? Number.POSITIVE_INFINITY : Number(params[1]);
-      const maxByUnit = new Map<string, number>();
-      for (const row of this.messages.get(String(params[0])) || []) {
-        if (row.position >= boundary) continue;
+      const candidates = [...(this.messages.get(String(params[0])) || [])]
+        .filter(row => row.position < boundary)
+        .sort((a, b) => b.position - a.position);
+      const selected = new Set<string>();
+      let length = 0;
+      for (const [index, row] of candidates.entries()) {
         const key = row.turn_id
           ? `turn:${row.turn_id}`
           : row.client_batch_id
             ? `batch:${row.client_id}:${row.client_batch_id}`
             : `message:${row.id}`;
-        maxByUnit.set(key, Math.max(maxByUnit.get(key) ?? -1, row.position));
+        if (selected.size < Number(params[2])) selected.add(key);
+        if (selected.has(key)) length = index + 1;
       }
-      const rows = [...maxByUnit.entries()]
-        .sort((left, right) => right[1] - left[1])
-        .slice(0, Number(params[2]))
-        .map(([unit_key, max_position]) => ({ unit_key, max_position }));
+      const rows = candidates.slice(0, length).reverse().map(row => ({
+        ...row, has_more: length < candidates.length,
+      }));
       return { rows: rows as T[], rowCount: rows.length };
-    }
-
-    if (/SELECT MIN\(position\) AS position FROM room_messages WHERE room_id = \$1 AND CASE WHEN turn_id IS NOT NULL/.test(compactSql)) {
-      const keys = new Set(params[1] as string[]);
-      const rows = (this.messages.get(String(params[0])) || []).filter(row => keys.has(
-        row.turn_id
-          ? `turn:${row.turn_id}`
-          : row.client_batch_id
-            ? `batch:${row.client_id}:${row.client_batch_id}`
-            : `message:${row.id}`
-      ));
-      return { rows: [{ position: rows.length ? Math.min(...rows.map(row => row.position)) : null }] as T[], rowCount: 1 };
-    }
-
-    if (/FROM room_messages WHERE room_id = \$1 AND position >= \$2 AND \(\$3::bigint IS NULL OR position < \$3\)/.test(compactSql)) {
-      const boundary = params[2] === null ? Number.POSITIVE_INFINITY : Number(params[2]);
-      const rows = [...(this.messages.get(String(params[0])) || [])]
-        .filter(row => row.position >= Number(params[1]) && row.position < boundary)
-        .sort((left, right) => left.position - right.position || toTime(left.timestamp) - toTime(right.timestamp));
-      return { rows: rows as T[], rowCount: rows.length };
-    }
-
-    if (/SELECT EXISTS\(SELECT 1 FROM room_messages WHERE room_id = \$1 AND position < \$2\) AS exists/.test(compactSql)) {
-      const exists = (this.messages.get(String(params[0])) || []).some(row => row.position < Number(params[1]));
-      return { rows: [{ exists }] as T[], rowCount: 1 };
     }
 
     if (/DELETE FROM room_messages WHERE room_id = \$1 AND position (>=|>) \$2/.test(compactSql)) {

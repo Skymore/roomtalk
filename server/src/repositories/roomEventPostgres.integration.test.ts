@@ -859,6 +859,36 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     }
   });
 
+  it('reads a consistent replay page when the next write and retention commit during the read', async () => {
+    const roomId = 'replay-retention-race';
+    assert.ok(await store.saveRoom(room(roomId)));
+    const afterSeq = await store.readRoomEventHead(roomId);
+    assert.ok(await store.appendMessage(message(roomId, 'first')));
+    let committed = false;
+    const interleaved = new PostgresStore({
+      connect: () => pool.connect(),
+      async query<T>(sql: string, params?: unknown[]) {
+        const result = await pool.query<T>(sql, params);
+        if (!committed) {
+          committed = true;
+          assert.ok(await store.appendMessage(message(roomId, 'second')));
+          await store.pruneRoomEvents({ olderThan: '1970-01-01T00:00:00Z', maxEventsPerRoom: 1 });
+        }
+        return result;
+      },
+    }, logger as any);
+
+    const page = await interleaved.readRoomEvents(roomId, { afterSeq });
+    assert.equal(page.headSeq, afterSeq + 1);
+    assert.deepEqual(page.events.map(event => event.seq), [afterSeq + 1]);
+    assert.equal(page.hasMore, false);
+    const next = await store.readRoomEvents(roomId, { afterSeq: page.headSeq });
+    assert.deepEqual(next.events.map(event => event.seq), [afterSeq + 2]);
+    const current = await store.readRoomEvents(roomId, { afterSeq: next.headSeq });
+    assert.equal(current.headSeq, next.headSeq);
+    assert.deepEqual(current.events, []);
+  });
+
   it('advances the replay floor after retention and forces an expired client to resnapshot', async () => {
     const roomId = 'event-retention-room';
     assert.ok(await store.saveRoom(room(roomId)));
@@ -904,6 +934,29 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     assert.ok(tombstone);
     assert.equal(tombstone.payload.roomId, roomId);
     assert.deepEqual(page.events.map(event => event.type), ['room.deleted']);
+  });
+
+  it('prunes a contiguous prefix by age and count without rewriting untouched streams', async () => {
+    const roomId = 'event-age-out-of-order';
+    const untouched = 'event-keep';
+    for (const id of [roomId, untouched]) assert.ok(await store.saveRoom(room(id)));
+    for (let index = 0; index < 4; index++) {
+      assert.ok(await store.appendMessage(message(roomId, `age-${index}`)));
+    }
+    // An older timestamp after newer ones still expires the entire prefix.
+    await pool.query("UPDATE room_events SET created_at = '2000-01-01' WHERE room_id = $1 AND seq = 4", [roomId]);
+    const streamVersion = async () => (await pool.query(
+      'SELECT xmin::text AS version FROM room_event_streams WHERE room_id = $1', [untouched],
+    )).rows[0].version;
+    const before = await streamVersion();
+    const retention = { olderThan: '2001-01-01T00:00:00.000Z', maxEventsPerRoom: 3 };
+    assert.equal(await store.pruneRoomEvents(retention), 4);
+    assert.equal(await store.pruneRoomEvents(retention), 0);
+    assert.equal(await streamVersion(), before);
+    assert.ok(await store.appendMessage(message(roomId, 'after-prune')));
+    const retained = await store.readRoomEvents(roomId, { afterSeq: 4 });
+    assert.equal(retained.minAvailableSeq, 5);
+    assert.deepEqual(retained.events.map(event => event.seq), [5, 6, 7]);
   });
 
   it('jumps directly to the final tombstone for a deleted stream with hundreds of earlier events', async () => {
@@ -3907,6 +3960,24 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       { outcome: 'obsolete' },
     );
     assert.equal((await store.readMessagesByRoom(roomId)).some(item => item.id === deleted.id), false);
+  });
+
+  it('can use partial indexes for recovery without scanning message history', async () => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Even an empty test table should show whether the predicates match the indexes.
+      await client.query('SET LOCAL enable_seqscan = off');
+      const queue = await client.query(`EXPLAIN SELECT room_id FROM room_messages
+        WHERE code_agent_queued_input->>'state' IN ('starting', 'steering') AND updated_at <= now()`);
+      const streams = await client.query(`EXPLAIN SELECT ai_stream_owner_id FROM room_messages
+        WHERE status = 'streaming'`);
+      assert.match(JSON.stringify(queue.rows), /idx_room_messages_recover_queue/);
+      assert.match(JSON.stringify(streams.rows), /idx_room_messages_stream_owner/);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 
   it('allows only one app instance to run singleton maintenance at a time', async () => {

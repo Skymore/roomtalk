@@ -3274,39 +3274,42 @@ export class PostgresStore implements DurableRoomStore {
     const afterSeq = Number(options.afterSeq);
     const limit = Math.min(500, Math.max(1, Math.floor(options.limit || 100)));
     const maxBytes = Math.min(1024 * 1024, Math.max(16 * 1024, Math.floor(options.maxBytes || 256 * 1024)));
-    const stream = await this.pool.query<{
+    // Read the replay window and its payloads in the same statement. A concurrent
+    // append or prune between separate reads can put an event beyond the reported
+    // head or skip the first event in the page.
+    const page = await this.pool.query<RoomEventRow & {
       head_seq: number | string;
       min_available_seq: number | string;
       deleted_at: string | Date | null;
     }>(
-      'SELECT head_seq, min_available_seq, deleted_at FROM room_event_streams WHERE room_id = $1',
-      [roomId]
+      `SELECT stream.head_seq, stream.min_available_seq, stream.deleted_at, events.*
+      FROM room_event_streams AS stream
+      LEFT JOIN LATERAL (
+        SELECT room_id, seq, event_type, schema_version, payload, created_at
+        FROM room_events
+        WHERE room_id = stream.room_id
+          AND (stream.deleted_at IS NOT NULL OR $2::bigint >= stream.min_available_seq - 1)
+          AND seq > CASE WHEN stream.deleted_at IS NULL THEN $2::bigint
+                         ELSE GREATEST($2::bigint, stream.head_seq - 1) END
+        ORDER BY seq ASC
+        LIMIT $3
+      ) AS events ON TRUE
+      WHERE stream.room_id = $1
+      ORDER BY events.seq ASC`,
+      [roomId, afterSeq, limit]
     );
-    const headSeq = Number(stream.rows[0]?.head_seq || 0);
-    const minAvailableSeq = Number(stream.rows[0]?.min_available_seq || 1);
-    let queryAfterSeq = afterSeq;
-    if (stream.rows[0]?.deleted_at && afterSeq < headSeq) {
-      // A deleted aggregate has no snapshot. Intermediate state is irrelevant:
-      // return its terminal tombstone directly even when the retained prefix is
-      // still large enough to tempt the client into snapshot recovery.
-      queryAfterSeq = headSeq - 1;
-    }
-    if (afterSeq < minAvailableSeq - 1 && !stream.rows[0]?.deleted_at) {
+    const stream = page.rows[0];
+    const headSeq = Number(stream?.head_seq || 0);
+    const minAvailableSeq = Number(stream?.min_available_seq || 1);
+    // Deleted rooms have no snapshot, so even expired cursors get the final tombstone.
+    if (afterSeq < minAvailableSeq - 1 && !stream?.deleted_at) {
       throw new RoomEventCursorExpiredError(roomId, afterSeq, minAvailableSeq);
     }
     if (afterSeq > headSeq) {
       throw new RoomEventCursorAheadError(roomId, afterSeq, headSeq);
     }
 
-    const result = await this.pool.query<RoomEventRow>(
-      `SELECT room_id, seq, event_type, schema_version, payload, created_at
-      FROM room_events
-      WHERE room_id = $1 AND seq > $2
-      ORDER BY seq ASC
-      LIMIT $3`,
-      [roomId, queryAfterSeq, limit + 1]
-    );
-    const decoded = this.decodeRoomEvents(result.rows.slice(0, limit));
+    const decoded = stream?.seq == null ? [] : this.decodeRoomEvents(page.rows);
     const events: RoomEvent[] = [];
     let usedBytes = 0;
     for (const event of decoded) {
@@ -3342,33 +3345,34 @@ export class PostgresStore implements DurableRoomStore {
 
   async pruneRoomEvents(options: RoomEventRetentionOptions): Promise<number> {
     return this.transaction(async client => {
-      const deleted = await client.query<{ room_id: string }>(
-        `WITH ranked AS (
-          SELECT room_id,
-            seq,
-            created_at,
-            ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY seq DESC) AS reverse_rank
-          FROM room_events
-        ), cutoffs AS (
+      // Each stream retains a contiguous suffix. Its head gives the count cutoff
+      // without ranking every event. Age can be out of order, so take the later
+      // cutoff and advance only the streams that actually lose a prefix.
+      const deleted = await client.query(
+        `WITH candidates AS (
           SELECT room_id, MAX(seq) AS delete_through
-          FROM ranked
-          WHERE created_at < $1::timestamptz OR reverse_rank > $2
+          FROM room_events
+          WHERE created_at < $1::timestamptz
           GROUP BY room_id
+          UNION ALL
+          SELECT room_id, head_seq - $2::bigint
+          FROM room_event_streams
+          WHERE head_seq - $2::bigint >= min_available_seq
+        ), cutoffs AS (
+          SELECT room_id, MAX(delete_through) AS delete_through
+          FROM candidates
+          GROUP BY room_id
+        ), advanced AS (
+          UPDATE room_event_streams AS stream
+          SET min_available_seq = cutoffs.delete_through + 1, updated_at = NOW()
+          FROM cutoffs
+          WHERE stream.room_id = cutoffs.room_id AND stream.min_available_seq <= cutoffs.delete_through
+          RETURNING stream.room_id, stream.min_available_seq
         )
         DELETE FROM room_events AS event
-        USING cutoffs
-        WHERE event.room_id = cutoffs.room_id
-          AND event.seq <= cutoffs.delete_through
-        RETURNING event.room_id`,
+        USING advanced
+        WHERE event.room_id = advanced.room_id AND event.seq < advanced.min_available_seq`,
         [options.olderThan, Math.max(1, Math.floor(options.maxEventsPerRoom))]
-      );
-      await client.query(
-        `UPDATE room_event_streams AS stream
-        SET min_available_seq = COALESCE(
-            (SELECT MIN(event.seq) FROM room_events AS event WHERE event.room_id = stream.room_id),
-            stream.head_seq + 1
-          ),
-          updated_at = NOW()`
       );
       await client.query(
         `DELETE FROM room_event_streams AS stream
@@ -8566,52 +8570,34 @@ export class PostgresStore implements DurableRoomStore {
       }
     }
 
-    const units = await queryable.query<{ unit_key: string; max_position: number | string }>(
-      `SELECT CASE
+    // Select whole turns/batches by their most recent message, then keep every
+    // intervening position. Compute the bounds and rows in one snapshot.
+    const page = await queryable.query<MessageRow & { has_more: boolean }>(
+      `WITH recent_units AS (
+        SELECT MIN(position) AS first_position
+        FROM room_messages
+        WHERE room_id = $1 AND ($2::bigint IS NULL OR position < $2)
+        GROUP BY CASE
           WHEN turn_id IS NOT NULL THEN 'turn:' || turn_id
           WHEN client_batch_id IS NOT NULL THEN 'batch:' || client_id || ':' || client_batch_id
           ELSE 'message:' || id
-        END AS unit_key,
-        MAX(position) AS max_position
+        END
+        ORDER BY MAX(position) DESC
+        LIMIT $3
+      ), page_start AS (
+        SELECT MIN(first_position) AS first_position FROM recent_units
+      )
+      SELECT ${MESSAGE_COLUMNS}, EXISTS (
+        SELECT 1 FROM room_messages WHERE room_id = $1 AND position < (SELECT first_position FROM page_start)
+      ) AS has_more
       FROM room_messages
-      WHERE room_id = $1 AND ($2::bigint IS NULL OR position < $2)
-      GROUP BY unit_key
-      ORDER BY max_position DESC
-      LIMIT $3`,
-      [roomId, boundaryPosition ?? null, limit + 1]
+      WHERE room_id = $1 AND position >= (SELECT first_position FROM page_start)
+        AND ($2::bigint IS NULL OR position < $2)
+      ORDER BY position ASC, timestamp ASC`,
+      [roomId, boundaryPosition ?? null, limit]
     );
-    const selectedUnitKeys = units.rows.slice(0, limit).map(row => row.unit_key);
-    let rows: MessageRow[] = [];
-    let hasMore = false;
-    if (selectedUnitKeys.length > 0) {
-      const start = await queryable.query<{ position: number | string }>(
-        `SELECT MIN(position) AS position
-        FROM room_messages
-        WHERE room_id = $1
-          AND CASE
-            WHEN turn_id IS NOT NULL THEN 'turn:' || turn_id
-            WHEN client_batch_id IS NOT NULL THEN 'batch:' || client_id || ':' || client_batch_id
-            ELSE 'message:' || id
-          END = ANY($2::text[])`,
-        [roomId, selectedUnitKeys]
-      );
-      const pageStartPosition = Number(start.rows[0]?.position);
-      const page = await queryable.query<MessageRow>(
-        `SELECT ${MESSAGE_COLUMNS}
-        FROM room_messages
-        WHERE room_id = $1 AND position >= $2 AND ($3::bigint IS NULL OR position < $3)
-        ORDER BY position ASC, timestamp ASC`,
-        [roomId, pageStartPosition, boundaryPosition ?? null]
-      );
-      rows = page.rows;
-      const older = await queryable.query<{ exists: boolean }>(
-        'SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_id = $1 AND position < $2) AS exists',
-        [roomId, pageStartPosition]
-      );
-      hasMore = Boolean(older.rows[0]?.exists);
-    }
-
-    const messages = orderMessageBatches(await this.attachMediaAssetsWithQueryable(queryable, roomId, rows.map(mapMessage)));
+    const hasMore = Boolean(page.rows[0]?.has_more);
+    const messages = orderMessageBatches(await this.attachMediaAssetsWithQueryable(queryable, roomId, page.rows.map(mapMessage)));
     const turnIds = Array.from(new Set(messages.map(message => message.turnId).filter((id): id is string => Boolean(id))));
     const turns = await this.readRoomAgentTurnsWithQueryable(queryable, roomId, turnIds);
     return {
