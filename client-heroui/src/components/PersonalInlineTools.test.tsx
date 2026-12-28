@@ -20,6 +20,15 @@ it('opens the exact last message through the personal workspace and keeps full r
  fireEvent.click(screen.getByRole('button',{name:'personalToolOpenMail'}));expect(open).toHaveBeenCalledWith('mail',mail);
  expect(screen.getByText('personalToolMailExcerpt')).toBeTruthy();
 });
+it('carries the thread receipt connection into Mail, not an individual message field',()=>{
+ const open=vi.fn();
+ const messages=history('roomtalk google thread --id thread --json',{
+  success:true,tool:'PersonalGoogle',connectionId:'thread-owner',messages:[{...mail,connectionId:'not-the-source'}],truncated:false,
+ });
+ render(<PersonalInlineTools messages={messages} active={false} open={open}/>);
+ fireEvent.click(screen.getByRole('button',{name:'personalToolOpenMail'}));
+ expect(open).toHaveBeenCalledExactlyOnceWith('mail',{...mail,connectionId:'thread-owner'});
+});
 it('deduplicates real search URLs, excludes unreadable unsafe results and reports paused/error states honestly',()=>{
  const step=readPersonalInlineSteps(history('roomtalk search web --objective research --query public --json',{results:[{url:'https://example.org/source',title:'Observed source'},{url:'https://example.org/source',title:'Observed source'}],warnings:['Bounded result','Bounded result'],truncated:true}))[0];
  const {rerender}=render(<PersonalSearchToolCard step={step} active={false}/>);

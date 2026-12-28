@@ -60,6 +60,7 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
   const [retry,setRetry] = React.useState(0);
   const [editing,setEditing] = React.useState<CalendarEditor>();
   const editor = usePersonalGoogleEditor(clientId,editing?.source);
+  const notice = editor.notice || (error==='personalGoogleConnectionChanged' ? error : '');
   const editVersion = React.useRef(0);
   const [action,setAction] = React.useState<PersonalGoogleAction>();
   const selected = calendars.find(item=>item.id === calendarId),zone = selected?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -73,23 +74,30 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
       setList(result);
       if (!result.calendars.length) setBusy(false);
       setCalendarId(current=>result.calendars.some(item=>item.id === current) ? current : result.calendars[0]?.id || 'primary');
-    }).catch(error=>{if(active){setError(error.message);setBusy(false);}});
+    }).catch(error=>{if(active){setError(error.status===409?'personalGoogleConnectionChanged':error.message);setBusy(false);}});
     return ()=>{active=false;};
   },[clientId,retry]);
   React.useEffect(()=>{
     if (!list || !selected) return;
     let active = true;setBusy(true);setError('');setEvents([]);
+    const connectionChanged = () => {
+      setList(undefined);setBusy(false);setError('personalGoogleConnectionChanged');
+    };
     void Promise.resolve().then(()=>{
-      const query = new URLSearchParams({calendarId,timeMin:zonedInstant(date,'00:00',zone),timeMax:zonedInstant(plusDays(date,all ? 30 : 1),'00:00',zone)});
+      const query = new URLSearchParams({calendarId,expectedConnectionId:list.connectionId,
+        timeMin:zonedInstant(date,'00:00',zone),timeMax:zonedInstant(plusDays(date,all ? 30 : 1),'00:00',zone)});
       return personalGoogleRequest<PersonalGoogleSource & {events:PersonalCalendarEvent[]}>(clientId,`/calendar/events?${query}`);
     }).then(result=>{
       if (!active) return;
       if (!list.connectionId || result.connectionId!==list.connectionId || result.account!==list.account) {
-        setList(undefined);setBusy(false);setError('personalGoogleConnectionChanged');return;
+        return connectionChanged();
       }
       setEvents(result.events.filter(event=>event.calendarId===calendarId).sort((a,b)=>a.start.localeCompare(b.start)));
-    })
-      .catch(error=>{if(active){setEvents([]);setError(error.message);}}).finally(()=>{if(active)setBusy(false);});
+    }).catch(error=>{
+      if (!active) return;
+      if (error.status===409) return connectionChanged();
+      setError(error.message);
+    }).finally(()=>{if(active)setBusy(false);});
     return ()=>{active=false;};
   },[clientId,list,selected,calendarId,date,all,zone]);
   const conflicts=React.useMemo(()=>{
@@ -108,7 +116,7 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
   const closeEditor = () => {
     editVersion.current++;
     setEditing(undefined);setSaving(false);setSubmitError('');
-    if (editor.notice) setRetry(value=>value+1);
+    if (notice) setRetry(value=>value+1);
   };
   const propose = async (remove = false) => {
     if (!editing || !canSubmit || saving) return;
@@ -197,10 +205,10 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
           {conflicts.length>0 && <section className="space-y-2 rounded-lg bg-warning/10 p-3"><h3 className="font-semibold">{t('personalGoogleTimeOverlaps')}</h3>{conflicts.map(event=><p key={event.id} className="text-sm text-default-600">{event.title} · {new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}–{new Date(event.end).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}</p>)}</section>}
         </>}</ModalBody>
         <ModalFooter className="flex-wrap items-center">
-          {editor.notice ? <div className="flex w-full items-center gap-2">
-            <p className="min-w-0 flex-1 text-sm font-normal text-danger" role="alert">{t(editor.notice)}</p>
+          {notice ? <div className="flex w-full items-center gap-2">
+            <p className="min-w-0 flex-1 text-sm font-normal text-danger" role="alert">{t(notice)}</p>
             <Button isIconOnly aria-label={t('retry')} variant="light" isLoading={editor.checking}
-              onPress={()=>void editor.refresh()}><RefreshCw size={16}/></Button>
+              onPress={()=>{if(!list)setRetry(value=>value+1);void editor.refresh();}}><RefreshCw size={16}/></Button>
           </div> : submitError && <p className="max-h-20 w-full overflow-y-auto text-sm text-danger" role="alert">{submitError}</p>}
           {editing?.id && <Button color="danger" variant="light" isDisabled={!canSubmit || saving}
             onPress={()=>void propose(true)}>{t('delete')}</Button>}

@@ -1145,7 +1145,7 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   const message = {id:'message-1',threadId:'thread-1',from:'sender@example.com',sender:'Sender',to:['owner@example.com'],subject:'Complete conversation',body:'The first actual fixture message.',date:'2026-10-06T10:00:00Z',unread:true,label:'Inbox',attachments:[]};
   await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,connectionId:'current',account:'owner@example.com',canSend:true,canEditCalendar:true}}));
   await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[message]}}));
-  await page.route('**/api/personal-agent/mail/threads/thread-1',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[message,{...message,id:'message-2',sender:'You',from:'owner@example.com',body:'A second message outside the inbox.',date:'2026-10-06T11:00:00Z'}]}}));
+  await page.route('**/api/personal-agent/mail/threads/thread-1?expectedConnectionId=current',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[message,{...message,id:'message-2',sender:'You',from:'owner@example.com',body:'A second message outside the inbox.',date:'2026-10-06T11:00:00Z'}]}}));
   let proposed:Record<string,unknown> | undefined;
   const attachment = {id:randomUUID(),name:'Journey.pdf',fields:[],pageCount:1,byteSize:40,source:'upload',createdAt:new Date().toISOString()};
   let firstReview = true;
@@ -1227,7 +1227,7 @@ test('preserves a reply draft and blocks the old editor after switching Google a
   const posts:string[]=[];
   await page.route('**'+root+'/google',route=>route.fulfill({json:{...connection,configured:true,connected:true,canSend:true}}));
   await page.route('**'+root+'/mail',route=>route.fulfill({json:{...connection,mail:[mail]}}));
-  await page.route('**'+root+'/mail/threads/same-thread',route=>route.fulfill({json:{...connection,mail:[mail]}}));
+  await page.route('**'+root+'/mail/threads/same-thread?expectedConnectionId=editor-1',route=>route.fulfill({json:{...connection,mail:[mail]}}));
   await page.route('**'+root+'/actions',route=>{
     if(route.request().method()==='GET')return route.continue();
     posts.push(route.request().postData()!);
@@ -1264,6 +1264,36 @@ test('preserves a reply draft and blocks the old editor after switching Google a
   await expect(review).toBeDisabled();
   await expect(body).toHaveValue('Meet by the station');
   expect(posts).toHaveLength(0);
+});
+
+test('reopens the inbox after a stale thread read without using the replacement grant', async ({page})=>{
+  await page.setViewportSize({width:320,height:568});
+  await signInToPersonalAgent(page);
+  const root='**/api/personal-agent',account='same@example.org';
+  let connectionId='first';
+  const mail={id:'shared',threadId:'thread',from:'sender@example.org',sender:'Riley',to:[account],
+    subject:'Lunch plans',body:'Original text',date:'2026-12-28T11:00:00Z',unread:true,label:'Inbox',attachments:[]};
+  await page.route(root+'/google',route=>route.fulfill({json:{account,connectionId,configured:true,connected:true}}));
+  await page.route(root+'/mail',route=>route.fulfill({json:{account,connectionId,mail:[connectionId==='first'?mail:{...mail,subject:'Updated inbox'}]}}));
+  const attempts:string[]=[];
+  await page.route(root+'/mail/threads/thread**',route=>{
+    attempts.push(new URL(route.request().url()).searchParams.get('expectedConnectionId') ?? '');
+    return route.fulfill({status:409,json:{error:'stale thread'}});
+  });
+  await page.getByRole('button',{name:'Apps',exact:true}).click();
+  await page.getByRole('button',{name:'Gmail',exact:true}).click();
+  const row=page.getByRole('button').filter({hasText:mail.subject});
+  await expect(row).toBeVisible();
+  connectionId='second';
+  await row.click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog.getByRole('alert')).toHaveText(/Google connection changed/);
+  await expect(dialog.getByRole('button',{name:'Write a reply',exact:true})).toBeDisabled();
+  await expect(dialog.getByText(mail.body)).toHaveCount(0);
+  expect(attempts).toEqual(['first']);
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('Updated inbox',{exact:true})).toBeVisible();
+  await expect(row).toHaveCount(0);
 });
 
 test('resumes a persisted PDF input request and replays a real computed finance result',async({page,context,request})=>{
@@ -1313,7 +1343,16 @@ test('resumes a persisted PDF input request and replays a real computed finance 
   const answer=detail.requests.find((item:{id:string})=>item.id===requested.id).answer;
   expect(answer.fields).toEqual({'Full name':'Confirmed PDF User',Confirmed:false});
   await expect.poll(async()=>((await (await request.get(`${serverURL}/api/personal-agent/tasks/${room.id}`,{headers})).json()).turns.length)).toBe(2);
-  await expect(page.getByTestId('personal-file-thread-card')).toContainText('verified-form.pdf');
+  const fileCard=page.getByTestId('personal-file-thread-card');
+  await expect(fileCard).toContainText('verified-form.pdf');
+  expect((await fileCard.innerText()).match(/verified-form/g)).toHaveLength(1);
+  await expect(fileCard).toContainText('Unchecked');
+  const opened=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/personal-agent/files' && new URL(req.url()).searchParams.get('id')===file.id);
+  await fileCard.press('Enter');
+  await opened;
+  await expect(page.getByTitle('verified-form.pdf')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTitle('verified-form.pdf')).toHaveCount(0);
   const financeCard=page.getByTestId('personal-result-card').filter({has:page.getByTestId('personal-finance-result')});
   const download=page.waitForEvent('download');
   await financeCard.getByRole('button',{name:'Download',exact:true}).click();
@@ -1394,6 +1433,13 @@ test('ports calendar zone-aware editing and read-only choices with explicit Goog
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   await page.screenshot({path:'/tmp/roomtalk-openmuse-calendar-mobile.png',fullPage:true,animations:'disabled'});
+  // Even when the address is unchanged, the selected calendar belongs to the displayed grant.
+  const eventRead=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/personal-agent/calendar/events');
+  await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({status:409,json:{error:'stale calendar'}}),{times:1});
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  expect(new URL((await eventRead).url()).searchParams.get('expectedConnectionId')).toBe('reconnected');
+  await expect(page.getByRole('alert')).toHaveText(/Google connection changed/);
+  await expect(page.getByText(event.title,{exact:true})).toHaveCount(0);
   // Reproduce the disabled Calendar API error observed in production.
   const apiError='Google API (403): Google Calendar API is disabled. Enable it by visiting https://console.developers.google.com/apis/api/calendar-json.googleapis.com/overview then retry.';
   await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({status:403,json:{error:apiError}}));
@@ -1618,7 +1664,7 @@ test('opens source mail and memory cards from the personal chat with explicit to
   const clientId=await seedClient(context,uniqueName('inline-source-owner'));
   const mail={id:'mail-inline',threadId:'thread-inline',from:'sender@example.com',sender:'Source fixture sender',to:['owner@example.com'],subject:'Source email card',body:'Complete fixture message body. '.repeat(25),date:'2026-10-06T10:00:00Z',unread:true,label:'Inbox',attachments:[]};
   await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[mail]}}));
-  await page.route('**/api/personal-agent/mail/threads/thread-inline',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[mail,{...mail,id:'second-mail',body:'Second complete thread message'}]}}));
+  await page.route('**/api/personal-agent/mail/threads/thread-inline?expectedConnectionId=current',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[mail,{...mail,id:'second-mail',body:'Second complete thread message'}]}}));
   await openRoomsPage(page);await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Personal-inline-test-2026');await page.getByRole('button',{name:'Set password',exact:true}).click();await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Connect Codex',exact:true}).click();await expect(page.getByText('Connected',{exact:true}).first()).toBeVisible({timeout:15000});
@@ -1644,7 +1690,7 @@ test('opens source mail and memory cards from the personal chat with explicit to
     expect(firstPage.memories).toHaveLength(50);
     expect(firstPage.memories.map((item:{id:string})=>item.id)).not.toContain(memoryId);
     for(const [command,result] of [
-      ['roomtalk google thread --id thread-inline --json',{success:true,tool:'PersonalGoogle',messages:[mail],truncated:false}],
+      ['roomtalk google thread --id thread-inline --json',{success:true,tool:'PersonalGoogle',connectionId:'current',messages:[mail],truncated:false}],
       ['roomtalk search web --objective public --query public --json',{success:true,tool:'PersonalSearch',results:[{url:'https://github.com/CopilotKit/openmuse',title:'Source fixture repository'},{url:'https://github.com/CopilotKit/openmuse',title:'Source fixture repository'}],warnings:[],truncated:false}],
       ['roomtalk memory save --file memory.json --json',{success:true,tool:'PersonalMemory',memory:{id:memoryId}}],
     ] as const){

@@ -36,9 +36,14 @@ export function registerPersonalAgentGoogleContextRoutes(app: Express,options: {
         case 'message': output = await google.message(clientId,z.string().parse(input.id)); break;
         case 'thread': {
           const id=z.string().parse(input.id);
-          const {mail}=await google.thread(clientId,id);
-          if (mail.length) await options.choices?.noteEvidence(clientId,claims.roomId,claims.turnId,'mail',id);
-          output={messages:mail.slice(-20).map(message=>({...message,body:message.body.slice(0,12000)})),truncated:mail.length>20 || mail.some(message=>message.body.length>12000)};
+          const {mail,connectionId}=await google.thread(clientId,id);
+          if (mail.length && options.choices) {
+            await options.choices.noteEvidence(clientId,claims.roomId,claims.turnId,'mail',id);
+            // Recording the source awaits two writes after the thread read.
+            const current = await options.store.readPersonalGoogleCredential!(clientId);
+            if (current?.connectionId !== connectionId) throw new PersonalGoogleError('Google connection changed. Refresh the current account.',409);
+          }
+          output={connectionId,messages:mail.slice(-20).map(message=>({...message,body:message.body.slice(0,12000)})),truncated:mail.length>20 || mail.some(message=>message.body.length>12000)};
           break;
         }
         case 'calendars': output = {calendars:(await google.calendars(clientId)).calendars}; break;

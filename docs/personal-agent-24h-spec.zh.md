@@ -385,3 +385,14 @@
 - 没有内置预览的文档只提供一次下载，直接显示文件格式。静置不读原件，一次点击只读一次，保留原名、原始字节、加载与错误状态。保留文本、网页、PDF 和图片的预览和下载，保留权限失效时的清理。
 - 比较摘要最多显示四个字段，每个数组显示五项。只有实际省略内容时才显示展开操作，支持收起并提供展开状态。展开后每个数组仍最多显示一百项，若还有内容则说明实际总数和下载原件的入口。简短结果只留正文和下载。沿用金融结果的独立交互。
 - 移除重复的文档和比较标签，缩紧圆角及内容空白。保留来源、时间和摘要。复跑相同的三种视口，覆盖长标题、不支持预览的格式、短比较、展开阈值、原始文件下载及之前的预览路径。
+
+### PA-04 与 PA-07 等待邮件和日程时切换账号
+
+**复现**　暂停账号甲的最后一个网络请求，重连为乙，让乙先读完同编号的记录。隔离测试中，甲的邮件和事件仍返回 200 并覆盖乙的缓存，旧日历列表也会显示。按消息取线程时，第二次取连接还可能拿乙去查甲的线程。[Gmail 线程](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get)与[消息](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get)中的 me 指已授权用户。[日历列表](https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list)和[主日历事件](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)同样依赖当前授权。即使邮箱地址相同，重新授权也须按不同连接核对。
+
+**先验收读取**　邮箱、单封邮件、线程、日历列表和事件从请求开始到返回固定原连接。线程和事件详情请求带上已显示列表的 expectedConnectionId，新工具回执的线程卡也记住来源连接。老卡无该字段仍核对线程、消息和真实响应。连接不符时不以新账号访问旧详情，迟到的读取包括空结果均拒绝，页面显示本地化提示，可返回或重试。已完成的外部操作保留真实回执，原有草稿不变。
+
+- 邮件和事件写缓存时按当前授权判断，等待并发更新后再确定结果。参考 [PostgreSQL 行锁](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)和[读已提交](https://www.postgresql.org/docs/17/transaction-iso.html)。外部读取不持锁。隔离 PostgreSQL 中让换号先提交，确认旧写不能插入或覆盖同编号新数据。验证同邮箱、断开、不同账号和正常读取，核对页面与工具输出。
+- 同一份任务 PDF 目前反复展示去掉后缀的标题、完整文件名、PDF 标签和两层背景。精简成一个[可用键盘操作的入口](https://www.w3.org/WAI/ARIA/apg/patterns/button/)，完整文件名只显示一次，有表单时预览前四项，否则显示页数。320、390 和 1280 宽用相同文件对比，长文件名和字段换行，点击区至少 44 像素高，回车或空格打开原 ID，不丢编辑中的内容。
+
+**再验收导入**　另一次隔离回放中，两次并行导入同一附件生成两份 PDF，旧下载还能覆盖重连后的映射。第一次读取后，返回的附件引用变成文件 ID，工具再次导入报 400。下一步按[原始 Gmail 引用](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get)与来源连接复用文件，覆盖同一任务、跨任务、首屏 50 之外、并发、换号和落库失败。文件、任务关联和映射一起提交，失败仅清理本次未采用的对象。此步独立验收。

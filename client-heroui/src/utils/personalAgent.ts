@@ -316,6 +316,7 @@ export async function answerPersonalAgentTaskInput(clientId:string,roomId:string
 }
 
 export interface PersonalMail {
+  connectionId?: string;
   id: string; threadId: string; from: string; sender: string; to: string[]; subject: string;
   body: string; date: string; unread: boolean; label: string; attachments: string[];
 }

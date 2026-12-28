@@ -32,7 +32,7 @@ import type {PersonalInlineStep,PersonalWorkspaceOpener} from '../utils/personal
 
 const errorSchema=z.object({error:z.string()});
 const mailSchema=z.object({id:z.string(),threadId:z.string(),sender:z.string(),from:z.string(),to:z.array(z.string()),subject:z.string(),body:z.string(),date:z.string(),unread:z.boolean(),label:z.string(),attachments:z.array(z.string())});
-const threadSchema=z.object({messages:z.array(mailSchema),truncated:z.boolean()});
+const threadSchema=z.object({messages:z.array(mailSchema),truncated:z.boolean(),connectionId:z.string().trim().min(1).optional()});
 const mailSearchSchema=z.object({matches:z.array(z.object({id:z.string()})),truncated:z.boolean()});
 const searchSchema=z.object({results:z.array(z.object({url:z.url({protocol:/^https?$/}),title:z.string().nullish()})),warnings:z.array(z.string()),truncated:z.boolean()});
 const ErrorNotice=({error}:{error:string})=><p role="alert" className="text-sm text-danger-700 [overflow-wrap:anywhere] dark:text-danger-300">{error}</p>;
@@ -54,8 +54,9 @@ export function PersonalMailToolCard({step,active,open}:{step:PersonalInlineStep
   if(!parsed.success)return <ErrorNotice error={t('personalToolMailUnreadable')}/>;
   const message=parsed.data.messages.at(-1);
   if(!message)return <p className="text-sm text-default-500">{t('personalToolThreadEmpty')}</p>;
+  const {connectionId}=parsed.data;
   return <button type="button" data-testid="personal-mail-tool-card" aria-label={t('personalToolOpenMail')}
-    aria-describedby={summary} disabled={!open} onClick={()=>open?.('mail',message)}
+    aria-describedby={summary} disabled={!open} onClick={()=>open?.('mail',connectionId?{...message,connectionId}:message)}
     className={`${actionClass} w-full max-w-[440px] bg-content2 p-3 enabled:hover:bg-content3`}>
     <Mail size={17} aria-hidden className="mt-0.5 shrink-0 self-start text-default-600"/>
     <span id={summary} className="min-w-0 flex-1 [overflow-wrap:anywhere]">

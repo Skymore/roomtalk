@@ -113,6 +113,31 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     WHERE client_id=$1 AND kind IN ('action','activity') GROUP BY kind ORDER BY kind`, [owner])).rows;
   const conflict = (error: unknown) => error instanceof PersonalGoogleError && error.status === 409;
 
+  for (const kind of ['mail', 'event'] as const) {
+    it(`rejects late ${kind} cache writes after reconnect and disconnect, including a matching row version`, async () => {
+      await connect();
+      const original = (await auth.status(owner)).connectionId!;
+      const id = randomUUID();
+      const save = (connectionId: string, key = id, version?: string) => store.savePersonalGoogleRecord({
+        clientId: owner, kind, id: key, connectionId, data: { source: connectionId }, updatedAt: new Date().toISOString(),
+      }, version);
+      const first = await save(original);
+      assert.ok(first);
+      await connect();
+      const current = (await auth.status(owner)).connectionId!;
+      assert.notEqual(original, current);
+      assert.equal(await save(original, id, first.updatedAt), null);
+      assert.equal(await save(original, randomUUID()), null);
+      const replacement = await save(current);
+      assert.ok(replacement);
+      assert.equal(await save(original), null);
+      assert.deepEqual(await store.readPersonalGoogleRecords(owner, kind, id), [replacement]);
+      await auth.disconnect(owner, current);
+      assert.equal(await save(current), null);
+      assert.deepEqual(await store.readPersonalGoogleRecords(owner, kind, id), [replacement]);
+    });
+  }
+
   it('disconnects only the displayed grant once, even after same-account reauthorization', async () => {
     await connect();
     const first = await auth.status(owner);
@@ -265,12 +290,13 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
   });
 
   const email = { kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Private title', body: 'Private body' } };
-  it('labels a slow calendar response with its original grant after a reconnect', async () => {
+  it('rejects a slow calendar response on reconnect and labels the retry with the current grant', async () => {
     await connect();
     const { connectionId, account } = await auth.status(owner);
-    const result = await duringRequest('/calendarList', () => service.calendars(owner), connect);
-    assert.notEqual((await auth.status(owner)).connectionId, connectionId);
-    assert.deepEqual(result, { connectionId, account, calendars: [] });
+    await assert.rejects(duringRequest('/calendarList', () => service.calendars(owner), connect), conflict);
+    const current = (await auth.status(owner)).connectionId;
+    assert.notEqual(current, connectionId);
+    assert.deepEqual(await service.calendars(owner), { connectionId: current, account, calendars: [] });
   });
 
   it('rejects stale editors before looking up files or events even for the same mailbox', async t => {

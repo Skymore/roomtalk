@@ -1738,14 +1738,20 @@ export class PostgresStore implements DurableRoomStore {
         [value.clientId, value.id, JSON.stringify(value.data), value.connectionId, ...(source ? [source.roomId, source.turnId] : [])]);
       return saved.rows[0] ? this.mapPersonalGoogleRecord(saved.rows[0]) : null;
     });
+    // A delayed Google read must not replace a newer grant's cache. Hold the
+    // credential only for this statement, after any provider requests finish.
+    const currentGrant = value.kind === 'mail' || value.kind === 'event'
+      ? 'EXISTS (SELECT 1 FROM personal_google_credentials WHERE client_id=$1 AND connection_id=$5 FOR SHARE)'
+      : 'TRUE';
     const rows = expectedUpdatedAt
       ? await this.pool.query(`UPDATE personal_google_records SET
           data=CASE WHEN kind='action' AND data ? 'taskOutcomeRecorded'
             THEN $4::jsonb || '{"taskOutcomeRecorded":true}'::jsonb ELSE $4::jsonb END,
           connection_id=$5,updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',personal_google_records.updated_at)+INTERVAL '1 millisecond')
-          WHERE client_id=$1 AND kind=$2 AND id=$3 AND date_trunc('milliseconds',updated_at)=$6::timestamptz RETURNING *`,
+          WHERE client_id=$1 AND kind=$2 AND id=$3 AND date_trunc('milliseconds',updated_at)=$6::timestamptz AND ${currentGrant} RETURNING *`,
           [value.clientId,value.kind,value.id,JSON.stringify(value.data),value.connectionId ?? null,expectedUpdatedAt])
-      : await this.pool.query(`INSERT INTO personal_google_records(client_id,kind,id,data,connection_id) VALUES($1,$2,$3,$4::jsonb,$5)
+      : await this.pool.query(`INSERT INTO personal_google_records(client_id,kind,id,data,connection_id)
+          SELECT $1,$2,$3,$4::jsonb,$5 WHERE ${currentGrant}
           ON CONFLICT(client_id,kind,id) DO UPDATE SET data=EXCLUDED.data,connection_id=EXCLUDED.connection_id,updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',personal_google_records.updated_at)+INTERVAL '1 millisecond') RETURNING *`,
           [value.clientId,value.kind,value.id,JSON.stringify(value.data),value.connectionId ?? null]);
     return rows.rows[0] ? this.mapPersonalGoogleRecord(rows.rows[0]) : null;

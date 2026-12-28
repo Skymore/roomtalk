@@ -21,13 +21,25 @@ export class PersonalAgentGoogleService {
   constructor(private readonly store: RoomStore, readonly auth: PersonalAgentGoogleAuth,
     private readonly files: PersonalAgentFileService, private readonly fetcher = fetch,
     private readonly logger: Pick<Logger, 'warn'> = new Logger('PersonalAgentGoogle')) {}
-  private async connection(clientId: string) {
+  private async connection(clientId: string, expectedConnectionId?: string) {
     const tokens = await this.auth.tokens(clientId);
     if (!tokens) throw new PersonalGoogleError('Google is disconnected',409);
+    if (expectedConnectionId !== undefined && tokens.connectionId !== expectedConnectionId)
+      throw new PersonalGoogleError('Google connection changed. Refresh the current account.',409);
     return tokens;
   }
   private google(clientId: string, connectionId: string, beforeWrite?: () => Promise<void>) {
     return new GoogleClient({getAccessToken:()=>this.auth.accessToken(clientId,connectionId),fetch:this.fetcher,beforeWrite});
+  }
+  private async readGoogle<T>(clientId: string, expectedConnectionId: string | undefined,
+    read: (google: GoogleClient, connectionId: string) => Promise<T>) {
+    const { account, connectionId } = await this.connection(clientId, expectedConnectionId);
+    try {
+      return { account, connectionId, ...await read(this.google(clientId, connectionId), connectionId) };
+    } finally {
+      // The final response can outlive this grant even when no cache row was written.
+      await this.connection(clientId, connectionId);
+    }
   }
   private async records(clientId: string, kind: PersonalGoogleRecord['kind'], id?: string) {
     return this.store.readPersonalGoogleRecords!(clientId,kind,id);
@@ -51,36 +63,41 @@ export class PersonalAgentGoogleService {
   }
   async mail(clientId: string, query = 'in:inbox') {
     if (query.length > 4000) throw new RangeError('Mail search is too long');
-    const { account, connectionId } = await this.connection(clientId);
-    return {account, connectionId, mail:await this.cacheMail(clientId,await this.google(clientId,connectionId).listMail(query || 'in:inbox'),connectionId)};
+    return this.readGoogle(clientId, undefined, async (google, connectionId) => ({
+      mail: await this.cacheMail(clientId, await google.listMail(query || 'in:inbox'), connectionId),
+    }));
   }
-  async thread(clientId: string, id: string) {
-    const { account, connectionId } = await this.connection(clientId);
-    const mail = await this.cacheMail(clientId,await this.google(clientId,connectionId).getThread(id),connectionId);
-    if (!mail.length) throw new PersonalGoogleError('Mail thread not found',404);
-    return {account, connectionId, mail:mail.sort((a,b)=>a.date.localeCompare(b.date))};
+  async thread(clientId: string, id: string, expectedConnectionId?: string) {
+    return this.readGoogle(clientId, expectedConnectionId, async (google, connectionId) => {
+      const mail = await this.cacheMail(clientId, await google.getThread(id), connectionId);
+      if (!mail.length) throw new PersonalGoogleError('Mail thread not found',404);
+      return { mail: mail.sort((a,b)=>a.date.localeCompare(b.date)) };
+    });
   }
-  async message(clientId:string,id:string){
-    const connection=await this.connection(clientId);
-    const cached=(await this.records(clientId,'mail',id))[0];
-    if(!cached || cached.connectionId!==connection.connectionId || typeof cached.data.threadId!=='string')throw new PersonalGoogleError('Choose a message from your connected inbox',404);
-    const messages=await this.thread(clientId,cached.data.threadId);
-    const mail=messages.mail.find(message=>message.id===id);
-    if(!mail)throw new PersonalGoogleError('Mail message no longer exists',404);
-    return {mail};
+  async message(clientId: string, id: string) {
+    const { connectionId } = await this.connection(clientId);
+    const cached = (await this.records(clientId,'mail',id))[0];
+    if (!cached || cached.connectionId !== connectionId || typeof cached.data.threadId !== 'string') {
+      await this.connection(clientId, connectionId);
+      throw new PersonalGoogleError('Choose a message from your connected inbox',404);
+    }
+    const messages = await this.thread(clientId, cached.data.threadId, connectionId);
+    const mail = messages.mail.find(message=>message.id===id);
+    if (!mail) throw new PersonalGoogleError('Mail message no longer exists',404);
+    return { mail };
   }
   async calendars(clientId: string) {
-    const { account, connectionId } = await this.connection(clientId);
-    return {account, connectionId, calendars:await this.google(clientId,connectionId).listCalendars()};
+    return this.readGoogle(clientId, undefined, async google => ({ calendars: await google.listCalendars() }));
   }
-  async events(clientId: string, raw: unknown) {
+  async events(clientId: string, raw: unknown, expectedConnectionId?: string) {
     const options = z.object({calendarId:z.string().min(1).max(1024).optional(),
       timeMin:z.iso.datetime({offset:true}).optional(),timeMax:z.iso.datetime({offset:true}).optional()}).parse(raw);
     if (options.timeMin && options.timeMax && (Date.parse(options.timeMax)<=Date.parse(options.timeMin) || Date.parse(options.timeMax)-Date.parse(options.timeMin)>366*86400000)) throw new RangeError('Choose a calendar range of at most 366 days');
-    const { account, connectionId } = await this.connection(clientId);
-    const events = await this.google(clientId,connectionId).listEvents(options);
-    for (const event of events) await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,connectionId);
-    return {account, connectionId, events};
+    return this.readGoogle(clientId, expectedConnectionId, async (google, connectionId) => {
+      const events = await google.listEvents(options);
+      for (const event of events) await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,connectionId);
+      return { events };
+    });
   }
   async drafts(clientId: string) { return {drafts:(await this.records(clientId,'draft')).map(item=>({...item.data as unknown as PersonalGoogleDraft,updatedAt:item.updatedAt}))}; }
   async saveDraft(clientId: string, raw: unknown) {

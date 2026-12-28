@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import type {PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentTaskFiles} from './PersonalAgentTaskFiles';
 import {PersonalAgentTaskReceipt} from './PersonalAgentTaskReceipt';
@@ -30,7 +30,7 @@ function detail(latest: number, total = latest): PersonalAgentTaskDetail {
 function task(latest: number, total = latest, newestFileOnly = false) {
   return <PersonalAgentTaskFiles detail={detail(latest,total)} clientId="owner" newestFileOnly={newestFileOnly}/>;
 }
-const ids = () => screen.queryAllByTestId('personal-file-thread-card').map(card => card.querySelector('h3')?.textContent);
+const ids = () => screen.queryAllByTestId('personal-file-thread-card').map(card => within(card).getByText(/\.pdf$/).textContent?.replace(/\.pdf$/, ''));
 
 async function editFirstFile() {
   vi.stubGlobal('URL', class extends URL {
@@ -56,6 +56,28 @@ function expectDraft(preview: HTMLElement) {
 }
 
 describe('task files', () => {
+  it('shows the filename once, page count for plain PDFs and the first four fields for forms', () => {
+    const data=detail(2);
+    data.files![0].fields=[
+      {name:'Full_name',type:'text',value:'Alex'},
+      {name:'Confirmed',type:'checkbox',value:'false'},
+      {name:'Read',type:'checkbox',value:'Yes'},
+      {name:'City',type:'text',value:'Kyoto'},
+      {name:'Notes',type:'text',value:'Fifth field'},
+    ];
+    render(<PersonalAgentTaskFiles clientId="owner" detail={data} newestFileOnly={false}/>);
+    const form=screen.getByRole('button',{name:'personalResultOpen: 2.pdf'});
+    expect(form.textContent?.match(/2/g)).toHaveLength(1);
+    expect(form.textContent).not.toContain('personalFilesPdf');
+    expect(form.textContent).toContain('Full name');
+    expect(form.textContent).toContain('personalTaskUnchecked');
+    expect(form.textContent).toContain('personalTaskChecked');
+    expect(form.textContent).toContain('Kyoto');
+    expect(form.textContent).not.toContain('Fifth field');
+    expect(screen.getAllByText('personalFilesPages')).toHaveLength(1);
+    expect(screen.getByRole('button',{name:'personalResultOpen: 1.pdf'}).textContent).toContain('personalFilesPages');
+  });
+
   it('starts with the embedded page and preserves its displaced last item across a concurrent upload', async () => {
     const fetch = vi.fn().mockResolvedValueOnce(Response.json({files: [file(2), file(1)], total: 102}));
     vi.stubGlobal('fetch', fetch);

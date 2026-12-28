@@ -41,6 +41,46 @@ it('discards events from a new connection even when the same email owns the same
   expect(posted()).toEqual([]);
 });
 
+it.each(['/calendars','/calendar/events'])('clears switched calendars on a read conflict at %s and uses the refreshed connection',async endpoint=>{
+  let current='first';
+  request.mockImplementation(async (_,path)=>{
+    if(current==='first' && path.startsWith(endpoint))throw Object.assign(new Error('Connection switched'),{status:409});
+    return {...source,connectionId:current,...(path==='/calendars'?{calendars:[calendar]}:{events:[meeting]})};
+  });
+  render(<PersonalAgentCalendar clientId="owner"/>);
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+  expect(screen.queryByText(calendar.name)).toBeNull();
+  expect(screen.getByRole('button',{name:'personalGoogleNewEvent'})).toHaveProperty('disabled',true);
+  current='second';
+  fireEvent.click(screen.getByRole('button',{name:'refresh'}));
+  await screen.findByText(meeting.title);
+  const reads=request.mock.calls.map(([,path])=>path).filter(path=>path.startsWith('/calendar/events'));
+  expect(reads.map(path=>new URLSearchParams(path.split('?')[1]).get('expectedConnectionId'))).toEqual(
+    endpoint==='/calendars'?['second']:['first','second']);
+  expect(posted()).toHaveLength(0);
+});
+
+it('keeps edits while an event read discovers a disconnect',async()=>{
+  let reject!:(error:Error)=>void;
+  const pending = new Promise((_,fail)=>{reject=fail;});
+  request.mockImplementation(async (_,path)=>{
+    if(path==='/calendars')return {...source,calendars:[calendar]};
+    if(path==='/google')return {...source,connected:true};
+    return pending;
+  });
+  render(<PersonalAgentCalendar clientId="owner"/>);
+  await screen.findByText(calendar.name);
+  fireEvent.click(screen.getByRole('button',{name:'personalGoogleNewEvent'}));
+  const dialog=within(await screen.findByRole('dialog'));
+  const title=dialog.getByLabelText('personalGoogleTitle');
+  fireEvent.change(title,{target:{value:'Local plan'}});
+  await act(async()=>reject(Object.assign(new Error('Disconnected'),{status:409})));
+  expect(await dialog.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+  expect(title).toHaveProperty('value','Local plan');
+  expect(dialog.getByRole('button',{name:'personalGoogleReviewEvent'})).toHaveProperty('disabled',true);
+  expect(posted()).toHaveLength(0);
+});
+
 it('clears the previous calendar while switching and ignores a late event response', async () => {
   let finish!: (value:unknown)=>void;
   const pending = new Promise(resolve=>{finish=resolve;});

@@ -53,6 +53,79 @@ beforeEach(() => {
 afterEach(() => {cleanup();localStorage.clear();});
 
 describe('mail thread selection', () => {
+  const changed = () => Object.assign(new Error('Connection switched'),{status:409});
+  it('does not leave a disconnected mailbox visible and keeps local drafts available',async()=>{
+    render(<PersonalAgentMail {...props}/>);
+    await screen.findByText('Subject A');
+    api.personalGoogleRequest.mockRejectedValueOnce(changed());
+    api.readPersonalAgentFiles.mockResolvedValueOnce({files:[],total:0});
+    fireEvent.click(button('refresh'));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+    expect(screen.queryByText('Subject A')).toBeNull();
+    fireEvent.click(button('personalGoogleMail_drafts'));
+    expect(screen.getByText(draft.subject)).toBeTruthy();
+  });
+
+  it('pins thread reads and retries to the mailbox row and refreshes the list after a conflict',async()=>{
+    render(<PersonalAgentMail {...props}/>);
+    await screen.findByText('Subject A');
+    api.personalGoogleRequest.mockRejectedValueOnce(new Error('Offline')).mockRejectedValueOnce(changed());
+    fireEvent.click(screen.getByText('Subject A'));
+    await screen.findByText('Offline');
+    fireEvent.click(button('retry'));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+    expect(api.personalGoogleRequest.mock.calls.slice(-2)).toEqual(Array(2).fill(['owner','/mail/threads/A?expectedConnectionId=original']));
+    expect(button('personalGoogleReply').disabled).toBe(true);
+    expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
+    expect(screen.queryByText('Summary A')).toBeNull();
+    api.personalGoogleRequest.mockResolvedValueOnce({...source,connectionId:'new',mail:[message('C')]});
+    api.readPersonalAgentFiles.mockResolvedValueOnce({files:[],total:0});
+    fireEvent.click(button('Close'));
+    await screen.findByText('Subject C');
+    expect(screen.queryByText('Subject A')).toBeNull();
+    expect(posted('/actions')).toHaveLength(0);
+  });
+
+  it('does not clear a newer mailbox when an old card has the same message id',async()=>{
+    const card={...message('A'),subject:'Old card',connectionId:'card:old'};
+    api.personalGoogleRequest.mockResolvedValueOnce({...source,mail:[message('A')]})
+      .mockResolvedValueOnce({drafts:[]}).mockRejectedValueOnce(changed());
+    render(<PersonalAgentMail {...props} initialMail={card}/>);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+    expect(api.personalGoogleRequest).toHaveBeenCalledWith('owner','/mail/threads/A?expectedConnectionId=card%3Aold');
+    expect(button('personalGoogleReply').disabled).toBe(true);
+    fireEvent.click(button('Close'));
+    await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('Subject A')).toBeTruthy();
+    expect(api.personalGoogleRequest).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['before','after'])('ignores the old mailbox when it arrives %s closing a stale card',async when=>{
+    const first=delayed();
+    api.personalGoogleRequest.mockReturnValueOnce(first.promise).mockResolvedValueOnce({drafts:[]})
+      .mockRejectedValueOnce(changed()).mockResolvedValueOnce({...source,connectionId:'new',mail:[message('C')]});
+    api.readPersonalAgentFiles.mockResolvedValueOnce({files:[],total:0});
+    render(<PersonalAgentMail {...props} initialMail={{...message('A'),connectionId:'original'}}/>);
+    await screen.findByRole('alert');
+    const lateMailbox=()=>act(async()=>first.resolve({...source,mail:[message('A')]}));
+    if (when==='before') await lateMailbox();
+    fireEvent.click(button('Close'));
+    await screen.findByText('Subject C');
+    if (when==='after') await lateMailbox();
+    expect(screen.getByText('Subject C')).toBeTruthy();
+    expect(screen.queryByText('Subject A')).toBeNull();
+  });
+
+  it('rejects an old card when the returned connection differs even for the same message',async()=>{
+    const card={...message('A'),connectionId:'old'};
+    api.personalGoogleRequest.mockResolvedValueOnce({...source,mail:[]}).mockResolvedValueOnce({drafts:[]})
+      .mockResolvedValueOnce({...source,mail:[{...message('A'),body:'Wrong connection'}]});
+    render(<PersonalAgentMail {...props} initialMail={card}/>);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+    expect(screen.queryByText('Wrong connection')).toBeNull();
+    expect(button('personalGoogleReply').disabled).toBe(true);
+  });
+
   it('only offers an empty state after a successful read and identifies the active filter', async () => {
     const read = delayed();
     api.personalGoogleRequest.mockReturnValueOnce(read.promise);
@@ -95,8 +168,8 @@ describe('mail thread selection', () => {
     api.personalGoogleRequest.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
     fireEvent.click(screen.getByText('Subject A'));
     view.rerender(<PersonalAgentMail {...props} initialMail={{...message('B'),attachments:['m:a:File.pdf']}}/>);
-    await act(async () => old.reject(new Error('Previous thread failure')));
-    expect(screen.queryByText('Previous thread failure')).toBeNull();
+    await act(async () => old.reject(changed()));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(button('File.pdf').disabled).toBe(true);
     await act(async () => current.resolve({...source,mail:[{...message('B'),body:'Full thread B'}]}));
     expect(screen.getByText('Full thread B')).toBeTruthy();
@@ -275,6 +348,7 @@ describe('Google account while writing mail',()=>{
     api.personalGoogleRequest.mockResolvedValueOnce({...source,mail:[]}).mockResolvedValueOnce({drafts:[]}).mockReturnValueOnce(pending.promise);
     render(<PersonalAgentMail {...props} initialMail={message('A')}/>);
     expect((await screen.findByRole('button',{name:'personalGoogleReply'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.personalGoogleRequest).toHaveBeenCalledWith('owner','/mail/threads/A');
     await act(async()=>pending.resolve({...source,mail:[actual]}));
     fireEvent.click(button('personalGoogleReply'));
     expect(screen.getByDisplayValue(actual.from)).toBeTruthy();

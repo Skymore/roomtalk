@@ -91,6 +91,26 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('passes the displayed connection to thread and events reads and rejects ambiguous sources', async () => {
+    const grants: (string | undefined)[] = [];
+    const read = async (owner: string, _resource: unknown, expected?: string) => {
+      assert.equal(owner, 'owner');
+      grants.push(expected);
+      if (expected === 'old') throw new PersonalGoogleError('Account changed', 409);
+      return {};
+    };
+    const { request } = await startServer({ google: { thread: read, events: read } as unknown as PersonalAgentGoogleService });
+    for (const endpoint of ['mail/threads/selected', 'calendar/events']) {
+      const path = '/api/personal-agent/' + endpoint + '?clientId=owner';
+      assert.equal((await request(path + '&expectedConnectionId=old')).status, 409);
+      assert.equal((await request(path + '&expectedConnectionId=current')).status, 200);
+      assert.equal((await request(path)).status, 200);
+      assert.equal((await request(path + '&expectedConnectionId=')).status, 400);
+      assert.equal((await request(path + '&expectedConnectionId=a&expectedConnectionId=b')).status, 400);
+    }
+    assert.deepEqual(grants, ['old', 'current', undefined, 'old', 'current', undefined]);
+  });
+
   it('requires the displayed Google grant and wakes tasks only on committed connection changes', async () => {
     let wakes = 0;
     const attempts: string[] = [];

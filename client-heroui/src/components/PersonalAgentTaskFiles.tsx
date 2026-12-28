@@ -24,15 +24,29 @@ SOFTWARE.
 Ported from OpenMuse TaskThreadCard / FileThreadCard in thread-artifacts.tsx (73a7149).
 */
 import React from 'react';
-import {Icon} from '@iconify/react';
+import {ChevronRight, FileText} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {readPersonalAgentTaskFiles,type PersonalAgentFile,type PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentFiles} from './PersonalAgentFiles';
 function PersonalAgentFileThreadCard({file,onOpen}:{file:PersonalAgentFile;onOpen:()=>void}){
   const {t}=useTranslation();
-  return <button type="button" aria-label={`${t('personalResultOpen')}: ${file.name}`} onClick={onOpen} className="w-full max-w-[440px] space-y-[18px] rounded-[22px] bg-content2 p-[18px] text-left" data-testid="personal-file-thread-card">
-    <div className="space-y-[14px] rounded-xl bg-content1 p-[22px]"><h3 className="break-words text-lg font-semibold">{file.name.replace(/\.pdf$/i,'')}</h3>{file.fields.length?file.fields.slice(0,4).map(field=><div key={field.name} className="space-y-1 border-b border-default-200 pb-2"><p className="text-[9px] uppercase text-default-500">{field.name.replace(/_/g,' ')}</p><p className="break-words text-xs">{field.value || '—'}</p></div>):<p className="text-sm text-default-500">{t('personalFilesPages',{count:file.pageCount})}</p>}</div>
-    <div className="flex items-center gap-[13px]"><span className="rounded-[9px] bg-[#fc2359] p-[9px] text-white"><Icon icon="lucide:file-text" width={23}/></span><div className="min-w-0 flex-1"><p className="break-words font-semibold">{file.name}</p><p className="text-sm text-default-500">{t('personalFilesPdf')}</p></div><Icon icon="lucide:chevron-right" width={18}/></div>
+  const summary=React.useId();
+  return <button type="button" aria-label={`${t('personalResultOpen')}: ${file.name}`} aria-describedby={summary}
+    className="flex min-h-11 w-full max-w-[440px] items-center gap-2 rounded-lg bg-content2 p-3 text-start text-sm hover:bg-content3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary"
+    onClick={onOpen} data-testid="personal-file-thread-card">
+    <FileText size={17} className="mt-0.5 shrink-0 self-start text-secondary" aria-hidden/>
+    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+      <span className="block font-semibold">{file.name}</span>
+      <span id={summary} className="mt-1 block space-y-1 text-xs text-default-600">
+        {file.fields.length ? file.fields.slice(0,4).map(field=><span key={field.name} className="flex justify-between gap-3">
+          <span>{field.name.replace(/_/g,' ')}</span>
+          <span className="text-end text-foreground">{field.type==='checkbox'
+            ? t(field.value==='true'||field.value==='Yes'?'personalTaskChecked':'personalTaskUnchecked')
+            : field.value || '—'}</span>
+        </span>) : t('personalFilesPages',{count:file.pageCount})}
+      </span>
+    </span>
+    <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden/>
   </button>;
 }
 export function PersonalAgentTaskFiles({clientId,detail,newestFileOnly}:{clientId:string;detail:PersonalAgentTaskDetail;newestFileOnly:boolean}){
