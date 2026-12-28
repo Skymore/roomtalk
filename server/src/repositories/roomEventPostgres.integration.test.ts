@@ -3181,6 +3181,35 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     )).rows[0]?.count, '1');
   });
 
+  it('returns task dispatch batches in queue priority and creation order, excluding settled history', async () => {
+    const roomId = 'dispatch-order';
+    assert.ok(await store.saveRoom(room(roomId)));
+    // Match the idle relay's normal plan, before a burst of new runs arrives.
+    await pool.query('ANALYZE task_dispatch_outbox');
+    for (const id of ['normal', 'priority-later', 'priority-first']) {
+      const placeholder = message(roomId, 'message-' + id, {
+        clientId: 'ai_assistant', messageType: 'ai', content: '', status: 'streaming', aiModel: assistantMessageModel,
+      });
+      assert.ok(await createFundedAssistantRun(placeholder, {
+        id, roomId, requestedByClientId: 'event-test-owner', aiMessageId: placeholder.id,
+        status: 'queued', modelId: 'test-model', apiModel: 'test-model', provider: 'openai',
+        createdAt, queuedAt: createdAt, updatedAt: createdAt, availableAt: createdAt,
+        requestPayload: assistantRequest(roomId), generation: 0, attempt: 0,
+      }));
+      await pool.query(
+        'UPDATE task_dispatch_outbox SET queue_priority = $2, created_at = $3 WHERE run_id = $1',
+        [id, id === 'normal' ? 80 : 1, id === 'priority-first' ? '2026-07-20T11:59:00.000Z' : createdAt],
+      );
+    }
+    const claims = await store.claimTaskDispatches({ workerId: 'relay', limit: 3 });
+    assert.deepEqual(claims.map(item => item.runId), ['priority-first', 'priority-later', 'normal']);
+    assert.ok(await store.markTaskDispatchDispatched('priority-first', { workerId: 'relay', attempt: 1 }));
+    assert.ok(await store.releaseTaskDispatch('priority-later', { workerId: 'relay', attempt: 1 }, 'retry', 0));
+    assert.deepEqual(await store.readTaskDispatchMetrics(), {
+      pendingCount: 1, processingCount: 1, oldestPendingAt: createdAt,
+    });
+  });
+
   it('commits queue dispatch with the placeholder and safely retries a failed Redis enqueue', async () => {
     const roomId = 'assistant-run-dispatch-room';
     const messageId = 'assistant-run-dispatch-message';

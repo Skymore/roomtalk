@@ -5725,7 +5725,9 @@ export class PostgresStore implements DurableRoomStore {
   async claimTaskDispatches(options: TaskDispatchClaimOptions): Promise<TaskDispatchRecord[]> {
     const limit = Math.min(100, Math.max(1, Math.floor(options.limit || 20)));
     const lockMs = Math.max(1_000, options.lockMs || 60_000);
-    const result = await this.transaction(async client => client.query<TaskDispatchRow>(
+    // A single statement holds the row locks through the update. RETURNING has no
+    // ordering guarantee, so order the claimed batch before the relay enqueues it.
+    const result = await this.pool.query<TaskDispatchRow>(
       `WITH runtime_clock AS (
         SELECT COALESCE($1::timestamptz, clock_timestamp()) AS now
       ), candidates AS (
@@ -5742,22 +5744,24 @@ export class PostgresStore implements DurableRoomStore {
               AND dispatch.locked_at <= runtime_clock.now - ($4::bigint * interval '1 millisecond')
             )
           )
-        ORDER BY dispatch.queue_priority ASC, dispatch.created_at ASC
+        ORDER BY dispatch.queue_priority, dispatch.created_at, dispatch.run_id
         LIMIT $3
         FOR UPDATE OF dispatch SKIP LOCKED
+      ), claimed AS (
+        UPDATE task_dispatch_outbox AS dispatch
+        SET status = 'processing',
+          attempts = dispatch.attempts + 1,
+          locked_at = runtime_clock.now,
+          locked_by = $2,
+          last_error = NULL,
+          updated_at = runtime_clock.now
+        FROM candidates, runtime_clock
+        WHERE dispatch.run_id = candidates.run_id
+        RETURNING dispatch.*
       )
-      UPDATE task_dispatch_outbox AS dispatch
-      SET status = 'processing',
-        attempts = dispatch.attempts + 1,
-        locked_at = runtime_clock.now,
-        locked_by = $2,
-        last_error = NULL,
-        updated_at = runtime_clock.now
-      FROM candidates, runtime_clock
-      WHERE dispatch.run_id = candidates.run_id
-      RETURNING dispatch.*`,
+      SELECT * FROM claimed ORDER BY queue_priority, created_at, run_id`,
       [options.now || null, options.workerId, limit, lockMs],
-    ));
+    );
     return result.rows.map(mapTaskDispatch);
   }
 
@@ -5840,8 +5844,9 @@ export class PostgresStore implements DurableRoomStore {
       `SELECT
         COUNT(*) FILTER (WHERE status = 'pending') AS pending_count,
         COUNT(*) FILTER (WHERE status = 'processing') AS processing_count,
-        MIN(created_at) FILTER (WHERE status IN ('pending', 'processing')) AS oldest_pending_at
-      FROM task_dispatch_outbox`,
+        MIN(created_at) AS oldest_pending_at
+      FROM task_dispatch_outbox
+      WHERE status IN ('pending', 'processing')`,
     );
     const row = result.rows[0];
     return {

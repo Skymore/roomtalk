@@ -1731,6 +1731,16 @@ describe('PostgresStore', () => {
     assert.deepEqual(messages[0]?.uiPayload, uiPayload);
   });
 
+  it('polls idle assistant dispatches in one atomic statement', async () => {
+    const pool = new ScriptedPool();
+    const store = new PostgresStore(pool, logger as any);
+    assert.deepEqual(await store.claimTaskDispatches({ workerId: 'relay' }), []);
+    assert.equal(pool.connectCalls, 0);
+    assert.equal(pool.calls.length, 1);
+    assert.match(pool.calls[0].sql, /FOR UPDATE OF dispatch SKIP LOCKED/);
+    assert.match(pool.calls[0].sql, /UPDATE task_dispatch_outbox/);
+  });
+
   it('locks the dispatch outbox before assistant runs during a test reset, like the relay', async () => {
     const pool = new ScriptedPool();
     await new PostgresStore(pool, logger as any).resetAllDataForTests();
