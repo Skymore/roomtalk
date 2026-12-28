@@ -13,6 +13,9 @@ vi.mock('../utils/socket', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
+vi.mock('@iconify/react', () => ({
+  Icon: ({ icon }: { icon: string }) => <span data-icon={icon} aria-hidden="true" />,
+}));
 
 const photo = (assetId: string, day: number) => ({
   assetId, kind: 'image', mimeType: 'image/jpeg',
