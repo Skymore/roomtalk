@@ -9,6 +9,13 @@ import { GoogleClient, OutcomeUnknownError } from './personalAgentGoogleClient';
 import { CalendarEvent, Mail, PersonalGoogleAction, PersonalGoogleRecord, PersonalGoogleDraft, emailDraftSchema, proposalSchema, ProposalInput } from './personalAgentGoogleTypes';
 
 export const PERSONAL_GOOGLE_API_PATH = '/api/code-agent/room-context/personal-google';
+
+class GoogleWriteBlocked extends PersonalGoogleError {
+  constructor(message: string, status = 409, readonly outcome: 'denied' | 'expired' = 'denied') {
+    super(message, status);
+  }
+}
+
 export class PersonalAgentGoogleService {
   constructor(private readonly store: RoomStore, readonly auth: PersonalAgentGoogleAuth,
     private readonly files: PersonalAgentFileService, private readonly fetcher = fetch) {}
@@ -17,8 +24,8 @@ export class PersonalAgentGoogleService {
     if (!tokens) throw new PersonalGoogleError('Google is disconnected',409);
     return tokens;
   }
-  private google(clientId: string, connectionId: string) {
-    return new GoogleClient({getAccessToken:()=>this.auth.accessToken(clientId,connectionId),fetch:this.fetcher});
+  private google(clientId: string, connectionId: string, beforeWrite?: () => Promise<void>) {
+    return new GoogleClient({getAccessToken:()=>this.auth.accessToken(clientId,connectionId),fetch:this.fetcher,beforeWrite});
   }
   private async records(clientId: string, kind: PersonalGoogleRecord['kind'], id?: string) {
     return this.store.readPersonalGoogleRecords!(clientId,kind,id);
@@ -139,16 +146,21 @@ export class PersonalAgentGoogleService {
     if (!item) throw new PersonalGoogleError('Action not found', 404);
     return { action: { ...item.data as unknown as PersonalGoogleAction, id: item.id, updatedAt: item.updatedAt } };
   }
-  private async assertSourceTask(clientId:string,action:PersonalGoogleAction){
-    if(!action.sourceRoomId)return;
-    const room=await this.store.getRoomById(action.sourceRoomId);
-    const turns=await this.store.readRoomAgentTurns!(action.sourceRoomId);
-    const latest=turns[turns.length-1];
-    const resumed = latest?.status === 'cancelled' && room?.personalAgentResumedTurnId === latest.id;
-    if (room?.personalAgentOwnerId !== clientId || room.creatorId !== clientId || room.personalAgentTaskControl
-      || !latest || latest.id !== action.sourceTurnId || (!resumed && !['running', 'complete'].includes(latest.status))) {
-      throw new PersonalGoogleError('Resume the task before approving this action. Cancelled tasks cannot execute.', 409);
-    }
+  private async assertWriteAllowed(clientId: string, action: PersonalGoogleAction, expected: PersonalGoogleRecord) {
+    const connection = await this.connection(clientId);
+    if (connection.connectionId !== action.connectionId || connection.account !== action.account)
+      throw new GoogleWriteBlocked('Google account changed. Prepare a new action.');
+    const scope = action.kind === 'email.send' ? 'gmail.send' : 'calendar.events';
+    if (!connection.scopes.includes(`https://www.googleapis.com/auth/${scope}`))
+      throw new GoogleWriteBlocked('Enable Google write access in Apps before continuing', 403);
+    // One snapshot checks the connected account, task control and latest source turn.
+    const current = await this.store.readPersonalAgentReview!(clientId, expected.id, true);
+    if (Date.parse(action.expiresAt) <= Date.now())
+      throw new GoogleWriteBlocked('Review expired. Prepare a fresh action.', 409, 'expired');
+    if (!current)
+      throw new GoogleWriteBlocked('Resume the task before approving this action. Cancelled tasks cannot execute.');
+    if (current.updatedAt !== expected.updatedAt || current.data.status !== expected.data.status)
+      throw new GoogleWriteBlocked('This review changed. Refresh it before deciding.');
   }
   async decide(clientId: string, id: string, expectedUpdatedAt: string, decision: 'approve' | 'deny') {
     const stored = (await this.records(clientId,'action',id))[0];
@@ -160,51 +172,49 @@ export class PersonalAgentGoogleService {
       await this.store.claimPersonalGoogleAction!(clientId,id,expectedUpdatedAt,'expired');
       throw new PersonalGoogleError('Review expired. Prepare a fresh action.',409);
     }
-    if (decision === 'approve') {
-      await this.assertSourceTask(clientId,action);
-      const connection = await this.connection(clientId);
-      if (connection.connectionId !== action.connectionId || connection.account !== action.account) throw new PersonalGoogleError('Google account changed. Prepare a new action.',409);
-      const scope = action.kind === 'email.send' ? 'gmail.send' : 'calendar.events';
-      if (!connection.scopes.includes(`https://www.googleapis.com/auth/${scope}`)) throw new PersonalGoogleError('Enable Google write access in Apps before continuing',403);
-    }
+    if (decision === 'approve') await this.assertWriteAllowed(clientId,action,stored);
     const claimed = await this.store.claimPersonalGoogleAction!(clientId,id,expectedUpdatedAt,decision === 'deny' ? 'denied' : 'executing');
     if (!claimed) throw new PersonalGoogleError('This action was already decided',409);
     await this.record(clientId,claimed.data as unknown as PersonalGoogleAction,decision==='deny'?'Declined; no changes made':'Approved; execution started');
     if (decision === 'deny') return {action:{...claimed.data as unknown as PersonalGoogleAction,updatedAt:claimed.updatedAt}};
-    try{await this.assertSourceTask(clientId,action);}catch(error){
-      await this.put(clientId,'action',id,{...action,status:'denied',error:error instanceof Error?error.message:String(error)},action.connectionId,claimed.updatedAt);
-      throw error;
-    }
     const finished: PersonalGoogleAction = {...action,status:'executing'};
+    let event: CalendarEvent | undefined;
     try {
       const input = proposalSchema.parse({kind:action.kind,data:action.data});
-      finished.result = await this.execute(clientId,input,action.connectionId,action.targetVersion);
+      const google = this.google(clientId,action.connectionId,() => this.assertWriteAllowed(clientId,action,claimed));
+      const receipt = await this.execute(clientId,input,google,action.targetVersion);
+      finished.result = receipt.result;
+      event = receipt.event;
       finished.status = 'succeeded';
     } catch (error) {
-      finished.status = error instanceof OutcomeUnknownError ? 'outcome_unknown' : 'failed';
+      finished.status = error instanceof GoogleWriteBlocked ? error.outcome
+        : error instanceof OutcomeUnknownError ? 'outcome_unknown' : 'failed';
       finished.error = error instanceof Error ? error.message : 'Execution failed';
     }
     const saved = await this.put(clientId,'action',id,finished,action.connectionId,claimed.updatedAt);
     await this.record(clientId,finished,finished.result ?? finished.error ?? finished.status);
+    if (event) {
+      try { await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,action.connectionId); }
+      catch { /* Listing events refreshes this cache. The Google receipt is already durable. */ }
+    }
     return {action:{...finished,updatedAt:saved.updatedAt}};
   }
-  private async execute(clientId: string, input: ProposalInput, connectionId: string, targetVersion?: string) {
-    const google = this.google(clientId,connectionId);
+  private async execute(clientId: string, input: ProposalInput, google: GoogleClient,
+    targetVersion?: string): Promise<{result: string; event?: CalendarEvent}> {
     if (input.kind === 'email.send') {
       const attachments = await Promise.all(input.data.attachmentIds.map(async id=>{
         const {file,body} = await this.files.get(clientId,id);
         return {name:file.name,mimeType:'application/pdf',bytes:body};
       }));
       const receipt = await google.sendEmail(input.data,attachments);
-      return `Gmail sent message · ${receipt.id}`;
+      return {result:`Gmail sent message · ${receipt.id}`};
     }
     if ((input.kind === 'calendar.update' || input.kind === 'calendar.delete') && !targetVersion) throw new PersonalGoogleError('Prepare a fresh event review with its current version',409);
     if (input.kind === 'calendar.delete') {
       await google.deleteEvent(input.data.calendarId,input.data.eventId,targetVersion);
-      return `Deleted Google Calendar event · ${input.data.eventId}`;
+      return {result:`Deleted Google Calendar event · ${input.data.eventId}`};
     }
     const event = input.kind === 'calendar.create' ? await google.createEvent(input.data) : await google.updateEvent(input.data.eventId,input.data,targetVersion);
-    await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,connectionId);
-    return `Google Calendar event · ${event.id}`;
+    return {result:`Google Calendar event · ${event.id}`,event};
   }
 }

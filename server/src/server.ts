@@ -944,7 +944,7 @@ const personalAgentTracking = personalAgentBrowser ? new PersonalAgentTrackingSe
 
 const personalAgentComputer=new PersonalAgentComputerService(new ComputerService(new PersonalComputerStore(store),personalComputerConfig(),mediaObjectStorage),new PersonalAgentFileService(store,mediaObjectStorage,codeAgentLogger));
 
-const personalAgentTasks=new PersonalAgentTaskService(store,{create:(clientId,roomId,content)=>personalAgentScheduler.createQueuedMessage(clientId,roomId,content),wake:room=>personalAgentScheduler.wakeTask(room),interrupt:(roomId,clientId)=>codeAgentSessionService.interruptTurn(roomId,clientId),delegate:(clientId,input)=>personalAgentScheduler.delegate(clientId,input),google:personalAgentGoogle,tracking:personalAgentTracking});
+const personalAgentTasks=new PersonalAgentTaskService(store,{create:(clientId,roomId,content)=>personalAgentScheduler.createQueuedMessage(clientId,roomId,content),wake:room=>personalAgentScheduler.wakeTask(room),onNotification:notice=>personalAgentNotifications.deliver(notice),interrupt:(roomId,clientId)=>codeAgentSessionService.interruptTurn(roomId,clientId),delegate:(clientId,input)=>personalAgentScheduler.delegate(clientId,input),google:personalAgentGoogle,tracking:personalAgentTracking});
 
 registerApiRoutes(app, {
   personalAgentGoogle,
@@ -972,10 +972,9 @@ registerApiRoutes(app, {
   codeAgentAvailableBackends,
   codeAgentDefaultBackend: codeAgentRuntimeConfig.backend,
   personalAgentStartGoal: goal => personalAgentScheduler.startGoal(goal),
-  personalAgentCancelGoal: (goal, expectedUpdatedAt) => cancelPersonalAgentGoal(store, goal, {
+  personalAgentCancelGoal: (goal, expectedUpdatedAt, remove) => cancelPersonalAgentGoal(store, goal, {
     interruptTurn: (roomId, clientId, reason) => codeAgentSessionService.interruptTurn(roomId, clientId, reason),
-    cancelQueuedTurn: (roomId, clientId, messageId) => codeAgentSessionService.cancelQueuedTurn(roomId, clientId, messageId),
-  }, expectedUpdatedAt),
+  }, expectedUpdatedAt, remove),
   codexConnections: {
     enabled: codexConnectionConfig.enabled,
     service: codexConnectionService,
@@ -1037,7 +1036,6 @@ registerPersonalAgentGoalContextRoutes(app, {
   execution: {
     startGoal: goal => personalAgentScheduler.startGoal(goal),
     interruptTurn: (roomId, clientId, reason) => codeAgentSessionService.interruptTurn(roomId, clientId, reason),
-    cancelQueuedTurn: (roomId, clientId, messageId) => codeAgentSessionService.cancelQueuedTurn(roomId, clientId, messageId),
   },
 });
 

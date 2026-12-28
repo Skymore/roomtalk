@@ -1422,3 +1422,66 @@ test('reviews a standalone email from Updates without an implicit decision', asy
   await expect(page.getByText("You're all caught up", {exact: true})).toBeVisible();
   await expect(item).toHaveCount(0);
 });
+
+test('confirms goal cancellation and deletion and rejects a stale answer on mobile', async ({page, context, request}) => {
+  test.setTimeout(90000);
+  const clientId = await seedClient(context, uniqueName('cancel-goal'));
+  await page.setViewportSize({width: 320, height: 640});
+  await openRoomsPage(page);
+  await page.getByRole('button', {name: 'Settings', exact: true}).first().click();
+  await page.getByLabel('User ID password', {exact: true}).first().fill('Goal-cancel-2026');
+  await page.getByRole('button', {name: 'Set password', exact: true}).click();
+  await expect(page.getByText('User ID password saved.', {exact: true})).toBeVisible();
+  const headers = accountHeaders(clientId, (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!);
+  await openPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const title = 'Plan a walking trip';
+  const {goal} = await (await request.post(`${root}/goals`, {headers, data: {title, prompt: title}})).json();
+  const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
+  const {createPostgresPool} = requireServer('./dist/src/repositories/postgresPool.js');
+  const {PostgresStore} = requireServer('./dist/src/repositories/postgresStore.js');
+  const logger = {debug(){},info(){},warn(){},error(){}};
+  const pool = createPostgresPool(process.env.E2E_DATABASE_URL!, logger);
+  const store = new PostgresStore(pool, logger);
+  const questionId = randomUUID(), turnId = randomUUID();
+  const now = new Date().toISOString();
+  let roomId: string;
+  try {
+    const room = await store.createPersonalAgentThread(clientId, 'Trip planning');
+    roomId = room.id;
+    await pool.query('UPDATE rooms SET personal_agent_goal_id=$1 WHERE id=$2', [goal.id, roomId]);
+    await store.upsertRoomAgentTurn({id: turnId, roomId, status: 'complete', startedAt: now,
+      backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now});
+    await pool.query(`INSERT INTO personal_agent_input_requests(id, client_id, room_id, turn_id, question, fields)
+      VALUES($1,$2,$3,$4,'Which city?', '[]')`, [questionId, clientId, roomId, turnId]);
+  } finally { await pool.end(); }
+  const state = async () => (await (await request.get(root, {headers})).json()).goals;
+  const pending = async () => (await (await request.get(`${root}/pending`, {headers})).json()).total;
+  expect(await pending()).toBe(1);
+  await page.reload();
+  await page.getByRole('button', {name: 'Goals', exact: true}).click();
+  const row = page.getByRole('button', {name: `Open goal: ${title}`, exact: true});
+  await row.click();
+  const dialog = page.getByRole('dialog');
+  const select = (name: string) => dialog.getByRole('button', {name, exact: true}).click();
+  await select('Cancel work');
+  await select('Back');
+  expect((await state())[0].enabled).toBe(true);
+  expect(await pending()).toBe(1);
+  await select('Cancel work');
+  await select('Confirm cancellation');
+  await expect(dialog.getByText('Paused', {exact: true})).toBeVisible();
+  expect(await pending()).toBe(0);
+  const submit = () => request.post(`${root}/tasks/${roomId}/inputs/${questionId}`, {headers, data: {text: 'Old answer'}});
+  expect((await submit()).status()).toBe(409);
+  await select('Delete goal');
+  await select('Back');
+  expect((await state())[0].enabled).toBe(false);
+  await select('Delete goal');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await select('Confirm deletion');
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  expect(await state()).toEqual([]);
+  expect((await submit()).status()).toBe(409);
+});

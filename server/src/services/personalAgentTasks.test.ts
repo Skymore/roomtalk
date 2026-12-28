@@ -8,12 +8,12 @@ function fixture(){
     getRoomById:async()=>({id:'task',creatorId:'owner',personalAgentOwnerId:'owner'}),
     readPersonalAgentBrowserObservations:async()=>({observations:[],total:0}),
     readPersonalAgentWatches:async()=>({watches:[],total:0}),
-    readPersonalGoogleRecords:async()=>[],readRoomAgentTurns:async()=>[],readMessagePageByRoom:async()=>({messages:[],hasMore:false}),
+    readPersonalAgentTaskReviews:async()=>[],readRoomAgentTurns:async()=>[{id:source.turnId,status:'running'}],readMessagePageByRoom:async()=>({messages:[],hasMore:false}),
     readPersonalAgentFiles:async(owner:string)=>({files:owner==='owner' ? [{id:'pdf',fields:[{name:'Name',type:'text'},{name:'Confirm',type:'checkbox'},{name:'Dropdown',type:'unsupported'}]}] : []}),
     savePersonalAgentInputRequest:async(input:PersonalAgentInputRequest)=>{if(!active)return null;requests.push(input);return input;},
     readPersonalAgentInputRequest:async(owner:string,roomId:string,id:string)=>requests.find(row=>row.clientId===owner && row.roomId===roomId && row.id===id) || null,
     readPersonalAgentInputRequests:async(owner:string)=>owner==='owner' ? requests : [],
-    answerPersonalAgentInputRequest:async(_owner:string,id:string,answer:PersonalAgentInputRequest['answer'])=>{const row=requests.find(row=>row.id===id)!;row.answer=answer;row.answeredAt=new Date().toISOString();return row;},
+    answerPersonalAgentInputRequest:async(_owner:string,id:string,answer:PersonalAgentInputRequest['answer'])=>{const row=requests.find(row=>row.id===id)!;row.answer=answer;row.answeredAt=new Date().toISOString();return {request:row,outcome:null};},
   } as any,{create:(clientId,roomId,content)=>({id:'answer',clientId,roomId,content,messageType:'text',timestamp:new Date().toISOString(),codeAgentQueuedInput:{state:'queued'}} as Message),wake:async()=>{}});return {service,source,requests,end(){active=false;}};
 }
 describe('durable task input requests',()=>{

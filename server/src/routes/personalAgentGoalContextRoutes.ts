@@ -59,9 +59,8 @@ export const registerPersonalAgentGoalContextRoutes = (app: Express, options: {
       }
       if (body.action === 'cancel' || body.action === 'delete') {
         if (room.personalAgentGoalId === goal.id) throw new RangeError('Use the conversation Stop button to cancel this running task.');
-        const paused = await cancelPersonalAgentGoal(store, goal, execution, body.expectedUpdatedAt);
-        if (body.action === 'cancel') return res.json({ goal: paused, cancellationRequested: true });
-        if (!await store.deletePersonalAgentGoal!(claims.clientId, goal.id, paused.updatedAt)) throw new PersonalAgentGoalConflictError('Goal changed before deletion; read it again');
+        const stopped = await cancelPersonalAgentGoal(store, goal, execution, body.expectedUpdatedAt, body.action === 'delete');
+        if (body.action === 'cancel') return res.json({ goal: stopped, cancellationRequested: true });
         return res.json({ success: true });
       }
       throw new RangeError('Invalid goal action');

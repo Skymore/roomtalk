@@ -70,6 +70,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const [threadsOpen,setThreadsOpen]=React.useState(false);
   const [delegateOpen,setDelegateOpen]=React.useState(false);
   const [taskId,setTaskId]=React.useState<string>();
+  const [inboxRevision,setInboxRevision]=React.useState(0);
   const [computerOpen,setComputerOpen]=React.useState(false);
   const [computerTab,setComputerTab]=React.useState<'Desktop'>();
   const [initialMail,setInitialMail]=React.useState<PersonalMail>();
@@ -165,7 +166,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
             <span className="text-base font-semibold tracking-[-0.4px]">{snapshot.profile.name}</span><span className="max-w-full truncate text-[11px] text-default-500">{agentStatus}</span>
           </button>
           {tab==='chats' && <div className="mt-1 text-center"><Button size="sm" variant="flat" className="h-6 rounded-full text-xs" onPress={()=>{setComputerTab(undefined);setComputerOpen(true);}} startContent={<Icon icon="lucide:monitor"/>}>{t('personalAgentComputer')}</Button></div>}
-          <PersonalAgentInbox clientId={clientId} rooms={rooms} onTask={setTaskId} onChange={refresh} showError={showError}/>
+          <PersonalAgentInbox clientId={clientId} rooms={rooms} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
         </header>
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
         {(['files','memory','tracking','mail','calendar'] as AgentTab[]).includes(tab) && <Button size="sm" variant="light" className="mb-[18px]" onPress={()=>setTab('apps')} startContent={<Icon icon="lucide:arrow-left" />}>{t('personalAgentBackToApps')}</Button>}
@@ -192,7 +193,8 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           showSuccess={showSuccess} showError={showError} />}
 
         {tab === 'goals' && <><PersonalAgentTracking key={`${clientId}:goals`} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} /><PersonalAgentGoals clientId={clientId} goals={snapshot.goals} rooms={rooms} isConnected={isConnected}
-          onRoomSelect={onRoomSelect} onGoalsChange={goals => setSnapshot(previous => previous ? { ...previous, goals } : previous)}
+          onRoomSelect={onRoomSelect} onGoalsChange={update => setSnapshot(previous => previous ? { ...previous, goals:update(previous.goals) } : previous)}
+          onRefresh={()=>{setInboxRevision(revision=>revision+1);void refresh();}}
           showSuccess={showSuccess} showError={showError} /></>}
 
         {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} onTask={setTaskId} showError={showError}/>}

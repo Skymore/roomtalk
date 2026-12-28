@@ -13,6 +13,7 @@ import { PersonalAgentUpdates } from './PersonalAgentUpdates';
 
 interface InboxProps {
   clientId: string;
+  revision?: number;
   rooms: Room[];
   onTask: (roomId: string) => void;
   onChange: () => void;
@@ -21,7 +22,7 @@ interface InboxProps {
 
 const itemKey = (item: PersonalAgentPendingItem) => `${item.kind}:${item.id}`;
 
-export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError}: InboxProps) {
+export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError, revision}: InboxProps) {
   const {t} = useTranslation();
   const [open, setOpen] = React.useState(false);
   const [unread, setUnread] = React.useState(0);
@@ -108,7 +109,7 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [clientId, load, open]);
+  }, [clientId, load, open, revision]);
 
   const closeDetail = () => {
     setSelected(undefined);

@@ -474,9 +474,11 @@ async function readJson(response: Response): Promise<unknown> {
 export class GoogleClient {
   private readonly fetcher: typeof fetch;
   private readonly getAccessToken: () => Promise<string>;
-  constructor(options: { getAccessToken: () => Promise<string>; fetch?: typeof fetch }) {
+  private readonly beforeWrite?: () => Promise<void>;
+  constructor(options: { getAccessToken: () => Promise<string>; fetch?: typeof fetch; beforeWrite?: () => Promise<void> }) {
     this.fetcher = options.fetch ?? fetch;
     this.getAccessToken = options.getAccessToken;
+    this.beforeWrite = options.beforeWrite;
   }
 
   private async mapMessage(message: z.infer<typeof messageSchema>): Promise<Mail> {
@@ -603,6 +605,9 @@ export class GoogleClient {
     const token = await this.getAccessToken();
     if (!token || /[\r\n]/.test(token))
       throw new Error("Google access token is missing or invalid; reconnect Google");
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    // Token refresh and prerequisite reads can outlive a review. A refusal here is a definite non-write.
+    if (write) await this.beforeWrite?.();
     let response: Response;
     try {
       response = await this.fetcher(url, {
@@ -613,7 +618,7 @@ export class GoogleClient {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...conditionalHeaders,
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: payload,
         signal: AbortSignal.timeout(30000),
         redirect: "error",
       });

@@ -76,7 +76,7 @@ interface ApiRouteOptions {
   personalAgentTracking?: PersonalAgentTrackingService;
   personalAgentNotifications?: PersonalAgentNotificationService;
   personalAgentAcceptIdea?: (clientId: string, id: string, prompt: string, expectedUpdatedAt: string) => Promise<{ idea: import('../types').PersonalAgentIdea; room: Room }>;
-  personalAgentCancelGoal?: (goal: PersonalAgentGoal, expectedUpdatedAt?: string) => Promise<PersonalAgentGoal>;
+  personalAgentCancelGoal?: (goal: PersonalAgentGoal, expectedUpdatedAt?: string, remove?: boolean) => Promise<PersonalAgentGoal>;
   personalAgentTasks?:PersonalAgentTaskService;
   personalAgentReviewDecided?:()=>Promise<void>;
   personalAgentStartGoal?: (goal: PersonalAgentGoal) => Promise<{ room: Room } | { roomId: string }>;

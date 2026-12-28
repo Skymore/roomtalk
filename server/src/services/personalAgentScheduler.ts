@@ -84,13 +84,16 @@ export class PersonalAgentScheduler {
   private async runTick(): Promise<void> {
     // This also recovers a committed prompt when the prior App died before it
     // could wake the code-agent queue. Execution itself owns the existing lease.
-    const reviews=await this.store.readPersonalAgentReviewContinuations?.() || [];
-    for(const review of reviews){
-      const content=`The reviewed action ${review.id} is ${review.data.status}. ${review.data.result || review.data.error || 'No external action was taken.'} Read roomtalk google actions --json for its saved receipt. Continue the saved task from this outcome. Do not execute this reviewed action again; an uncertain outcome must be reconciled by the user before another attempt.`;
-      const message=this.createQueuedMessage(review.clientId,String(review.data.sourceRoomId),content);
-      const room=await this.store.continuePersonalAgentReview!(review,message);
-      if(room)await this.options.onRunQueued?.(room);
-      else if(this.options.onNotification){const notice=await this.store.readPersonalAgentNotification!(review.clientId,`review:${review.id}`);if(notice)await this.options.onNotification(notice);}
+    const rounds = await this.store.readReadyPersonalAgentRounds?.() || [];
+    for (const round of rounds) {
+      try {
+        const message = this.createQueuedMessage(round.clientId, round.roomId, '');
+        const outcome = await this.store.continuePersonalAgentRound!(round, message);
+        if (outcome && 'room' in outcome) await this.options.onRunQueued?.(outcome.room);
+        if (outcome && 'notification' in outcome) await this.options.onNotification?.(outcome.notification);
+      } catch (error) {
+        this.logger.error('Failed to continue personal agent round', { error, roomId: round.roomId, turnId: round.turnId });
+      }
     }
     await this.sessions.resumeQueuedTurns();
     const goals = await this.store.readDuePersonalAgentGoals?.(this.now().toISOString(), 20) || [];

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PersonalAgentPendingItem, PersonalAgentTaskDetail, PersonalGoogleAction } from '../utils/personalAgent';
 import { PersonalAgentInbox } from './PersonalAgentInbox';
+import { PersonalAgentGoogleActivity } from './PersonalAgentGoogleActivity';
 
 const api = vi.hoisted(() => ({
   readPersonalAgentPending: vi.fn(), readPersonalAgentNotifications: vi.fn(),
@@ -26,7 +27,8 @@ function action(): PersonalGoogleAction {
 }
 const task = (answered = false): PersonalAgentTaskDetail => ({
   room: {id:'main', name:'Main chat', creatorId:'owner', createdAt:time, personalAgentThreadKind:'main', personalAgentTaskStatus:'running'},
-  turns:[], messages:[], actions:[], hasMore:false,
+  turns:[{id:'run',roomId:'main',status:'running',startedAt:time,updatedAt:time,backend:'codex-app-server',assistantName:'Agent'}],
+  messages:[], actions:[], hasMore:false, canRetry:false,
   requests: [
     {id:'other', roomId:'main', turnId:'run', question:'Which day?', fields:[], createdAt:time},
     {id:input.id, roomId:'main', turnId:'run', question:'Which library should I visit?', fields:[], createdAt:time, answeredAt:answered ? time : undefined},
@@ -133,6 +135,19 @@ describe('Personal Agent pending items', () => {
     await screen.findByText('personalPendingUnavailable');
     expect(screen.queryByRole('button',{name:'personalGoogleConfirm'})).toBeNull();
     expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+  });
+
+  it('opens a fresh saved receipt from Activity instead of approving the stale list entry', async () => {
+    const pending = action();
+    api.personalGoogleRequest.mockResolvedValueOnce({actions:[pending]}).mockResolvedValueOnce({activity:[]});
+    api.readPersonalAgentAction.mockResolvedValue({action:{...pending,status:'denied',data:{title:'Receipt only'}}});
+    render(<PersonalAgentGoogleActivity clientId="owner" showError={vi.fn()}/>);
+    fireEvent.click(await screen.findByText(pending.title));
+    await screen.findByText('personalGoogleAction_denied');
+    expect(api.readPersonalAgentAction).toHaveBeenCalledWith('owner',pending.id);
+    expect(screen.queryByText('Private draft details')).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalGoogleConfirm'})).toBeNull();
+    expect(api.personalGoogleRequest).toHaveBeenCalledTimes(2);
   });
 
   it('disables the open answer while returning online and drops a cancelled question', async () => {

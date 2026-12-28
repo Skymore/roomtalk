@@ -257,6 +257,7 @@ export interface PersonalAgentInputRequest {
   fileId?:string; answer?:{text:string;fields:Record<string,string|boolean>}; createdAt:string; answeredAt?:string;
 }
 export interface PersonalAgentTaskDetail {
+  canRetry: boolean;
   task?:{prompt:string;kind:'plan'|'document'|'finance'|'agent'|'monitor'};
   watch?:PersonalAgentWatch;
   files?:PersonalAgentFile[];browsers?:PersonalBrowserFrame['session'][];

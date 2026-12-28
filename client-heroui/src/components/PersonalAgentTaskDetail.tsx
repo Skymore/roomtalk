@@ -29,6 +29,7 @@ import {Icon} from '@iconify/react';
 import {useTranslation} from 'react-i18next';
 import {controlPersonalAgentTask,readPersonalAgentTask,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentGoogleReview} from './PersonalAgentGoogleReview';
+import {personalTaskStatusKey} from './PersonalAgentActivity';
 import type {PersonalGoogleAction} from '../utils/personalAgent';
 import {PersonalAgentTaskArtifacts} from './PersonalAgentTaskArtifacts';
 import {MarkdownContent} from './MarkdownContent';
@@ -49,6 +50,31 @@ const InputRequest:React.FC<{request:PersonalAgentInputRequest;onSubmit:SubmitIn
   </form>;
 };
 const turnStatus=(turn:RoomAgentTurn) => turn.status==='running' ? 'personalAgentWorking' : turn.status==='complete' ? 'personalTaskSucceeded' : turn.status==='cancelled' ? 'personalAgentStopped' : 'personalAgentTaskFailed';
+
+function ActionReceipt({action, onReview, checkAccount}: {
+  action: PersonalGoogleAction;
+  onReview?: (action: PersonalGoogleAction) => void;
+  checkAccount: boolean;
+}) {
+  const {t} = useTranslation();
+  const pending = action.status === 'awaiting_review';
+  const expired = pending && Date.parse(action.expiresAt) <= Date.now();
+  const reviewable = pending && !expired && onReview;
+  const status = expired ? 'expired' : action.status;
+  const check = status === 'outcome_unknown' || (checkAccount && status === 'succeeded');
+  return <article data-testid="personal-action-receipt" className={`space-y-2 rounded-2xl p-4 text-sm ${reviewable ? 'bg-warning/10' : 'bg-content2'}`}>
+    <h4 className="font-semibold">{action.title}</h4>
+    <p className="text-xs text-default-500">{action.account} · <time dateTime={action.updatedAt}>{new Date(action.updatedAt).toLocaleString()}</time></p>
+    <p>{t(`personalGoogleAction_${status}`)}</p>
+    {action.result && <p className="whitespace-pre-wrap">{action.result}</p>}
+    {action.error && <p className="whitespace-pre-wrap text-danger">{action.error}</p>}
+    {check && <p className="font-medium">{t(action.kind==='email.send'?'personalTaskCheckSent':'personalTaskCheckCalendar')}</p>}
+    {reviewable && <>
+      <p className="text-default-500">{t('personalTaskReviewHint')}</p>
+      <Button color="secondary" size="sm" onPress={()=>onReview(action)}>{t('personalTaskReviewAction')}</Button>
+    </>}
+  </article>;
+}
 const searchEvidenceSchema=z.object({results:z.array(z.object({url:z.url({protocol:/^https?$/}),title:z.string().nullish(),excerpts:z.array(z.string()).optional()}))});
 interface TaskDetailProps {
   clientId: string;
@@ -125,6 +151,9 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
   });
   const latestPlan=messages.filter(message=>message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan as {step:string;status:string}[]|undefined;
   const latestTurn=detail?.turns.at(-1);
+  const actions = detail?.actions.filter(action => action.sourceRoomId === roomId) ?? [];
+  const currentActions = actions.filter(action => action.sourceTurnId === latestTurn?.id);
+  const previousActions = actions.filter(action => action.sourceTurnId !== latestTurn?.id && action.status !== 'awaiting_review');
   const finalMessage=messages.find(message=>message.id===latestTurn?.finalMessageId);
   const sourceMap=new Map<string,{url:string;title?:string|null;excerpt:string}>();
   for(const step of readPersonalInlineSteps(messages).filter(step=>step.kind==='search')){
@@ -135,9 +164,13 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
   }
   const sources=[...sourceMap.values()];
   const status=detail?.room.personalAgentTaskStatus;
+  const executing = status === 'waiting_review' && currentActions.some(item => item.status === 'executing') &&
+    !currentActions.some(item => item.status === 'awaiting_review');
+  const taskStatusKey = executing ? 'personalGoogleAction_executing' : detail ? personalTaskStatusKey(detail.room) : '';
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
   const cancelled=status==='cancelled',paused=status==='paused';
   const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
+    if (busy || (action === 'retry' && !detail?.canRetry)) return;
     // A poll started before the action must not undo the control response.
     readVersion.current += 1;
     reading.current = true;
@@ -154,8 +187,10 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
     }
   };
   const selected = requestId ? detail?.requests.find(item => item.id === requestId) : undefined;
-  const canAnswer = !detail?.room.personalAgentTaskControl && !paused && !cancelled;
-  const requests = detail?.requests.filter(request => !request.answeredAt && canAnswer &&
+  const activeTurn = latestTurn && (latestTurn.status === 'running' || latestTurn.status === 'complete' ||
+    (latestTurn.status === 'cancelled' && detail?.room.personalAgentResumedTurnId === latestTurn.id));
+  const canContinue = activeTurn && !detail?.room.personalAgentTaskControl && !paused && !cancelled && status !== 'error';
+  const requests = detail?.requests.filter(request => !request.answeredAt && canContinue && request.turnId === latestTurn?.id &&
     (requestId ? request.id === requestId : status === 'waiting_input')) ?? [];
   const prompt = detail?.task?.prompt || messages.find(message => message.messageType === 'text' &&
     (!requestId || message.turnId === selected?.turnId))?.content;
@@ -170,15 +205,25 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
     {requestId && detail && !requests.length && <p role="status" className="text-sm">{t(selected?.answeredAt ? 'personalPendingAnswered' : 'personalPendingUnavailable')}</p>}
     {requestId && requests.map(request => <InputRequest key={request.id} request={request} disabled={checking || !!readError} onSubmit={answer}/>)}
     {detail && !status && <p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p>}
-    {detail && status && <><p className="text-xs text-default-500"><span>{t(status==='scheduled'?'personalWatchActive':status==='paused'?'personalAgentPaused':status==='queued'?'personalTaskQueued':status==='waiting_input'?'personalTaskWaitingInput':status==='waiting_review'?'personalGoogleNeedsReview':status==='complete'?'personalTaskSucceeded':status==='error'?'personalAgentTaskFailed':status==='cancelled'?'personalAgentStopped':'personalAgentWorking')}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString()}</time></p>{prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
+    {detail && status && <><p className="text-xs text-default-500"><span>{t(taskStatusKey)}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString()}</time></p>{prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
       {!requestId && <div className="flex flex-wrap gap-2">
         {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
         {paused && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
-        {status==='error' && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
+        {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={busy || !!readError} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
         {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
       </div>}
-      {!requestId && !cancelled && !paused && detail.actions?.filter(action=>action.status==='awaiting_review').map(action=><section key={action.id} className="space-y-3 rounded-2xl bg-warning/10 p-4"><h3 className="font-semibold">{t('personalTaskReadyReview')}</h3><p className="text-sm text-default-500">{t('personalTaskReviewHint')}</p><Button color="secondary" size="sm" onPress={()=>setReview(action)}>{t('personalTaskReviewAction')}</Button></section>)}
       {!requestId && requests.map(request=><InputRequest key={request.id} request={request} onSubmit={answer}/>)}
+      {currentActions.length>0 && <section className="space-y-2" aria-label={t('personalTaskReviewsReceipts')}>
+        <h3 className="text-sm font-semibold">{t('personalTaskReviewsReceipts')}</h3>
+        {status==='error' && !detail.canRetry && <p role="alert" className="text-sm">{t('personalTaskCheckBeforeRestart')}</p>}
+        {paused && currentActions.some(action=>action.status==='awaiting_review') && <p className="text-sm">{t('personalTaskResumeReview')}</p>}
+        {currentActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={status==='error' || cancelled}
+          onReview={canContinue && !readError && !requestId ? setReview : undefined}/>)}
+      </section>}
+      {previousActions.length>0 && <details className="space-y-2">
+        <summary className="cursor-pointer py-2 text-sm text-default-500">{t('personalTaskPreviousReceipts')} ({previousActions.length})</summary>
+        {previousActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={false}/>)}
+      </details>}
       {detail.watch && <section className="space-y-3 rounded-2xl bg-content2 p-4"><div className="flex items-center gap-2"><Icon icon="lucide:eye"/><h3 className="font-semibold">{t('personalAgentTracking')}</h3></div><p className="break-all text-xs text-default-500">{detail.watch.url}</p><p className="text-xs text-default-500">{t('personalWatchSourceChecks',{minutes:detail.watch.intervalMinutes,count:detail.watch.checks})}</p><p className="text-xs text-default-500">{t('personalWatchLastChecked',{time:detail.watch.lastCheckedAt?new Date(detail.watch.lastCheckedAt).toLocaleString():'—'})}</p>{detail.watch.lastExcerpt && <p className="whitespace-pre-wrap text-sm text-default-500">{detail.watch.lastExcerpt}</p>}{detail.watch.error && <p role="alert" className="text-sm text-danger">{detail.watch.error}</p>}</section>}
       {Boolean(latestPlan?.length) && <section className="space-y-[15px] rounded-[22px] bg-content2 p-[18px]"><h3 className="text-sm font-semibold">{t('personalTaskSteps')}</h3>{latestPlan!.map((step,index)=><div key={index} className="flex items-start gap-2.5 text-sm"><span className={step.status==='completed'?'text-secondary':'text-default-500'}>{step.status==='completed' ? '✓' : `${index+1}.`}</span><div><p>{step.step}</p><p className="mt-1 text-xs text-default-500">{t(step.status==='completed'?'personalTaskSucceeded':step.status==='in_progress'?'personalAgentWorking':'personalTaskQueued')}</p></div></div>)}</section>}
       {outcome?.content.trim() && <section className="rounded-[22px] bg-success/10 p-[18px]" data-testid="personal-task-outcome"><MarkdownContent content={outcome.content}/></section>}
@@ -192,7 +237,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
       {sources.length>0 && <section className="space-y-3.5" data-testid="personal-task-sources"><h3 className="text-sm font-semibold">{t('personalTaskSources')}</h3>{sources.map(source=><div key={source.url} className="space-y-1 border-l-2 border-secondary pl-3"><p className="break-words text-xs font-semibold">{source.title || source.url}</p>{source.excerpt && <p className="whitespace-pre-wrap break-words text-xs text-default-500">{source.excerpt}</p>}<a href={source.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center rounded-full bg-content2 px-4 py-2 text-xs font-semibold">{t('personalTaskOpenSource')}</a></div>)}</section>}
       <section className="space-y-4" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
         {(hasMoreOlder ?? detail.hasMore) && <Button size="sm" variant="light" isLoading={loadingMore} onPress={()=>{const beforeMessageId=messages[0]?.id;if(!beforeMessageId)return;setLoadingMore(true);void readPersonalAgentTask(clientId,roomId,beforeMessageId).then(page=>{setOlderMessages(previous=>[...page.messages,...previous]);setHasMoreOlder(page.hasMore);}).catch(failure=>setError(failure.message)).finally(()=>setLoadingMore(false));}}>{t('personalTaskMoreHistory')}</Button>}
-        {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3.5"><div className="text-xs text-default-500"><time>{new Date(turn.startedAt).toLocaleString()}</time> · {t(requests.some(request=>request.turnId===turn.id) ? 'personalTaskWaitingInput' : turnStatus(turn))}</div>
+        {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3.5"><div className="text-xs text-default-500"><time>{new Date(turn.startedAt).toLocaleString()}</time> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</div>
           {messages.filter(message=>message.turnId===turn.id && message.id!==outcome?.id && message.messageType==='ai' && message.content.trim()).map(message=><p key={message.id} className="whitespace-pre-wrap break-words text-sm text-default-500">{message.content}</p>)}
         </article>)}
         {!detail.turns.length && <p className="text-sm text-default-500">{t('personalTaskTimelineEmpty')}</p>}

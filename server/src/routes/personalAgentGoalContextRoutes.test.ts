@@ -28,9 +28,14 @@ describe('personal goal conversation broker', () => {
         const saved = { ...goal, updatedAt: new Date(Date.parse(existing?.updatedAt || goal.updatedAt) + 1).toISOString() };
         goals = [...goals.filter(item => item.id !== goal.id), saved]; return saved;
       },
-      deletePersonalAgentGoal: async (_client: string, id: string, expected: string) => {
-        if (goals.find(item => item.id === id)?.updatedAt !== expected) return false;
-        goals = goals.filter(item => item.id !== id); return true;
+      stopPersonalAgentGoal: async (clientId: string, id: string, expected: string, remove: boolean) => {
+        const saved = goals.find(item => item.id === id && item.clientId === clientId)!;
+        assert.equal(saved.updatedAt, expected);
+        const goal = { ...saved, enabled: false };
+        goals = goals.filter(item => item.id !== id);
+        if (!remove) goals.push(goal);
+        if (queued) { stops++; queued = false; }
+        return {goal, runningRoomIds: running ? ['work'] : []};
       },
     } as unknown as RoomStore;
     context = new CodeAgentRoomContextService(store, { tokenSecret: 'goal-test-secret' });
@@ -38,7 +43,6 @@ describe('personal goal conversation broker', () => {
     registerPersonalAgentGoalContextRoutes(app, { store, roomContext: context, logger: new Logger('GoalContextTest'), execution: {
       startGoal: async () => { starts++; return { roomId: 'work' }; },
       interruptTurn: async () => { stops++; running = false; return { success: true }; },
-      cancelQueuedTurn: async () => { stops++; queued = false; return { success: true }; },
     } });
     server = app.listen(0); await new Promise<void>(resolve => server.once('listening', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/code-agent/room-context/personal-goals`;

@@ -75,28 +75,20 @@ export const savePersonalAgentGoal = async (
 export type PersonalAgentGoalExecution = {
   startGoal: (goal: PersonalAgentGoal) => Promise<{ room: import('../types').Room } | { roomId: string }>;
   interruptTurn: (roomId: string, clientId: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
-  cancelQueuedTurn: (roomId: string, clientId: string, messageId: string) => Promise<{ success: boolean; error?: string }>;
 };
 
-/** Disable future occurrences, then request cancellation through the real queue/runner controls. */
+/** Only contact runners after the goal, pending work and approvals commit together. */
 export const cancelPersonalAgentGoal = async (
-  store: RoomStore, goal: PersonalAgentGoal, execution: Pick<PersonalAgentGoalExecution, 'interruptTurn' | 'cancelQueuedTurn'>,
-  expectedUpdatedAt?: unknown,
+  store: RoomStore, goal: PersonalAgentGoal, execution: Pick<PersonalAgentGoalExecution, 'interruptTurn'>,
+  expectedUpdatedAt?: unknown, remove = false,
 ): Promise<PersonalAgentGoal> => {
-  const paused = await savePersonalAgentGoal(store, goal.clientId, { enabled: false, expectedUpdatedAt }, goal);
-  const rooms = (await store.readPersonalAgentRooms!(goal.clientId)).filter(room => room.personalAgentGoalId === goal.id);
-  for (const room of rooms) {
-    const messages = await store.readMessagesByRoom(room.id);
-    for (const message of messages.filter(item => item.codeAgentQueuedInput?.state === 'queued')) {
-      const ack = await execution.cancelQueuedTurn(room.id, goal.clientId, message.id);
-      if (!ack.success) throw new PersonalAgentGoalConflictError(ack.error || 'Task changed while cancelling; check its current state');
-    }
-    if (await store.hasActiveCodeAgentRoomLease!(room.id, new Date().toISOString())) {
-      const ack = await execution.interruptTurn(room.id, goal.clientId, 'Cancelled from your personal agent');
-      if (!ack.success) throw new PersonalAgentGoalConflictError(ack.error || 'Cancellation was not accepted; check its current state');
-    } else if ((await store.readMessagesByRoom(room.id)).some(message => message.codeAgentQueuedInput?.state === 'starting')) {
-      throw new PersonalAgentGoalConflictError('The task is starting. Its schedule is paused; check status and cancel again.');
-    }
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== goal.updatedAt) {
+    throw new PersonalAgentGoalConflictError('Goal changed. Refresh before cancelling.');
   }
-  return paused;
+  const stopped = await store.stopPersonalAgentGoal!(goal.clientId, goal.id, goal.updatedAt, remove);
+  // An owner on a different App observes the committed control on its next
+  // lease heartbeat. A missing local runner cannot undo the cancellation.
+  await Promise.allSettled(stopped.runningRoomIds.map(roomId =>
+    execution.interruptTurn(roomId, goal.clientId, 'Cancelled from your personal agent')));
+  return stopped.goal;
 };

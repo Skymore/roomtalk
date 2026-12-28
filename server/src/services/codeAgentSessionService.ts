@@ -235,6 +235,7 @@ interface ActiveCodeAgentTurn {
   turnId: string;
   backend: CodeAgentBackend;
   leaseFence: number;
+  personalAgent: boolean;
   sandbox?: CodeAgentSandboxHandle;
   process?: CodeAgentRunnerProcess;
   interruptedByUser: boolean;
@@ -678,6 +679,7 @@ export class CodeAgentSessionService {
         turnId,
         backend: turnBackend,
         leaseFence: started.lease.fence,
+        personalAgent: Boolean(room!.personalAgentOwnerId),
         interruptedByUser: false,
         terminationReason: undefined,
         pendingSteerMessageIds: new Set(),
@@ -724,6 +726,21 @@ export class CodeAgentSessionService {
       void turnDeadlinePromise.catch(() => undefined);
       this.emitter.to(started.room.creatorId).emit('room_updated', started.room);
       this.emitter.to(started.turn.roomId).emit('agent_turn_updated', started.turn);
+      // A stop may commit before local registration or on a different app.
+      // Reuse the active lease heartbeat, never the post-completion cleanup lease.
+      const checkPersonalTaskControl = async (phase: 'preparing' | 'heartbeat' | 'finishing') => {
+        const current = await this.store.getRoomById(input.roomId);
+        const active = this.activeTurns.get(input.roomId);
+        if (active?.turnId !== turnId || active.terminalClosing || active.terminationReason) return;
+        if (!current) throw new Error('Could not verify the personal task state');
+        if (current.personalAgentTaskControl !== 'cancelled' && current.personalAgentTaskControl !== 'paused') return;
+        if (phase === 'heartbeat' && active.process) {
+          await this.interruptTurn(input.roomId, input.clientId, 'Stopped from your personal agent');
+        } else {
+          active.interruptedByUser = true;
+          active.terminationReason = 'user_interrupt';
+        }
+      };
       heartbeatTimer = setInterval(() => {
         leaseRenewalChain = leaseRenewalChain.then(async () => {
           if (leaseLost) return;
@@ -737,6 +754,7 @@ export class CodeAgentSessionService {
           );
           if (renewed && renewed.fence === roomLeaseFence) {
             await updateTurn({ lastHeartbeatAt: this.now().toISOString() });
+            if (room!.personalAgentOwnerId && !leaseLost) await checkPersonalTaskControl('heartbeat');
             return;
           }
           abortOnLeaseLoss();
@@ -751,7 +769,12 @@ export class CodeAgentSessionService {
         });
       }, CODE_AGENT_TURN_HEARTBEAT_MS);
       heartbeatTimer.unref?.();
-      if(!room!.personalAgentOwnerId) ack({ success: true, messageId: aiMessageId });
+      if (room!.personalAgentOwnerId) {
+        await checkPersonalTaskControl('preparing');
+        assertTurnWithinDeadline();
+      } else {
+        ack({ success: true, messageId: aiMessageId });
+      }
 
       const promptContext = await this.readLatestPromptContext(
         input.roomId,
@@ -952,6 +975,7 @@ export class CodeAgentSessionService {
         assertTurnWithinDeadline();
       }
       const startRunnerProcess = async (env: Record<string, string>) => {
+        if (room!.personalAgentOwnerId) await checkPersonalTaskControl('preparing');
         assertTurnWithinDeadline();
         if (leaseLost) {
           throw new Error('Workspace agent lease was lost before the runner started');
@@ -1116,6 +1140,7 @@ export class CodeAgentSessionService {
         turnDeadlinePromise!,
         runnerAborted,
       ]);
+      if (room!.personalAgentOwnerId) await checkPersonalTaskControl('finishing');
       assertTurnWithinDeadline();
 
       if (runResult.errorEvent) {
@@ -1256,6 +1281,7 @@ export class CodeAgentSessionService {
       await updatePhase('completing', 'Saving the result');
       assertTurnWithinDeadline();
       await stopTurnTimersForTerminal();
+      if (room!.personalAgentOwnerId) assertTurnWithinDeadline();
       markTerminalClosing();
       if (!turnClaim || !this.store.finishCodeAgentTurn) {
         throw new Error('Atomic code-agent completion is unavailable');
@@ -1907,7 +1933,7 @@ export class CodeAgentSessionService {
 
   async interruptTurn(roomId: string, clientId: string, reason?: string): Promise<CodeAgentControlAck> {
     const active = this.activeTurns.get(roomId);
-    if (!active) {
+    if (!active || (active.personalAgent && active.terminalClosing)) {
       return { success: false, error: 'No agent turn is running in this workspace' };
     }
     if (active.clientId !== clientId) {

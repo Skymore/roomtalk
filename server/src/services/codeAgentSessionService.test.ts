@@ -1065,7 +1065,7 @@ class InterruptibleRunner implements CodeAgentRunnerClient {
 
 const createInterruptibleProcess = (
   input: { command: string },
-  runner: InterruptibleRunner,
+  runner: Pick<InterruptibleRunner, 'receiveControl' | 'release'>,
   acknowledgeControl: boolean,
 ) => {
   const state = { terminateCount: 0 };
@@ -1278,7 +1278,125 @@ const createService = (options: {
   return { emitter, lifecycle, sandboxService, service, store };
 };
 
+const personalTaskStore = () => {
+  const task = room({ personalAgentOwnerId: 'client-1', personalAgentThreadKind: 'task', personalAgentGoalId: 'goal-1' });
+  const store = new MemoryCodeAgentStore(task, [userMessage()]);
+  store.personalAgentProfiles.set('client-1', {
+    clientId: 'client-1', name: 'Muse', avatar: 'M', instructions: '', memory: '',
+    mainRoomId: 'main', createdAt: task.createdAt, updatedAt: task.createdAt,
+  });
+  return store;
+};
+
 describe('CodeAgentSessionService', () => {
+  it('stops a personal task cancelled after begin commits but before local registration', async () => {
+    const store = personalTaskStore();
+    const observability = createMemoryObservability();
+    const { service, sandboxService } = createService({ store, observability: observability.recorder });
+    const begin = store.beginCodeAgentTurn.bind(store);
+    store.beginCodeAgentTurn = async input => {
+      const started = await begin(input);
+      assert.equal(started.outcome, 'started');
+      store.rooms.set(input.roomId, { ...started.room, personalAgentTaskControl: 'cancelled' });
+      assert.equal((await service.interruptTurn(input.roomId, 'client-1')).success, false);
+      return started;
+    };
+
+    const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+    assert.deepEqual(sandboxService.startedRunnerCommands, []);
+    assert.match(result.error!, /interrupted by the user/);
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
+    assert.equal(store.roomLeases.size, 0);
+    assert.equal(observability.events.find(event => event.event === 'code_agent.turn.failed')?.errorCode, 'turn_interrupted');
+  });
+
+  it('interrupts a running personal task cancelled from another app on the next lease heartbeat', async () => {
+    const store = personalTaskStore();
+    const runner = new ControlBlockingRunner();
+    const remote = createService({ store }).service;
+    const { service, sandboxService } = createService({ store, runner });
+    const controls: string[] = [];
+    const receive = runner.receiveControl.bind(runner);
+    runner.receiveControl = async control => {
+      controls.push(control.type);
+      await receive(control);
+    };
+    sandboxService.startRunner = async input => createInterruptibleProcess(input, runner, true).process;
+    const originalSetInterval = global.setInterval;
+    let heartbeat!: () => void;
+    (global as any).setInterval = (callback: () => void) => {
+      heartbeat = callback;
+      return { unref() {} };
+    };
+    const active = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+    try {
+      await runner.started;
+      store.rooms.set('room-1', { ...store.rooms.get('room-1')!, personalAgentTaskControl: 'cancelled' });
+      assert.equal((await remote.interruptTurn('room-1', 'client-1')).success, false);
+      heartbeat();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(controls, ['interrupt']);
+      assert.match((await active).error!, /interrupted by the user/);
+      assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
+      assert.equal(store.roomLeases.size, 0);
+    } finally {
+      runner.release();
+      await active;
+      global.setInterval = originalSetInterval;
+    }
+  });
+
+  it('stops a personal task paused during sandbox preparation before dispatching the runner', async () => {
+    const store = personalTaskStore();
+    const profile = store.getPersonalAgentProfile.bind(store);
+    store.getPersonalAgentProfile = async clientId => {
+      store.rooms.set('room-1', { ...store.rooms.get('room-1')!, personalAgentTaskControl: 'paused' });
+      return profile(clientId);
+    };
+    const { service, sandboxService } = createService({ store });
+    const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+    assert.deepEqual(sandboxService.startedRunnerCommands, []);
+    assert.match(result.error!, /interrupted by the user/);
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
+    assert.equal(store.rooms.get('room-1')?.personalAgentTaskControl, 'paused');
+  });
+
+  it('acknowledges a personal task before runner completion and honors cancellation before the first heartbeat', async () => {
+    const store = personalTaskStore();
+    const runner = new ControlBlockingRunner();
+    const { service } = createService({ store, runner });
+    const acks: boolean[] = [];
+    const active = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel }, ack => acks.push(ack.success));
+    await runner.started;
+    const beforeCompletion = [...acks];
+    store.rooms.set('room-1', { ...store.rooms.get('room-1')!, personalAgentTaskControl: 'cancelled' });
+    runner.release();
+    const result = await active;
+    assert.deepEqual(beforeCompletion, [true]);
+    assert.deepEqual(acks, [true]);
+    assert.match(result.error!, /interrupted by the user/);
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
+  });
+
+  it('does not interrupt a completed personal task while its cleanup lease is still held', async () => {
+    const store = personalTaskStore();
+    const runner = new ControlBlockingRunner();
+    const { service } = createService({ store, runner });
+    const finish = store.finishCodeAgentTurn.bind(store);
+    let interrupted: boolean | undefined;
+    store.finishCodeAgentTurn = async input => {
+      const result = await finish(input);
+      if (store.roomLeases.has('room-1')) interrupted = (await service.interruptTurn('room-1', 'client-1')).success;
+      return result;
+    };
+    runner.release();
+    const result = await service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+    assert.equal(interrupted, false);
+    assert.equal(result.success, true);
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'complete');
+    assert.equal(store.roomLeases.size, 0);
+  });
+
   it('validates and saves a personal choice before acknowledging it, then sends its continuation to the runner',async()=>{
     const text='[OpenMuse choice] '+JSON.stringify({panelId:'panel',threadId:'room-1',candidateSetVersion:1,optionId:'plan'});
     const store=new MemoryCodeAgentStore(room({personalAgentOwnerId:'client-1',codeAgentBackend:'hermes-agent'}),[userMessage(text)]);
@@ -2291,6 +2409,7 @@ describe('CodeAgentSessionService', () => {
       });
       let terminalPersisted = false;
       let updatesAfterTerminal = 0;
+      let heartbeatRoomReads = 0;
       store.renewCodeAgentRoomLease = async (...args) => {
         renewCalls += 1;
         if (renewCalls === 1) {
@@ -2318,6 +2437,11 @@ describe('CodeAgentSessionService', () => {
       });
       const active = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
       await runner.waitForRuns(1);
+      const readRoom = store.getRoomById.bind(store);
+      store.getRoomById = async roomId => {
+        if (!terminalPersisted) heartbeatRoomReads += 1;
+        return readRoom(roomId);
+      };
 
       heartbeatCallback?.();
       await renewStarted;
@@ -2330,6 +2454,7 @@ describe('CodeAgentSessionService', () => {
       assert.equal(heartbeatCleared, true);
       assert.equal(terminalPersisted, true);
       assert.equal(updatesAfterTerminal, 0);
+      assert.equal(heartbeatRoomReads, 0);
       assert.equal(renewCalls, 5);
     } finally {
       (global as any).setInterval = originalSetInterval;

@@ -59,6 +59,11 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
       if (req.header('x-client-auth-token') === `${clientId}-token`) return true;
       res.status(401).json({ error: 'Invalid token' }); return false;
     },
+    cancelGoal: async (goal, expected, remove) => {
+      assert.equal(expected, goal.updatedAt);
+      if (remove) goals.delete(goal.id);
+      return {...goal, enabled: false};
+    },
     startGoal: async () => ({ room: { ...privateRoom, id: 'goal-task', personalAgentThreadKind: 'task' } }),
   });
   const server = app.listen(0); await new Promise<void>(resolve => server.once('listening', resolve));

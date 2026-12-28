@@ -3093,4 +3093,12 @@ export const POSTGRES_MIGRATIONS: PostgresMigration[] = [
       CREATE INDEX idx_room_messages_stream_owner ON room_messages (ai_stream_owner_id)
         WHERE status = 'streaming';`,
   },
+  {
+    id: '0062_personal_agent_round_continuations',
+    sql: `ALTER TABLE personal_agent_input_requests
+        ADD COLUMN continuation_pending BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN continuation_message_id TEXT;
+      CREATE INDEX personal_agent_pending_answers ON personal_agent_input_requests (client_id, room_id, turn_id)
+        WHERE continuation_pending;`,
+  },
 ];

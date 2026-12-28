@@ -15,7 +15,7 @@ const config = {clientId:'test-client',clientSecret:'synthetic-client-secret',en
 const scopes = ['gmail.readonly','gmail.send','calendar.events','calendar.events.readonly','calendar.calendarlist.readonly'].map(scope=>`https://www.googleapis.com/auth/${scope}`).join(' ');
 
 describe('personal Google durable account and review flows',{skip:!url},()=>{
-  let pool:PostgresPool,store:PostgresStore,auth:PersonalAgentGoogleAuth,service:PersonalAgentGoogleService;
+  let pool:PostgresPool,store:PostgresStore,auth:PersonalAgentGoogleAuth,service:PersonalAgentGoogleService,files:PersonalAgentFileService;
   let onRequest: (request:Request)=>Promise<Response>;
   const requests:Request[] = [];
   const fetcher:typeof fetch = async(input,init)=>{
@@ -37,11 +37,30 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     const result = await auth.connect(owner,true),state = new URL(result.url).searchParams.get('state')!;
     await auth.callback(state,'synthetic-code');return state;
   };
+  const approveDuring = async (action: { id: string; updatedAt: string }, path: string, change: () => Promise<unknown>) => {
+    let entered!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    onRequest = async request => {
+      if (new URL(request.url).pathname.endsWith(path)) { entered(); await barrier; }
+      return defaultRequest(request);
+    };
+    const deciding = service.decide(owner, action.id, action.updatedAt, 'approve');
+    try {
+      await Promise.race([waiting, deciding.then(() => assert.fail(`Expected a request to ${path}`))]);
+      await change();
+    } finally {
+      onRequest = defaultRequest;
+      release();
+    }
+    return deciding;
+  };
   before(async()=>{
     pool=createPostgresPool(url!,logger as any);store=new PostgresStore(pool,logger as any);await store.initializeSchema();
     for (const clientId of [owner,other]) {await store.createPasswordAccountForClient({clientId,accountId:clientId,now:new Date().toISOString()});await store.ensurePersonalAgentProfile(clientId);}
     onRequest=defaultRequest;auth=new PersonalAgentGoogleAuth(store as any,config,fetcher);
-    service=new PersonalAgentGoogleService(store as any,auth,new PersonalAgentFileService(store as any,{} as any,logger as any),fetcher);
+    files=new PersonalAgentFileService(store as any,{} as any,logger as any);
+    service=new PersonalAgentGoogleService(store as any,auth,files,fetcher);
   });
   after(async()=>{
     if (pool) {await pool.query('DELETE FROM rooms WHERE creator_id=ANY($1::text[])',[[owner,other]]);await pool.query('DELETE FROM accounts WHERE id=ANY($1::text[])',[[owner,other]]);await pool.end?.();}
@@ -172,10 +191,12 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     const pending = async () => (await store.readPersonalAgentPending(owner, { limit: 20, offset: 0 })).items.map(item => item.id);
     assert.deepEqual(await pending(), [review.id]);
     await assert.rejects(service.action(owner, expired.id), { status: 404 });
+    assert.equal(await store.claimPersonalGoogleAction(owner, expired.id, expired.updatedAt, 'executing'), null);
     await assert.rejects(service.action(owner, foreign.id), { status: 404 });
     await pool.query("UPDATE rooms SET personal_agent_task_control = 'paused' WHERE id = $1", [room.id]);
     assert.deepEqual(await pending(), []);
     await assert.rejects(service.action(owner, review.id), { status: 404 });
+    assert.equal(await store.claimPersonalGoogleAction(owner, review.id, review.updatedAt, 'executing'), null);
     await pool.query('UPDATE rooms SET personal_agent_task_control = NULL WHERE id = $1', [room.id]);
     await store.upsertRoomAgentTurn({ ...turn, status: 'cancelled' });
     assert.deepEqual(await pending(), []);
@@ -196,5 +217,103 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     await connect();
     assert.deepEqual(await pending(), []);
     await assert.rejects(service.action(owner, standalone.action.id), { status: 404 });
+  });
+
+  for (const phase of ['loading an attachment', 'reading profile', 'sending email'] as const) {
+    it(`cancels while ${phase} and preserves the actual dispatch outcome`, async t => {
+      await connect();
+      const room = await store.createPersonalAgentThread(owner, 'Cancel review');
+      const turnId = randomUUID(), now = new Date().toISOString();
+      await store.upsertRoomAgentTurn({ id: turnId, roomId: room.id, status: 'complete', startedAt: now,
+        backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now });
+      const cancel = () => store.controlPersonalAgentTask(owner, room.id, 'cancel', { id: randomUUID(), clientId: owner,
+        roomId: room.id, content: '', messageType: 'text', timestamp: now });
+      const withAttachment = phase === 'loading an attachment';
+      if (withAttachment) {
+        let reads = 0;
+        t.mock.method(files, 'get', async () => {
+          // The first read validates the proposal. The second prepares its actual send.
+          if (++reads === 2) await cancel();
+          return { file: { name: 'fake.pdf' }, body: Buffer.from('synthetic attachment') };
+        });
+      }
+      const { action } = await service.propose(owner, { kind: 'email.send', data: {
+        to: ['recipient@example.com'], subject: 'Cancelled task', body: 'Private', attachmentIds: withAttachment ? ['file'] : [],
+      } }, { roomId: room.id, turnId });
+      const sent = () => requests.filter(request => request.url.endsWith('/messages/send')).length;
+      const before = sent(), dispatched = phase === 'sending email';
+      const result = withAttachment ? await service.decide(owner, action.id, action.updatedAt, 'approve')
+        : await approveDuring(action, dispatched ? '/messages/send' : '/profile', cancel);
+      assert.equal(sent() - before, dispatched ? 1 : 0);
+      assert.equal(result.action.status, dispatched ? 'succeeded' : 'denied');
+      assert.equal(result.action.result, dispatched ? 'Gmail sent message · sent-1' : undefined);
+      assert.deepEqual(await service.action(owner, action.id), result);
+      await service.decide(owner, action.id, result.action.updatedAt, 'approve');
+      assert.equal(sent() - before, dispatched ? 1 : 0);
+    });
+  }
+
+  it('stops a calendar patch when the review expires while reading the event', async t => {
+    await connect();
+    const { action } = await service.propose(owner, { kind: 'calendar.update', data: {
+      eventId: event.id, title: 'Expired update', start: event.start.dateTime, end: event.end.dateTime,
+    } });
+    const before = requests.length;
+    const result = await approveDuring(action, '/events/event-1', async () => {
+      t.mock.method(Date, 'now', () => Date.parse(action.expiresAt));
+    });
+    assert.equal(requests.slice(before).some(request => request.method === 'PATCH'), false);
+    assert.equal(result.action.status, 'expired');
+  });
+
+  it('checks write scope again after loading Gmail profile', async t => {
+    await connect();
+    const tokens = (await auth.tokens(owner))!;
+    const { action } = await service.propose(owner, { kind: 'email.send', data: {
+      to: ['recipient@example.com'], subject: 'Permission changed', body: 'Private',
+    } });
+    const before = requests.length;
+    const result = await approveDuring(action, '/profile', async () => {
+      t.mock.method(auth, 'tokens', async () => ({ ...tokens, scopes: [] }));
+    });
+    assert.equal(requests.slice(before).some(request => request.method === 'POST'), false);
+    assert.equal(result.action.status, 'denied');
+    assert.match(String(result.action.error), /write access/);
+  });
+
+  it('does not dispatch or overwrite a review recovered by another request', async () => {
+    await connect();
+    const { action } = await service.propose(owner, { kind: 'email.send', data: {
+      to: ['recipient@example.com'], subject: 'Interrupted', body: 'Private',
+    } });
+    const before = requests.length;
+    await assert.rejects(approveDuring(action, '/profile', async () => {
+      const current = await store.readPersonalAgentReview(owner, action.id);
+      assert.ok(current);
+      await store.savePersonalGoogleRecord({ ...current, data: { ...current.data, status: 'outcome_unknown' } }, current.updatedAt);
+    }), { status: 409 });
+    assert.equal(requests.slice(before).some(request => request.method === 'POST'), false);
+    assert.equal((await service.action(owner, action.id)).action.status, 'outcome_unknown');
+  });
+
+  it('keeps the successful receipt when the local calendar cache fails', async t => {
+    await connect();
+    const { action } = await service.propose(owner, { kind: 'calendar.create', data: {
+      title: 'Created once', start: event.start.dateTime, end: event.end.dateTime,
+    } });
+    const save = store.savePersonalGoogleRecord.bind(store);
+    let attempted = false;
+    t.mock.method(store, 'savePersonalGoogleRecord', async (...args: Parameters<typeof save>) => {
+      if (args[0].kind === 'event') { attempted = true; throw Error('Cache unavailable'); }
+      return save(...args);
+    });
+    const before = requests.length;
+    const result = await service.decide(owner, action.id, action.updatedAt, 'approve');
+    assert.ok(attempted);
+    assert.equal(result.action.status, 'succeeded');
+    assert.equal(result.action.result, 'Google Calendar event · created-1');
+    assert.deepEqual(await service.action(owner, action.id), result);
+    await service.decide(owner, action.id, result.action.updatedAt, 'approve');
+    assert.equal(requests.slice(before).filter(request => request.method === 'POST').length, 1);
   });
 });

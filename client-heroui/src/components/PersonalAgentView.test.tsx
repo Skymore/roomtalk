@@ -317,6 +317,83 @@ describe('PersonalAgentView', () => {
     expect(api.delegatePersonalAgentTask).toHaveBeenCalledWith('client-1',{kind:'plan',title:'Plan: Morning brief',prompt:'Create a practical plan for this goal: Morning brief. Review my plan',goalId:'goal-1',input:{}});
   });
 
+  const openGoal = async () => {
+    const callbacks=props();
+    render(<PersonalAgentView {...callbacks}/>);
+    await screen.findByText('Muse');
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentGoals'}));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));});
+    return callbacks;
+  };
+
+  it('only cancels work after confirmation and still allows a fresh task on the retained goal', async () => {
+    const goal=snapshot.goals[0];
+    const saved={...goal,enabled:false,updatedAt:'2026-10-06T15:00:00Z'};
+    let finish!: (v:unknown)=>void;
+    api.cancelPersonalAgentGoal.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    api.delegatePersonalAgentTask.mockResolvedValue({room:snapshot.rooms[0]});
+    const callbacks=await openGoal();
+    const cancel=()=>fireEvent.click(screen.getByRole('button',{name:'personalAgentCancelWork'}));
+    cancel();
+    expect(screen.getByText('personalGoalExternalHint')).toBeTruthy();
+    expect(screen.getByText('personalGoalCancelHint')).toBeTruthy();
+    expect(screen.getByTestId('personal-goal-confirmation').textContent).toContain(goal.title);
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalBack'}));
+    expect(api.cancelPersonalAgentGoal).not.toHaveBeenCalled();
+    cancel();
+    const confirm=screen.getByRole('button',{name:'personalGoalConfirmCancel'});
+    fireEvent.click(confirm);fireEvent.click(confirm);
+    expect(api.cancelPersonalAgentGoal).toHaveBeenCalledTimes(1);
+    expect(api.cancelPersonalAgentGoal).toHaveBeenCalledWith('client-1',goal.id,goal.updatedAt);
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[saved]});
+    await act(async()=>finish({goal:saved,cancellationRequested:true}));
+    await screen.findByText('personalAgentPaused');
+    expect(callbacks.showSuccess).toHaveBeenCalledWith('personalAgentCancellationRequested');
+    expect(api.deletePersonalAgentGoal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalPlan'}));
+    await screen.findByTestId('source-task-detail');
+    expect(api.delegatePersonalAgentTask).toHaveBeenCalledWith('client-1',expect.objectContaining({goalId:goal.id}));
+  });
+
+  it('requires a new confirmation when the goal revision changes in another tab', async () => {
+    await openGoal();
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalDelete'}));
+    const latest={...snapshot.goals[0],title:'Revised goal',updatedAt:'2026-10-07T12:00:00Z'};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[latest]});
+    fireEvent.focus(window);
+    await screen.findByText('personalGoalChanged');
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalConfirmDelete'}));
+    expect(api.deletePersonalAgentGoal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalBack'}));
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalDelete'}));
+    expect(screen.getByTestId('personal-goal-confirmation').textContent).toContain(latest.title);
+    api.deletePersonalAgentGoal.mockResolvedValue({success:true});
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[]});
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalConfirmDelete'}));
+    await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.deletePersonalAgentGoal).toHaveBeenCalledWith('client-1',latest.id,latest.updatedAt);
+    expect(api.deletePersonalAgentGoal).toHaveBeenCalledTimes(1);
+    expect(api.cancelPersonalAgentGoal).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button',{name:'personalGoalOpen'})).toBeNull();
+  });
+
+  it('keeps the goal available after a failed delete and asks for review after a server conflict', async () => {
+    const callbacks=await openGoal();
+    api.deletePersonalAgentGoal.mockRejectedValueOnce(new Error('Connection lost'))
+      .mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}));
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalDelete'}));
+    expect(screen.getByText('personalGoalDeleteHint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalConfirmDelete'}));
+    await screen.findByText('Connection lost');
+    expect(api.deletePersonalAgentGoal).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalConfirmDelete'}));
+    await screen.findByText('personalGoalChanged');
+    expect(api.deletePersonalAgentGoal).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button',{name:'personalGoalConfirmDelete'})).toBeNull();
+    expect(screen.getByRole('button',{name:'personalGoalOpen'})).toBeTruthy();
+    expect(callbacks.showSuccess).not.toHaveBeenCalled();
+  });
+
   it('shows goal details on selection and preserves milestone progress when completed', async () => {
     const goal = { ...snapshot.goals[0], milestones: [{ id: 'm1', title: 'Read sources', done: false }], lastRun: { status: 'running' as const } };
     api.getPersonalAgent.mockResolvedValue({ ...snapshot, goals: [goal] });

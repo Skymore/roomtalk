@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {act, cleanup, fireEvent, render, screen, within} from '@testing-library/react';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
-import type {PersonalAgentTaskDetail} from '../utils/personalAgent';
+import type {PersonalAgentTaskDetail,PersonalGoogleAction} from '../utils/personalAgent';
 
 const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),controlPersonalAgentTask:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
@@ -15,11 +15,15 @@ vi.mock('./PersonalAgentBrowser',()=>({PersonalAgentBrowserControl:()=>null}));
 vi.mock('./PersonalAgentResults',()=>({PersonalAgentResults:()=> <div data-testid="saved-result">Saved plan file</div>}));
 
 const now='2026-10-07T12:00:00Z';
+const receipt = (status:string, id=status):PersonalGoogleAction => ({
+  id, status, sourceRoomId:'task',sourceTurnId:'run',kind:'email.send', title:'Email '+id, account:'owner@example.com',
+  data:{},createdAt:now,updatedAt:now,expiresAt:new Date(Date.now()+600000).toISOString(),
+});
 const searchResult={results:[{url:'https://example.com/resort',title:'Resort opening dates',excerpts:['December opening confirmed.']}],warnings:[],truncated:false};
 function detail():PersonalAgentTaskDetail {
   return {
     room:{id:'task',name:'December ski trip',creatorId:'owner',createdAt:now,personalAgentTaskStatus:'complete'},
-    task:{kind:'plan',prompt:'Give me ski trip options'},requests:[],actions:[],hasMore:false,
+    task:{kind:'plan',prompt:'Give me ski trip options'},requests:[],actions:[],hasMore:false,canRetry:false,
     turns:[{id:'run',roomId:'task',status:'complete',startedAt:now,updatedAt:now,backend:'codex-app-server',assistantName:'My Agent',finalMessageId:'answer'}],
     messages:[
       {id:'plan',roomId:'task',clientId:'owner',timestamp:now,messageType:'tool_call',toolName:'update_plan',toolArgs:{plan:[{step:'Compare resorts',status:'completed'}]},content:''},
@@ -40,7 +44,7 @@ describe('OpenMuse task detail layout',()=>{
     try {
       const empty: PersonalAgentTaskDetail = {
         room: { id: 'task', name: 'Side chat', creatorId: 'owner', createdAt: now, personalAgentThreadKind: 'task' },
-        turns: [], messages: [], requests: [], actions: [], hasMore: false,
+        turns: [], messages: [], requests: [], actions: [], hasMore: false, canRetry: false,
       };
       api.readPersonalAgentTask.mockResolvedValueOnce(empty).mockResolvedValueOnce({
         ...empty, room: { ...empty.room, personalAgentTaskStatus: 'queued' },
@@ -66,7 +70,7 @@ describe('OpenMuse task detail layout',()=>{
   it('keeps existing files accessible before the first task starts', async () => {
     api.readPersonalAgentTask.mockResolvedValueOnce({
       room: { id: 'task', name: 'Side chat', creatorId: 'owner', createdAt: now, personalAgentThreadKind: 'task' },
-      files: detail().files, turns: [], messages: [], requests: [], actions: [], hasMore: false,
+      files: detail().files, turns: [], messages: [], requests: [], actions: [], hasMore: false, canRetry: false,
     } satisfies PersonalAgentTaskDetail);
     open();
     expect(await screen.findByText('Ski trip.pdf')).toBeTruthy();
@@ -134,11 +138,70 @@ describe('OpenMuse task detail layout',()=>{
     expect(api.controlPersonalAgentTask).toHaveBeenCalledWith('owner','task','pause');
   });
   it('shows failed execution as an error instead of a completed result, while retaining retry',async()=>{
-    const data=detail();data.room.personalAgentTaskStatus='error';data.turns[0].status='error';data.messages.at(-1)!.content='Could not save the result';
+    const data=detail();data.room.personalAgentTaskStatus='error';data.canRetry=true;data.turns[0].status='error';data.messages.at(-1)!.content='Could not save the result';
     api.readPersonalAgentTask.mockResolvedValue(data);open();
     const failure=await screen.findByRole('alert');expect(failure.textContent).toBe('Could not save the result');
     expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
-    expect(screen.getByRole('button',{name:'personalTaskRetry'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'personalTaskRetry'}));
+    expect(api.controlPersonalAgentTask).toHaveBeenCalledWith('owner','task','retry');
+  });
+  it('shows each external result with the correct account and never replays a mixed outcome',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='error';
+    data.canRetry=false;
+    data.actions=[
+      {...receipt('succeeded'),result:'Sent message 123'},
+      {...receipt('denied')},
+      {...receipt('failed'),error:'Account permission expired'},
+      {...receipt('outcome_unknown'),kind:'calendar.create',title:'Calendar invitation',error:'Disconnected during update'},
+    ];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByText('personalTaskCheckBeforeRestart');
+    expect(screen.getAllByTestId('personal-action-receipt')).toHaveLength(4);
+    expect(screen.getAllByText(/owner@example.com/)).toHaveLength(4);
+    for(const text of ['Sent message 123','personalGoogleAction_denied','Account permission expired','Disconnected during update','personalTaskCheckSent','personalTaskCheckCalendar']){
+      expect(screen.getByText(text)).toBeTruthy();
+    }
+    expect(screen.queryByRole('button',{name:'personalTaskRetry'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalTaskReviewAction'})).toBeNull();
+    expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
+    expect(within(screen.getByTestId('personal-task-timeline')).getByText(/personalAgentTaskFailed/)).toBeTruthy();
+    expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+  });
+  it('keeps earlier receipts read-only and does not block retry for a separate later failure',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='error';
+    data.canRetry=true;
+    data.actions=[{...receipt('outcome_unknown'),sourceTurnId:'earlier'}, {...receipt('awaiting_review'),sourceTurnId:'earlier'}];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByRole('button',{name:'personalTaskRetry'});
+    expect(screen.getByText('personalTaskCheckSent').closest('details')?.open).toBe(false);
+    expect(screen.queryByText('personalTaskCheckBeforeRestart')).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalTaskReviewAction'})).toBeNull();
+  });
+  it.each(['paused','cancelled'] as const)('disables approvals and keeps confirmed results on %s tasks',async status=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus=status;
+    data.actions=[receipt('awaiting_review'),{...receipt('succeeded'),result:'Sent at 12:00'}];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByText('Sent at 12:00');
+    expect(screen.queryByRole('button',{name:'personalTaskReviewAction'})).toBeNull();
+    expect(Boolean(screen.queryByText('personalTaskResumeReview'))).toBe(status==='paused');
+    expect(Boolean(screen.queryByText('personalTaskCheckSent'))).toBe(status==='cancelled');
+  });
+  it('only offers current, unexpired approvals and keeps all visible receipts distinct',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_review';
+    data.actions=[receipt('executing'),receipt('awaiting_review','today'),{...receipt('awaiting_review','yesterday'),expiresAt:now}];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByText('personalGoogleAction_expired');
+    const approve=screen.getByRole('button',{name:'personalTaskReviewAction'});
+    expect(approve.closest('article')?.textContent).toContain('Email today');
+    expect(screen.getByText('personalGoogleAction_executing')).toBeTruthy();
   });
   it('does not present a request for missing information as a completed outcome',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='waiting_input';data.messages.at(-1)!.content='Which departure city should I use?';
@@ -152,7 +215,7 @@ describe('OpenMuse task detail layout',()=>{
     const data=detail();
     data.room.personalAgentTaskStatus='waiting_input';
     data.turns=Array.from({length:150},(_,index)=>({...data.turns[0],id:String(index)}));
-    data.requests=[{id:'question',roomId:'task',turnId:'12',question:'Airport?',fields:[],createdAt:now}];
+    data.requests=[{id:'question',roomId:'task',turnId:'149',question:'Airport?',fields:[],createdAt:now}];
     api.readPersonalAgentTask.mockResolvedValue(data);
     render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
     await screen.findByText('Airport?');

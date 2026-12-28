@@ -37,7 +37,7 @@ export interface PersonalAgentRouteOptions {
   getClientId: (req: Request) => string | null;
   authorizeClientRequest: (req: Request, res: Response, clientId: string, endpoint: string) => Promise<boolean>;
   reviewDecided?:()=>Promise<void>;
-  cancelGoal?: (goal: PersonalAgentGoal, expectedUpdatedAt?: string) => Promise<PersonalAgentGoal>;
+  cancelGoal?: (goal: PersonalAgentGoal, expectedUpdatedAt?: string, remove?: boolean) => Promise<PersonalAgentGoal>;
   startGoal?: (goal: PersonalAgentGoal) => Promise<{ room: Room } | { roomId: string }>;
 }
 
@@ -371,8 +371,8 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     if (req.body?.expectedUpdatedAt !== undefined && req.body.expectedUpdatedAt !== goal.updatedAt) {
       throw new PersonalAgentGoalConflictError('Goal changed. Refresh before deleting.');
     }
-    const paused = options.cancelGoal ? await options.cancelGoal(goal, goal.updatedAt) : goal;
-    if (!await store.deletePersonalAgentGoal!(profile.clientId, goal.id, paused.updatedAt)) throw new PersonalAgentGoalConflictError('Goal changed before deletion. Refresh and try again.');
+    if (!options.cancelGoal) return res.status(503).json({ error: 'Personal agent cancellation is unavailable' });
+    await options.cancelGoal(goal, goal.updatedAt, true);
     return res.json({ success: true });
   }));
 

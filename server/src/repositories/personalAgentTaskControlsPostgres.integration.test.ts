@@ -84,7 +84,7 @@ test('pending questions include the main chat, side chats, delegated work and go
     assert.equal(selected.requests.filter(item => item.id === id).length, 1);
     await assert.rejects(service.detail(owner, side.id, undefined, id), { statusCode: 404 });
     await assert.rejects(service.detail('other', mainRoomId, undefined, id), { statusCode: 404 });
-    await store.answerPersonalAgentInputRequest(owner, id, { text: 'Answered', fields: {} });
+    await store.answerPersonalAgentInputRequest(owner, id, { text: 'Answered', fields: {} }, scheduler.createQueuedMessage(owner, mainRoomId, ''));
     assert.equal((await pending()).total, 103);
     await pool.query("UPDATE rooms SET personal_agent_task_control = 'paused' WHERE id = $1", [mainRoomId]);
     await pool.query("UPDATE rooms SET personal_agent_task_control = 'cancelled' WHERE id = $1", [delegated.id]);
@@ -222,11 +222,11 @@ test('review outcomes recover into one durable task continuation and stay held w
     await store.savePersonalGoogleRecord(record);
     const scheduler=new PersonalAgentScheduler(store as any,{resumeQueuedTurns:async()=>{}},logger as any,{selectedModel:{id:'gpt-5',apiModel:'gpt-5',provider:'openai',label:'GPT',description:''}});
     await pool.query("UPDATE rooms SET personal_agent_task_control='paused' WHERE id=$1",[room.id]);
-    assert.equal((await store.readPersonalAgentReviewContinuations()).some(item=>item.id===record.id),false);
+    assert.equal((await store.readReadyPersonalAgentRounds()).some(item=>item.turnId===turnId),false);
     await pool.query('UPDATE rooms SET personal_agent_task_control=NULL WHERE id=$1',[room.id]);
-    const candidates=(await store.readPersonalAgentReviewContinuations()).filter(item=>item.id===record.id);assert.equal(candidates.length,1);
+    const candidates=(await store.readReadyPersonalAgentRounds()).filter(item=>item.turnId===turnId);assert.equal(candidates.length,1);
     const messages=Array.from({length:2},()=>scheduler.createQueuedMessage(owner,room.id,'Continue with actual reviewed receipt'));
-    const saved=await Promise.all(messages.map(message=>store.continuePersonalAgentReview(candidates[0],message)));
+    const saved=await Promise.all(messages.map(message=>store.continuePersonalAgentRound(candidates[0],message)));
     assert.equal(saved.filter(Boolean).length,1);
     assert.equal((await store.readMessagesByRoom(room.id)).length,1);
     await scheduler.tick();assert.equal((await store.readMessagesByRoom(room.id)).length,1);
@@ -238,19 +238,41 @@ test('task outcomes publish the source input/review notification and append comp
   const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`outcome-${randomUUID()}`;
   try{
     await store.initializeSchema();await store.createPasswordAccountForClient({clientId:owner,accountId:owner,now:new Date().toISOString()});await store.ensurePersonalAgentProfile(owner);
-    for(const mode of ['input','review','fast-review','done'] as const){
+    for(const mode of ['input','fast-input','review','fast-review','cancelled-goal','done'] as const){
       const room=await store.createPersonalAgentThread(owner,`Source ${mode}`),now=new Date().toISOString(),turnId=randomUUID(),messageId=randomUUID(),goalId=randomUUID();
       await store.savePersonalAgentGoal({id:goalId,clientId:owner,title:'Source outcome goal',category:'Personal',prompt:'',schedule:'manual',time:'09:00',timezone:'UTC',enabled:true,milestones:[],createdAt:now,updatedAt:now});
       await pool.query('UPDATE rooms SET personal_agent_goal_id=$2 WHERE id=$1',[room.id,goalId]);
       const placeholder={id:messageId,roomId:room.id,clientId:'ai_assistant',content:'',timestamp:now,messageType:'ai' as const,status:'streaming' as const,turnId,aiStreamOwnerId:'outcome-test',aiStreamFence:0};
       const started=await store.beginCodeAgentTurn({roomId:room.id,turn:{id:turnId,roomId:room.id,status:'running',startedAt:now,backend:'codex-app-server',assistantName:'Agent',updatedAt:now},placeholder,ownerId:'outcome-worker',now,leaseTtlMs:60000});
       assert.equal(started.outcome,'started');if(started.outcome!=='started')throw Error('Expected actual owner turn');
-      if(mode==='input')assert.ok(await store.savePersonalAgentInputRequest({id:randomUUID(),clientId:owner,roomId:room.id,turnId,question:'Provide the missing confirmed name',fields:[],createdAt:now}));
+      if (mode === 'input' || mode === 'fast-input') {
+        const request = await store.savePersonalAgentInputRequest({
+          id: randomUUID(), clientId: owner, roomId: room.id, turnId, question: 'Provide the missing confirmed name', fields: [], createdAt: now,
+        });
+        assert.ok(request);
+        if (mode === 'fast-input') {
+          const scheduler = new PersonalAgentScheduler(store as any, { resumeQueuedTurns: async () => {} }, logger as any, {
+            selectedModel: { id: 'gpt-5', apiModel: 'gpt-5', provider: 'openai', label: 'GPT', description: '' },
+          });
+          const answer = await store.answerPersonalAgentInputRequest(owner, request.id, { text: 'Confirmed', fields: {} },
+            scheduler.createQueuedMessage(owner, room.id, ''));
+          assert.ok(answer);
+          assert.equal(answer.outcome, null);
+        }
+      }
+      if (mode === 'cancelled-goal') {
+        const active = (await store.readPersonalAgentGoals(owner)).find(goal => goal.id === goalId)!;
+        await store.stopPersonalAgentGoal(owner, goalId, active.updatedAt, false);
+        assert.equal((await store.getRoomById(room.id))!.personalAgentTaskControl, 'cancelled');
+      }
       if(mode==='review' || mode==='fast-review')await store.savePersonalGoogleRecord({clientId:owner,kind:'action',id:randomUUID(),data:{sourceRoomId:room.id,sourceTurnId:turnId,status:mode==='fast-review'?'succeeded':'awaiting_review'},updatedAt:now});
       const terminal={claim:{roomId:room.id,turnId,ownerId:started.lease.ownerId,fence:started.lease.fence},outcome:'complete' as const,completedAt:new Date().toISOString(),finalMessageId:messageId,message:{...placeholder,content:'Persisted outcome',status:'complete' as const},expectedMessageOwnership:{ownerId:'outcome-test',fence:0}};
       assert.equal((await store.finishCodeAgentTurn(terminal)).outcome,'applied');
       const notice=(await store.readPersonalAgentNotification(owner,`task:${messageId}`))!;
-      if(mode==='fast-review'){
+      if (mode === 'cancelled-goal') {
+        assert.equal(notice, null);
+        assert.equal((await new PersonalAgentTaskService(store as any).detail(owner, room.id)).room.personalAgentTaskStatus, 'cancelled');
+      } else if(mode==='fast-review' || mode==='fast-input'){
         assert.equal(notice,null);
         assert.equal((await store.readPersonalAgentRooms(owner)).find(item=>item.id===room.id)!.personalAgentTaskStatus,'queued');
         assert.equal((await new PersonalAgentTaskService(store as any).detail(owner,room.id)).room.personalAgentTaskStatus,'queued');
@@ -285,7 +307,9 @@ test('explicit resume preserves pending input after the native turn was interrup
     const failed=await store.createPersonalAgentThread(owner,'Failed review'),failedTurn=randomUUID();
     await store.upsertRoomAgentTurn({...turn,id:failedTurn,roomId:failed.id,status:'complete'});
     const action={clientId:owner,kind:'action' as const,id:randomUUID(),data:{sourceRoomId:failed.id,sourceTurnId:failedTurn,status:'denied'},updatedAt:now};await store.savePersonalGoogleRecord(action);
-    assert.equal(await store.continuePersonalAgentReview(action,scheduler.createQueuedMessage(owner,failed.id,'Must not rerun a denied action')),null);
+    const outcome = await store.continuePersonalAgentRound({ clientId: owner, roomId: failed.id, turnId: failedTurn },
+      scheduler.createQueuedMessage(owner, failed.id, 'Must not rerun a denied action'));
+    assert.ok(outcome && 'notification' in outcome);
     assert.equal((await service.detail(owner,failed.id)).room.personalAgentTaskStatus,'error');
     assert.equal((await store.readMessagesByRoom(failed.id)).length,0);
     await assert.rejects(service.control(owner,failed.id,{action:'retry'}),/reviewed action/);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { RoomStore,PersonalAgentTaskControlError } from '../repositories/store';
-import { PersonalAgentInputRequest,Message,Room } from '../types';
+import { RoomStore, PersonalAgentRoundInput, PersonalAgentTaskControlError } from '../repositories/store';
+import { PersonalAgentInputRequest, PersonalAgentNotification, Message, Room } from '../types';
 import { z } from 'openmuse-zod';
 import { analyzeSpending } from './personalAgentFinance';
 import { PersonalAgentTrackingService,personalWatchMetadata } from './personalAgentTracking';
@@ -10,9 +10,9 @@ import { PersonalAgentGoogleService } from './personalAgentGoogle';
 const delegationSchema=z.object({kind:z.enum(['plan','document','finance','agent']).default('agent'),title:z.string().trim().min(1).max(160).optional(),goalId:z.string().min(1).max(100).optional(),prompt:z.string().trim().min(1).max(12000),input:z.object({csv:z.string().max(500000).optional(),messageId:z.string().max(1024).optional()}).default({})});
 export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task';
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
-const metadata=({clientId:_owner,...request}:PersonalAgentInputRequest)=>request;
+const metadata = ({ clientId: _owner, continuationPending: _pending, ...request }: PersonalAgentRoundInput) => request;
 export class PersonalAgentTaskService {
-  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;interrupt?:(roomId:string,clientId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'control'>}){}
+  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'control'>}){}
   private async room(clientId:string,roomId:string){
     const room=await this.store.getRoomById(roomId);
     if(!room || room.creatorId!==clientId || room.personalAgentOwnerId!==clientId)throw new PersonalAgentTaskError('Task not found',404);
@@ -47,33 +47,41 @@ export class PersonalAgentTaskService {
       room.personalAgentTaskKind='monitor';
       room.personalAgentTaskStatus=watch.status==='active'?'scheduled':watch.status==='paused'?'paused':'cancelled';
       room.personalAgentTaskSummary=watch.error || watch.lastText?.slice(0,1000);
-      return {room,task:{kind:'monitor' as const,prompt:`Watch ${watch.url}. ${watch.condition==='change'?'Notify me when it changes.':watch.condition==='contains'?`Notify me when it contains “${watch.value}”.`:`Notify me when the price is below $${watch.value}.`}`},watch:personalWatchMetadata(watch),turns:[],messages:[],requests:[],actions:[],files:[],browsers:[],hasMore:false};
+      return {room,canRetry:false,task:{kind:'monitor' as const,prompt:`Watch ${watch.url}. ${watch.condition==='change'?'Notify me when it changes.':watch.condition==='contains'?`Notify me when it contains “${watch.value}”.`:`Notify me when the price is below $${watch.value}.`}`},watch:personalWatchMetadata(watch),turns:[],messages:[],requests:[],actions:[],files:[],browsers:[],hasMore:false};
     }
-    const [turns,page,requests,task,actions,files,observations]=await Promise.all([this.store.readRoomAgentTurns!(roomId),this.store.readMessagePageByRoom(roomId,{limit:100,...(beforeMessageId?{beforeMessageId:beforeMessageId as string}:{})}),this.store.readPersonalAgentInputRequests!(clientId,roomId),this.store.readPersonalAgentTask?.(clientId,roomId),this.store.readPersonalGoogleRecords!(clientId,'action'),this.store.readPersonalAgentFiles!(clientId,{roomId,limit:100}),this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,limit:100})]);
-    if(requestId && !requests.some(request=>request.id===requestId)){
-      const selected=await this.store.readPersonalAgentInputRequest!(clientId,roomId,requestId);
-      if(!selected)throw new PersonalAgentTaskError('Input request not found',404);
-      requests.unshift(selected);
+    const [turns,page,requests,task,actions,files,observations]=await Promise.all([this.store.readRoomAgentTurns!(roomId),this.store.readMessagePageByRoom(roomId,{limit:100,...(beforeMessageId?{beforeMessageId:beforeMessageId as string}:{})}),this.store.readPersonalAgentInputRequests!(clientId,roomId),this.store.readPersonalAgentTask?.(clientId,roomId),this.store.readPersonalAgentTaskReviews!(clientId,roomId),this.store.readPersonalAgentFiles!(clientId,{roomId,limit:100}),this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,limit:100})]);
+    const latest = turns.at(-1);
+    const validTurn = latest && (latest.status === 'running' || latest.status === 'complete'
+      || (latest.status === 'cancelled' && room.personalAgentResumedTurnId === latest.id));
+    const visible = (request: PersonalAgentInputRequest) => request.answeredAt || (validTurn && latest.id === request.turnId);
+    const currentRequests = requests.filter(visible);
+    if (requestId && !currentRequests.some(request => request.id === requestId)) {
+      const selected = await this.store.readPersonalAgentInputRequest!(clientId, roomId, requestId);
+      if (!selected || !visible(selected)) throw new PersonalAgentTaskError('Input request not found', 404);
+      currentRequests.unshift(selected);
     }
     const sessionIds=[...new Set(observations.observations.flatMap(visit=>visit.sessionId?[visit.sessionId]:[]))];
     const sessions=await Promise.all(sessionIds.map(id=>this.store.getPersonalAgentBrowserSession!(clientId,id)));
     const browsers=sessions.flatMap(session=>session?[personalBrowserMetadata(session)]:[]);
     const plan=page.messages.filter(message=>message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan;
     if(plan)room.personalAgentTaskPlan=plan as Room['personalAgentTaskPlan'];
-    const latest=turns[turns.length-1];
     const queued=page.messages.some(message=>message.codeAgentQueuedInput?.state==='queued' || message.codeAgentQueuedInput?.state==='starting');
     const reviews=actions.filter(action=>action.data.sourceRoomId===roomId && action.data.sourceTurnId===latest?.id);
     const waitingReview=reviews.some(action=>['awaiting_review','executing'].includes(String(action.data.status)));
-    const pendingOutcome=reviews.some(action=>!action.data.taskContinuationMessageId && !action.data.taskOutcomeRecorded);
+    const failedReview = reviews.some(action => ['denied', 'failed', 'expired', 'outcome_unknown'].includes(String(action.data.status)));
+    const pendingOutcome = currentRequests.some(item => item.turnId === latest?.id && item.continuationPending)
+      || reviews.some(action => !action.data.taskContinuationMessageId && !action.data.taskOutcomeRecorded);
     if(room.personalAgentTaskControl)room.personalAgentTaskStatus=room.personalAgentTaskControl;
     else if(latest?.status==='running')room.personalAgentTaskStatus='running';
     else if(queued)room.personalAgentTaskStatus='queued';
     else if(latest?.status==='error' || (latest?.status==='cancelled' && room.personalAgentResumedTurnId!==latest.id))room.personalAgentTaskStatus=latest.status;
-    else if(requests.some(request=>!request.answeredAt))room.personalAgentTaskStatus='waiting_input';
+    else if(currentRequests.some(request=>!request.answeredAt))room.personalAgentTaskStatus='waiting_input';
     else if(waitingReview)room.personalAgentTaskStatus='waiting_review';
+    else if(failedReview)room.personalAgentTaskStatus='error';
     else if(pendingOutcome)room.personalAgentTaskStatus='queued';
     else room.personalAgentTaskStatus=latest?.status || (task || room.personalAgentGoalId ? 'queued' : undefined);
-    return {room,task,turns,files:files.files.map(personalFileMetadata),browsers,messages:page.messages,hasMore:page.hasMore,requests:requests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
+    const canRetry = room.personalAgentTaskStatus === 'error' && !reviews.length;
+    return {room,canRetry,task,turns,files:files.files.map(personalFileMetadata),browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
   }
   async pauseGoal(goal:import('../types').PersonalAgentGoal){
     if(goal.enabled || goal.completedAt)return;
@@ -122,24 +130,26 @@ export class PersonalAgentTaskService {
   }
   async answer(clientId:string,roomId:string,id:string,input:Record<string,unknown>){
     const room=await this.room(clientId,roomId);
-    if(room.personalAgentTaskControl)throw new PersonalAgentTaskError('Resume the task before continuing. Cancelled tasks cannot continue.',409);
-    const turns=await this.store.readRoomAgentTurns!(roomId);
-    if(turns[turns.length-1]?.status==='cancelled' && room.personalAgentResumedTurnId!==turns[turns.length-1]?.id)throw new PersonalAgentTaskError('Cancelled tasks cannot continue',409);
     const request=await this.store.readPersonalAgentInputRequest!(clientId,roomId,id);
     if(!request)throw new PersonalAgentTaskError('Input request not found',404);
+    if (request.answeredAt) return { request: metadata(request) };
+    if(room.personalAgentTaskControl)throw new PersonalAgentTaskError('Resume the task before continuing. Cancelled tasks cannot continue.',409);
+    const latest = (await this.store.readRoomAgentTurns!(roomId)).at(-1);
+    if (latest?.status === 'cancelled' && room.personalAgentResumedTurnId !== latest.id) throw new PersonalAgentTaskError('Cancelled tasks cannot continue',409);
+    if (!latest || latest.id !== request.turnId || latest.status === 'error') throw new PersonalAgentTaskError('This input request changed',409);
     const text=input.text ?? '',fields=input.fields ?? {};
     if(typeof text!=='string' || text.length>16000 || !fields || typeof fields!=='object' || Array.isArray(fields))throw new RangeError('Invalid input answer');
     const values=fields as Record<string,unknown>;
     if(Object.keys(values).some(name=>!request.fields.some(field=>field.name===name)))throw new RangeError('Unknown requested field');
     for(const field of request.fields)if(field.type==='checkbox' ? typeof values[field.name]!=='boolean' : typeof values[field.name]!=='string' || !(values[field.name] as string).trim() || (values[field.name] as string).length>10000)throw new RangeError(`Provide ${field.name}`);
     if(!request.fields.length && !text.trim())throw new RangeError('Provide your answer');
-    if(request.answeredAt)return {request:metadata(request)};
+
     if(!this.continuation)throw new PersonalAgentTaskError('Task continuation is unavailable',503);
-    const content=`${request.question}\n${text}\n${JSON.stringify(values)}`;
-    const message=this.continuation.create(clientId,roomId,content);
+    const message=this.continuation.create(clientId,roomId,'');
     const saved=await this.store.answerPersonalAgentInputRequest!(clientId,id,{text,fields:values as Record<string,string|boolean>},message);
     if(!saved)throw new PersonalAgentTaskError('This input request changed',409);
-    await this.continuation.wake(await this.room(clientId,roomId));
-    return {request:metadata(saved)};
+    if (saved.outcome && 'room' in saved.outcome) await this.continuation.wake(saved.outcome.room);
+    if (saved.outcome && 'notification' in saved.outcome) await this.continuation.onNotification?.(saved.outcome.notification);
+    return {request:metadata(saved.request)};
   }
 }

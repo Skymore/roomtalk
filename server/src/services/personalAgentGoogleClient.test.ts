@@ -616,6 +616,17 @@ test("network failures and 5xx write responses produce outcome_unknown without r
   assert.equal(deletes, 1);
 });
 
+test("checks the review after the last token read and before dispatching a write", async () => {
+  const steps: string[] = [];
+  const client = new GoogleClient({
+    getAccessToken: async () => { steps.push("token"); return "synthetic-token"; },
+    beforeWrite: async () => { steps.push("review"); throw new Error("Review cancelled"); },
+    fetch: async (_input, init) => { steps.push(init!.method!); return json(eventResponse); },
+  });
+  await assert.rejects(client.deleteEvent("primary", "event-1"), /Review cancelled/);
+  assert.deepEqual(steps, ["token", "GET", "token", "review"]);
+});
+
 test("credential failures before dispatch and explicit 4xx writes remain definite failures", async () => {
   const client = new GoogleClient({
     getAccessToken: async () => {
