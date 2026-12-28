@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -80,6 +80,17 @@ describe('personalAgent API', () => {
     await updatePersonalAgentThread('client-1', 'task/1', { archived: true });
     expect(fetchMock.mock.calls[3][0]).toContain('/api/personal-agent/threads/task%2F1');
     expect(fetchMock.mock.calls[3][1]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ clientId: 'client-1', archived: true }) });
+  });
+
+  it('distinguishes a locally disconnected Google grant from an ordinary gateway error', async () => {
+    const code = 'google_revocation_unconfirmed';
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ error: 'Revoke failed', code }, { status: 502 }))
+      .mockResolvedValueOnce(new Response('Bad gateway', { status: 502 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const disconnect = () => personalGoogleRequest('owner', '/google/disconnect', 'POST', { expectedConnectionId: 'grant' });
+    await expect(disconnect()).rejects.toMatchObject({ status: 502, code });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ clientId: 'owner', expectedConnectionId: 'grant' });
+    await expect(disconnect()).rejects.toMatchObject({ status: 502, code: undefined });
   });
 
   it('preserves an account sign-in error status for the guest UI', async () => {

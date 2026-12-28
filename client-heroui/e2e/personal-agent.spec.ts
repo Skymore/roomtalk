@@ -1018,7 +1018,7 @@ test('keeps one app entry, searches all tools and opens connected apps directly 
   await page.setViewportSize({width:390,height:844});
   await seedClient(context,uniqueName('apps-ui-owner'));
   let connected=false;
-  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected,account:connected?'owner@example.com':undefined,canSend:false,canEditCalendar:false}}));
+  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected,connectionId:connected?'current':undefined,account:connected?'owner@example.com':undefined,canSend:false,canEditCalendar:false}}));
   await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{mail:[]}}));
   await page.route('**/api/personal-agent/calendars',route=>route.fulfill({json:{calendars:[]}}));
   await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({json:{events:[]}}));
@@ -1087,11 +1087,63 @@ test('keeps one app entry, searches all tools and opens connected apps directly 
   await page.screenshot({path:'/tmp/roomtalk-apps-fixed-mobile.png',fullPage:true});
 });
 
+test('disconnects only the displayed Google grant and keeps revocation warnings inside the dialog', async ({page}) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({width:320, height:568});
+  let grant: string | undefined = 'first';
+  const attempts: string[] = [];
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/personal-agent/google', route => route.fulfill({json:{
+    configured:true, connected:!!grant, account:grant ? 'same@example.com' : undefined,
+    connectionId:grant, canSend:grant === 'second', canEditCalendar:grant === 'second',
+  }}));
+  await page.route('**/api/personal-agent/google/disconnect', async route => {
+    attempts.push(route.request().postDataJSON().expectedConnectionId);
+    if (attempts.length === 1) {
+      await hold;
+      grant = 'second';
+      return route.fulfill({status:409, json:{error:'Changed'}});
+    }
+    grant = undefined;
+    return route.fulfill({status:502, json:{error:'Unconfirmed', code:'google_revocation_unconfirmed'}});
+  });
+  await signInToPersonalAgent(page);
+  await page.getByRole('button',{name:'Apps',exact:true}).click();
+  await page.getByRole('button',{name:'Manage connection: Gmail',exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  const disconnect = dialog.getByRole('button',{name:'Disconnect Google',exact:true});
+  const enable = dialog.getByRole('button',{name:'Enable sending & editing',exact:true});
+  await expect(enable).toBeVisible();
+  try {
+    await disconnect.focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => attempts).toEqual(['first']);
+    await expect(disconnect).toBeDisabled();
+  } finally { release(); }
+  await expect(dialog.getByRole('alert')).toContainText(/connection changed/i);
+  await expect(dialog.getByText('same@example.com',{exact:true})).toBeVisible();
+  await expect(enable).toHaveCount(0);
+  await expect(disconnect).toBeEnabled();
+  expect(attempts).toEqual(['first']);
+  await disconnect.click();
+  await expect(dialog.getByRole('alert')).toContainText(/revocation/i);
+  await expect(dialog.getByRole('button',{name:'Connect Google',exact:true})).toBeVisible();
+  await expect(disconnect).toHaveCount(0);
+  await expect(dialog.getByText('same@example.com')).toHaveCount(0);
+  expect(attempts).toEqual(['first','second']);
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Gmail Connect',exact:true})).toBeFocused();
+});
+
 test('ports OpenMuse mail/thread/review UI with Google response fixtures and persists real drafts', async ({page,context,request})=>{
   test.setTimeout(90000);
   const clientId = await seedClient(context,uniqueName('google-ui-owner'));
   const message = {id:'message-1',threadId:'thread-1',from:'sender@example.com',sender:'Sender',to:['owner@example.com'],subject:'Complete conversation',body:'The first actual fixture message.',date:'2026-10-06T10:00:00Z',unread:true,label:'Inbox',attachments:[]};
-  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,account:'owner@example.com',canSend:true,canEditCalendar:true}}));
+  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,connectionId:'current',account:'owner@example.com',canSend:true,canEditCalendar:true}}));
   await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{mail:[message]}}));
   await page.route('**/api/personal-agent/mail/threads/thread-1',route=>route.fulfill({json:{mail:[message,{...message,id:'message-2',sender:'You',from:'owner@example.com',body:'A second message outside the inbox.',date:'2026-10-06T11:00:00Z'}]}}));
   let proposed:Record<string,unknown> | undefined;
@@ -1231,7 +1283,7 @@ test('ports calendar zone-aware editing and read-only choices with explicit Goog
   test.setTimeout(90000);
   await seedClient(context,uniqueName('calendar-ui-owner'));
   const event={id:'event-1',calendarId:'primary',title:'Calendar zone meeting',start:'2026-10-06T13:00:00-04:00',end:'2026-10-06T14:00:00-04:00',allDay:false,timeZone:'America/New_York',location:'Studio',description:'Confirmed fixture event',attendees:[]};
-  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,account:'owner@example.com',canSend:true,canEditCalendar:true}}));
+  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,connectionId:'current',account:'owner@example.com',canSend:true,canEditCalendar:true}}));
   await page.route('**/api/personal-agent/calendars',route=>route.fulfill({json:{calendars:[{id:'primary',name:'Work calendar',timeZone:'America/New_York',accessRole:'writer'},{id:'readonly',name:'Shared read only',timeZone:'UTC',accessRole:'reader'}]}}));
   await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({json:{events:[event,{...event,id:'overlap',title:'Confirmed neighbor',start:'2026-10-06T14:00:00-04:00',end:'2026-10-06T15:00:00-04:00'}]}}));
   let proposal:Record<string,unknown> | undefined;
@@ -1705,7 +1757,7 @@ const seedReview = async (clientId: string, source?: {sourceRoomId: string; sour
   const title = 'Review lunch invitation';
   const now = new Date().toISOString();
   try {
-    await store.rotatePersonalGoogleCredential(clientId, generation, false);
+    await store.rotatePersonalGoogleCredential(clientId, generation);
     expect(await store.savePersonalGoogleCredential({clientId, generation, connectionId}, generation)).toBe(true);
     await store.savePersonalGoogleRecord({
       clientId, kind: 'action', id, connectionId, updatedAt: now,

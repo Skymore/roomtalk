@@ -835,7 +835,8 @@ export interface DurableRoomStore {
   savePersonalAgentBrowser?(session: PersonalAgentBrowserSession, leaseTurnId: string, observation?: PersonalAgentBrowserObservation): Promise<boolean>;
   readPersonalAgentBrowserObservations?(clientId: string, options: { roomId?: string; turnId?: string; id?: string; limit?: number; offset?: number }): Promise<{ observations: PersonalAgentBrowserObservation[]; total: number }>;
   readPersonalGoogleCredential?(clientId: string): Promise<PersonalGoogleCredential | null>;
-  rotatePersonalGoogleCredential?(clientId: string, generation: string, disconnect: boolean): Promise<PersonalGoogleCredential>;
+  rotatePersonalGoogleCredential?(clientId: string, generation: string): Promise<PersonalGoogleCredential>;
+  disconnectPersonalGoogleCredential?(clientId: string, expectedConnectionId: string | null, generation: string): Promise<boolean>;
   savePersonalGoogleCredential?(credential: PersonalGoogleCredential, expectedGeneration: string): Promise<boolean>;
   refreshPersonalGoogleCredential?(clientId: string, connectionId: string, secret: NonNullable<PersonalGoogleCredential['secret']>): Promise<boolean>;
   savePersonalGoogleOAuthState?(state: PersonalGoogleOAuthState): Promise<void>;
@@ -1157,8 +1158,17 @@ export class CompositeRoomStore implements RoomStore {
   }
 
   readPersonalGoogleCredential(clientId: string) { return this.durableStore.readPersonalGoogleCredential!(clientId); }
-  rotatePersonalGoogleCredential(clientId: string, generation: string, disconnect: boolean) { return this.durableStore.rotatePersonalGoogleCredential!(clientId,generation,disconnect); }
-  savePersonalGoogleCredential(credential: PersonalGoogleCredential, expectedGeneration: string) { return this.durableStore.savePersonalGoogleCredential!(credential,expectedGeneration); }
+  rotatePersonalGoogleCredential(clientId: string, generation: string) { return this.durableStore.rotatePersonalGoogleCredential!(clientId, generation); }
+  async disconnectPersonalGoogleCredential(clientId: string, expectedConnectionId: string | null, generation: string) {
+    const saved = await this.durableStore.disconnectPersonalGoogleCredential!(clientId, expectedConnectionId, generation);
+    if (saved) this.signalPersonalAgentChange(clientId);
+    return saved;
+  }
+  async savePersonalGoogleCredential(credential: PersonalGoogleCredential, expectedGeneration: string) {
+    const saved = await this.durableStore.savePersonalGoogleCredential!(credential, expectedGeneration);
+    if (saved) this.signalPersonalAgentChange(credential.clientId);
+    return saved;
+  }
   refreshPersonalGoogleCredential(clientId: string, connectionId: string, secret: NonNullable<PersonalGoogleCredential['secret']>) { return this.durableStore.refreshPersonalGoogleCredential!(clientId,connectionId,secret); }
   savePersonalGoogleOAuthState(state: PersonalGoogleOAuthState) { return this.durableStore.savePersonalGoogleOAuthState!(state); }
   takePersonalGoogleOAuthState(id: string) { return this.durableStore.takePersonalGoogleOAuthState!(id); }

@@ -1,23 +1,19 @@
 // @vitest-environment jsdom
-import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {HeroUIProvider} from '@heroui/react';
+import type {ReactElement} from 'react';
+import {act,cleanup,fireEvent,render as renderView,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {PersonalAgentConnections} from './PersonalAgentConnections';
+import {signalPersonalAgentUpdate} from '../utils/personalAgentUpdates';
 const api=vi.hoisted(()=>({personalGoogleRequest:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
-vi.mock('@heroui/react',()=>({
-  Button:({children,onPress,isDisabled,...props}:Record<string,any>)=><button aria-label={props['aria-label']} disabled={isDisabled} onClick={onPress}>{children}</button>,
-  Spinner:({label}:{label:string})=><span>{label}</span>,
-  Modal:({children,isOpen}:Record<string,any>)=>isOpen?<div role="dialog">{children}</div>:null,
-  ModalContent:({children}:Record<string,any>)=><div>{children}</div>,
-  ModalHeader:({children}:Record<string,any>)=><h2>{children}</h2>,
-  ModalBody:({children}:Record<string,any>)=><div>{children}</div>,
-}));
+const render=(view:ReactElement)=>renderView(view,{wrapper:({children})=><HeroUIProvider disableAnimation>{children}</HeroUIProvider>});
 const props=()=>({clientId:'owner',query:'',onOpen:vi.fn(),computerAvailable:true,onComputer:vi.fn(),showError:vi.fn()});
-const google={configured:true,connected:true,account:'owner@example.com'};
+const google={configured:true,connected:true,account:'owner@example.com',connectionId:'grant-1'};
 describe('personal app navigation',()=>{
-  beforeEach(()=>{vi.clearAllMocks();api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>Promise.resolve(path==='/google'?google:{state:'disabled'}));});
-  afterEach(cleanup);
+  beforeEach(()=>{localStorage.setItem('clientId','owner');vi.clearAllMocks();api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>Promise.resolve(path==='/google'?google:{state:'disabled'}));});
+  afterEach(()=>{cleanup();localStorage.clear();});
   it('opens connected apps directly and retains a separate connection management action',async()=>{
     const callbacks=props();render(<PersonalAgentConnections {...callbacks}/>);
     fireEvent.click(await screen.findByRole('button',{name:'personalGoogleGmail'}));
@@ -93,5 +89,117 @@ describe('personal app navigation',()=>{
     fireEvent(window,new Event('focus'));
     await screen.findByRole('button',{name:'personalGoogleGmail'});
     expect(screen.getByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'})).toBeTruthy();
+  });
+
+  const manage=async()=>{
+    render(<PersonalAgentConnections {...props()}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'}));
+    return within(screen.getByRole('dialog'));
+  };
+  const failure=(status:number,code?:string)=>Object.assign(new Error('Request failed'),{status,code});
+  const off={configured:true,connected:false,canSend:false,canEditCalendar:false};
+  it('marks only the requested permission change as pending',async()=>{
+    const dialog=await manage();
+    const write=dialog.getByRole('button',{name:'personalGoogleWrite'});
+    let reject!:(error:Error)=>void;
+    api.personalGoogleRequest.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+    act(()=>write.focus());
+    fireEvent.click(write);
+    fireEvent.click(write);
+    expect(write.getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('dialog').querySelectorAll('[aria-busy=true]')).toHaveLength(1);
+    expect(dialog.getByRole('button',{name:'personalGoogleDisconnect'})).toHaveProperty('disabled',true);
+    expect(api.personalGoogleRequest.mock.calls.filter(call=>call[1]==='/google/connect')).toEqual([
+      ['owner','/google/connect','POST',{capability:'write'}],
+    ]);
+    await act(async()=>reject(failure(503)));
+    expect(document.activeElement).toBe(write);
+    expect(write.hasAttribute('aria-busy')).toBe(false);
+  });
+  it.each([google.account,'another@example.com'])('refreshes a replaced grant for %s without resending the disconnect',async account=>{
+    let reject!:(error:Error)=>void;
+    const dialog=await manage();
+    const next={...google,account,connectionId:'grant-2',canSend:true,canEditCalendar:true};
+    api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>{
+      if(path==='/google/disconnect')return new Promise((_,fail)=>{reject=fail;});
+      return Promise.resolve(path==='/google'?next:{state:'disabled'});
+    });
+    const disconnect=dialog.getByRole('button',{name:'personalGoogleDisconnect'});
+    act(()=>disconnect.focus());
+    fireEvent.click(disconnect);
+    fireEvent.click(disconnect);
+    const submissions=()=>api.personalGoogleRequest.mock.calls.filter(call=>call[1]==='/google/disconnect');
+    expect(submissions()).toEqual([['owner','/google/disconnect','POST',{expectedConnectionId:'grant-1'}]]);
+    expect(screen.getByRole('dialog').querySelectorAll('[aria-busy=true]')).toHaveLength(1);
+    expect(disconnect.getAttribute('aria-busy')).toBe('true');
+    await act(async()=>reject(failure(409)));
+    expect(dialog.getByRole('alert').textContent).toContain('personalGoogleConnectionChanged');
+    expect(dialog.getByText(account)).toBeTruthy();
+    expect(dialog.getByText('personalGoogleCanSend')).toBeTruthy();
+    expect(submissions()).toHaveLength(1);
+    api.personalGoogleRequest.mockResolvedValueOnce({disconnected:true}).mockResolvedValue(off);
+    fireEvent.click(dialog.getByRole('button',{name:'personalGoogleDisconnect'}));
+    await dialog.findByRole('button',{name:'personalGoogleConnectGoogle'});
+    expect(submissions().at(-1)?.[3]).toEqual({expectedConnectionId:'grant-2'});
+  });
+  it('keeps an unconfirmed revocation visible after a failed status read and a late old grant',async()=>{
+    const dialog=await manage();
+    let resolve!:(value:typeof google)=>void;
+    api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>{
+      if(path==='/openbot')return Promise.reject(failure(503));
+      if(path==='/google/disconnect')return Promise.reject(failure(502,'google_revocation_unconfirmed'));
+      return Promise.reject(failure(503));
+    }).mockReturnValueOnce(new Promise(done=>{resolve=done;}));
+    fireEvent(window,new Event('focus'));
+    const disconnect=dialog.getByRole('button',{name:'personalGoogleDisconnect'});
+    act(()=>disconnect.focus());
+    fireEvent.click(disconnect);
+    await dialog.findByText('personalGoogleRevocationUnconfirmed');
+    await act(async()=>resolve(google));
+    expect(dialog.queryByText(google.account)).toBeNull();
+    expect(dialog.queryByRole('button',{name:'personalGoogleDisconnect'})).toBeNull();
+    expect(dialog.getByRole('button',{name:'personalGoogleConnectGoogle'})).toBeTruthy();
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!,{key:'Escape',code:'Escape'});
+    await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole('button',{name:'personalGoogleGmail personalGoogleConnect'})));
+  });
+  it('does not report a gateway failure as a local disconnect',async()=>{
+    const dialog=await manage();
+    api.personalGoogleRequest.mockRejectedValueOnce(failure(502));
+    fireEvent.click(dialog.getByRole('button',{name:'personalGoogleDisconnect'}));
+    await waitFor(()=>expect(api.personalGoogleRequest.mock.calls.filter(call=>call[1]==='/google')).toHaveLength(2));
+    expect(dialog.getByText(google.account)).toBeTruthy();
+    expect(dialog.queryByText('personalGoogleRevocationUnconfirmed')).toBeNull();
+  });
+  it('retires the old account on conflict even if the following read fails',async()=>{
+    const dialog=await manage();
+    api.personalGoogleRequest.mockRejectedValueOnce(failure(409)).mockRejectedValueOnce(failure(503));
+    fireEvent.click(dialog.getByRole('button',{name:'personalGoogleDisconnect'}));
+    await dialog.findByText('personalGoogleConnectionChanged');
+    expect(dialog.queryByText(google.account)).toBeNull();
+    expect(dialog.queryByRole('button',{name:'personalGoogleDisconnect'})).toBeNull();
+    expect(dialog.queryByRole('button',{name:'personalGoogleConnectGoogle'})).toBeNull();
+    api.personalGoogleRequest.mockResolvedValueOnce({...google,account:'another@example.com',connectionId:'new'});
+    fireEvent.click(dialog.getByRole('button',{name:'refresh'}));
+    await dialog.findByText('another@example.com');
+    expect(api.personalGoogleRequest.mock.calls.filter(call=>call[1]==='/google/disconnect')).toHaveLength(1);
+  });
+  it('uses account updates even when OpenBot is unavailable without replacing the search field',async()=>{
+    const callbacks=props();
+    const next={...google,account:'replacement@example.com',connectionId:'grant-2'};
+    api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>path==='/openbot'?Promise.reject(failure(503)):Promise.resolve(google));
+    render(<><input aria-label="Search"/><PersonalAgentConnections {...callbacks}/></>);
+    const manage=await screen.findByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'});
+    const field=screen.getByRole('textbox');
+    field.focus();
+    fireEvent.change(field,{target:{value:'Gmail'}});
+    api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>path==='/openbot'?Promise.reject(failure(503)):Promise.resolve(next));
+    signalPersonalAgentUpdate('owner');
+    await waitFor(()=>expect(api.personalGoogleRequest.mock.calls.filter(call=>call[1]==='/google')).toHaveLength(2));
+    expect(document.activeElement).toBe(field);
+    expect(screen.getByDisplayValue('Gmail')).toBe(field);
+    fireEvent.click(manage);
+    expect(await screen.findByText(next.account)).toBeTruthy();
   });
 });

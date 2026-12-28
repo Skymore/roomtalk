@@ -125,7 +125,7 @@ export class PersonalAgentGoogleService {
     const saved = await this.store.savePersonalGoogleRecord!({
       clientId, kind:'action', id:action.id, data:{...action}, connectionId:connection.connectionId, updatedAt:action.createdAt,
     }, undefined, source);
-    if (!saved) throw new PersonalGoogleError('The task is no longer running. No action was prepared.',409);
+    if (!saved) throw new PersonalGoogleError('The Google connection changed or the task is no longer running. No action was prepared.',409);
     await this.record(clientId,action,'Ready for your review');
     return {action:{...action,updatedAt:saved.updatedAt}};
   }

@@ -26,10 +26,12 @@ Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 // ConnectionsScreen port; original MIT notice is retained in personalAgentDateTime.ts.
 import React from 'react';
 import { Button,Modal,ModalBody,ModalContent,ModalHeader,Spinner } from '@heroui/react';
-import { Bot,Brain,CalendarDays,ChevronRight,FileText,Mail,Monitor,Settings } from 'lucide-react';
+import { Bot,Brain,CalendarDays,ChevronRight,FileText,LoaderCircle,Mail,Monitor,Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { personalGoogleRequest,PersonalGoogleStatus } from '../utils/personalAgent';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
+type GoogleAction = 'read'|'write'|'disconnect'|'refresh';
 interface OpenBotProbe {state:string}
 export const PersonalAgentConnections: React.FC<{
   clientId:string;query:string;onOpen:(page:'mail'|'calendar'|'files'|'memory')=>void;computerAvailable:boolean;onComputer:()=>void;showError:(message:string)=>void;
@@ -37,30 +39,99 @@ export const PersonalAgentConnections: React.FC<{
   const {t} = useTranslation();
   const [status,setStatus] = React.useState<PersonalGoogleStatus>();
   const [openbot,setOpenbot]=React.useState<OpenBotProbe>();
-  const [selected,setSelected] = React.useState<'google'|'openbot'>();
-  const [busy,setBusy] = React.useState(false);
-  const [loading,setLoading] = React.useState(true);
+  const [selected,setSelected] = React.useState<string>();
+  const [pending,setPending] = React.useState<GoogleAction>();
+  const [notice,setNotice] = React.useState('');
+  const [readFailed,setReadFailed] = React.useState(false);
+  const version = React.useRef(0);
+  const disconnecting = React.useRef(false);
+  const dialog = React.useRef<HTMLElement>(null);
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const close=()=>{
+    // When a connection changes groups, React Aria's original trigger is gone.
+    const target=trigger.current;
+    setSelected(undefined);
+    setNotice('');
+    requestAnimationFrame(()=>{
+      if (document.activeElement===document.body) target?.focus({preventScroll:true});
+    });
+  };
+  const loading = !status && !readFailed;
   const refresh = React.useCallback(async()=>{
+    if (disconnecting.current) return;
+    const current=++version.current;
     try {
-      const google=personalGoogleRequest<PersonalGoogleStatus>(clientId,'/google');
-      const bot=personalGoogleRequest<OpenBotProbe>(clientId,'/openbot');
-      const [result,probe]=await Promise.all([google,bot]);setStatus(result);setOpenbot(probe);
+      const google=await personalGoogleRequest<PersonalGoogleStatus>(clientId,'/google');
+      if (version.current!==current) return;
+      setStatus(google);
+      setReadFailed(false);
+    } catch {
+      if (version.current===current) setReadFailed(true);
     }
-    catch(error) {showError(error instanceof Error ? error.message : String(error));}
-    finally {setLoading(false);}
+  },[clientId]);
+  React.useEffect(()=>{
+    void refresh();
+    const unsubscribe=subscribePersonalAgentUpdates(clientId,refresh);
+    return ()=>{version.current+=1;unsubscribe();};
+  },[clientId,refresh]);
+  React.useEffect(()=>{
+    let active=true;
+    void personalGoogleRequest<OpenBotProbe>(clientId,'/openbot').then(probe=>{
+      if(active)setOpenbot(probe);
+    },error=>{if(active)showError(error instanceof Error ? error.message : String(error));});
+    return ()=>{active=false;};
   },[clientId,showError]);
-  React.useEffect(()=>{void refresh();window.addEventListener('focus',refresh);return()=>window.removeEventListener('focus',refresh);},[refresh]);
-  const connect = async (capability:'read'|'write') => {
-    setBusy(true);
+
+  const disconnect = async () => {
+    if (!status?.connectionId) return;
+    // A read started before the disconnect must never restore the old account.
+    const current=++version.current;
+    const disconnected={configured:status.configured,connected:false,canSend:false,canEditCalendar:false};
+    disconnecting.current=true;
     try {
-      const result = await personalGoogleRequest<{url:string}>(clientId,'/google/connect','POST',{capability});
+      await personalGoogleRequest(clientId,'/google/disconnect','POST',{expectedConnectionId:status.connectionId});
+      setStatus(disconnected);
+    } catch (error) {
+      const failure=error as {status?:number;code?:string};
+      if (failure.status===409) {
+        setStatus(undefined);
+        setNotice('personalGoogleConnectionChanged');
+      } else if (failure.status===502 && failure.code==='google_revocation_unconfirmed') {
+        setStatus(disconnected);
+        setNotice('personalGoogleRevocationUnconfirmed');
+      } else setNotice('personalGoogleCheckConnection');
+    } finally {
+      disconnecting.current=false;
+      if (version.current===current) await refresh();
+    }
+  };
+  const run = async (action:GoogleAction) => {
+    if (pending || disconnecting.current) return;
+    setPending(action);
+    if (action!=='refresh') setNotice('');
+    try {
+      if (action==='disconnect') return await disconnect();
+      if (action==='refresh') return await refresh();
+      const result = await personalGoogleRequest<{url:string}>(clientId,'/google/connect','POST',{capability:action});
       window.open(result.url,'_blank','noopener,noreferrer');
     } catch (error) {showError(error instanceof Error ? error.message : String(error));}
-    finally {setBusy(false);}
+    finally {setPending(undefined);}
   };
+  const actionProps=(action:GoogleAction,disabled=false)=>({
+    isDisabled:disabled || (!!pending && pending!==action),
+    'aria-disabled':pending===action || undefined,
+    'aria-busy':pending===action || undefined,
+    startContent:pending===action ? <LoaderCircle size={15} aria-hidden="true" className="motion-safe:animate-spin"/> : undefined,
+    onPress:()=>void run(action),
+  });
   const search=query.trim().toLowerCase();
   const hasPermissions = status?.connected && typeof status.canSend === 'boolean' && typeof status.canEditCalendar === 'boolean';
   const needsWrite = !hasPermissions || !status.canSend || !status.canEditCalendar;
+  React.useLayoutEffect(()=>{
+    // A grant change can remove the focused disconnect or permission button.
+    const panel=dialog.current;
+    if (selected && panel && !panel.contains(document.activeElement)) panel.focus({preventScroll:true});
+  },[selected,status?.connected,status?.connectionId,needsWrite,pending,readFailed]);
   const tools = [
     {page:'files' as const,title:'personalAgentFiles',detail:'personalAppsFilesDetail',icon:FileText},
     {page:'memory' as const,title:'personalAgentPersonalityMemory',detail:'personalAgentMemoryDescription',icon:Brain},
@@ -77,13 +148,18 @@ export const PersonalAgentConnections: React.FC<{
     {id:'tools',title:'personalAgentTools',rows:tools.map(item=>({id:item.page,name:t(item.title),group:'tools',icon:item.icon,connected:true,page:item.page}))},
   ];
   return <div className="space-y-5">
-    {loading && <Spinner label={t('personalAgentLoading')} />}
+    {loading && !selected && <Spinner label={t('personalAgentLoading')} />}
+    {!selected && (notice || readFailed) && <div className="flex flex-wrap items-center gap-2">
+      <p role="alert" className="text-sm text-danger">{t(notice || 'personalGoogleCheckConnection')}</p>
+      <Button size="sm" variant="light" {...actionProps('refresh')}>{t('refresh')}</Button>
+    </div>}
     {sections.map(section=>section.rows.length>0 && <section key={section.id}>
       <h3 className="mb-1 text-sm font-semibold">{t(section.title)}</h3>
       <div className="divide-y divide-divider">
         {section.rows.map(row=><div key={row.id} className="flex items-center gap-1">
-          <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg px-1 py-2 text-left text-sm hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary"
-            onClick={()=>{if(row.group==='browser')onComputer();else if(row.connected && row.page)onOpen(row.page);else setSelected(row.group==='openbot'?'openbot':'google');}}>
+          <button type="button" ref={selected===row.id && !row.connected?trigger:undefined}
+            className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg px-1 py-2 text-left text-sm hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary"
+            onClick={()=>{if(row.group==='browser')onComputer();else if(row.connected && row.page)onOpen(row.page);else setSelected(row.id);}}>
             <row.icon size={18} aria-hidden="true" className="shrink-0 text-default-600"
               color={row.id==='gmail'?'#ea5b4d':row.id==='calendar'?'#4285f4':undefined}/>
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{row.name}</span>
@@ -93,19 +169,20 @@ export const PersonalAgentConnections: React.FC<{
           </button>
           {row.connected && row.group==='google' && <Button isIconOnly size="sm" variant="light" className="h-11 min-w-11 rounded-lg"
             aria-label={`${t('personalAgentManageConnection')}: ${row.name}`} title={t('personalAgentManageConnection')}
-            onPress={()=>setSelected('google')}>
+            ref={selected===row.id?trigger:undefined} onPress={()=>setSelected(row.id)}>
             <Settings size={17} aria-hidden="true"/>
           </Button>}
         </div>)}
       </div>
     </section>)}
     {!loading && !rows.length && !tools.length && <p className="text-sm text-default-500">{t('personalAppsNoApps')}</p>}
-    <Modal isOpen={Boolean(selected)} onClose={()=>setSelected(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
-      <ModalHeader className="pr-10 text-base">{selected === 'google' ? t('personalGoogleConnections') : 'OpenBot'}</ModalHeader>
-      <ModalBody className="pb-6">{selected === 'google' ? <div className="space-y-4">
-        {!status && <Spinner />}
+    {selected && <Modal ref={dialog} isOpen onClose={close} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
+      <ModalHeader className="pr-10 text-base">{selected !== 'openbot' ? t('personalGoogleConnections') : 'OpenBot'}</ModalHeader>
+      <ModalBody className="pb-6">{selected !== 'openbot' ? <div className="space-y-4">
+        {loading && <Spinner />}
+        {(notice || readFailed) && <p role="alert" className="text-sm text-danger">{t(notice || 'personalGoogleCheckConnection')}</p>}
         {status?.account && <p className="text-sm font-medium">{status.account}</p>}
-        {!hasPermissions && <p className="text-sm text-default-600">{t('personalGoogleDescription')}</p>}
+        {status?.configured && !hasPermissions && <p className="text-sm text-default-600">{t('personalGoogleDescription')}</p>}
         {status && !status.configured && <p className="text-sm text-danger">{t('personalGoogleUnconfigured')}</p>}
         {status?.connected && <div className="divide-y divide-divider">
           <Button variant="light" className="h-auto w-full justify-between whitespace-normal px-1 py-2 text-left" onPress={()=>{setSelected(undefined);onOpen('mail');}}>
@@ -119,13 +196,14 @@ export const PersonalAgentConnections: React.FC<{
             <ChevronRight size={16} aria-hidden="true" className="shrink-0"/>
           </Button>
         </div>}
+        {status?.connected && <p className="text-sm text-default-600">{t('personalGoogleDisconnectHint')}</p>}
         <div className="flex flex-wrap gap-2 [&_button]:h-auto [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:py-2">
-          <Button color={status?.connected?'default':'secondary'} isLoading={busy} isDisabled={!status?.configured} onPress={()=>void connect('read')}>{t(status?.connected?'personalGoogleReconnect':'personalGoogleConnectGoogle')}</Button>
-          {needsWrite && <Button color={status?.connected?'secondary':'default'} isDisabled={!status?.configured || busy} onPress={()=>void connect('write')}>{t('personalGoogleWrite')}</Button>}
-          {status?.connected && <Button color="danger" variant="light" isDisabled={busy} onPress={()=>{void personalGoogleRequest(clientId,'/google/disconnect','POST',{}).then(refresh).catch(error=>{showError(error.message);void refresh();});}}>{t('personalGoogleDisconnect')}</Button>}
-          <Button variant="light" onPress={()=>void refresh()}>{t('refresh')}</Button>
+          {status && <Button color={status.connected?'default':'secondary'} {...actionProps('read',!status.configured || readFailed)}>{t(status.connected?'personalGoogleReconnect':'personalGoogleConnectGoogle')}</Button>}
+          {status && needsWrite && <Button color={status.connected?'secondary':'default'} {...actionProps('write',!status.configured || readFailed)}>{t('personalGoogleWrite')}</Button>}
+          {status?.connected && <Button key={status.connectionId} color="danger" variant="light" {...actionProps('disconnect',!status.connectionId || readFailed)}>{t('personalGoogleDisconnect')}</Button>}
+          <Button variant="light" {...actionProps('refresh')}>{t('refresh')}</Button>
         </div>
       </div> : <p className="pb-4 text-sm text-default-500">{t('personalOpenBotDisabled')}</p>}</ModalBody>
-    </ModalContent></Modal>
+    </ModalContent></Modal>}
   </div>;
 };

@@ -90,7 +90,7 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
   });
 
   it('generates source mail suggestions and deduplicates a second acceptance against the existing task',async()=>{
-    const connectionId=randomUUID();await store.rotatePersonalGoogleCredential(owner,'mail-ideas',false);
+    const connectionId=randomUUID();await store.rotatePersonalGoogleCredential(owner,'mail-ideas');
     assert.equal(await store.savePersonalGoogleCredential({clientId:owner,generation:'mail-ideas',connectionId,secret:{version:1,algorithm:'aes-256-gcm',iv:'fixture',tag:'fixture',ciphertext:'fixture'} as any},'mail-ideas'),true);
     const id=randomUUID();const mail={id,threadId:'thread',from:'sender@example.com',sender:'Confirmed sender',to:[],subject:'Permission form and coffee schedule',body:'Please fill and sign the attached form. Are you available to meet?',date:now,unread:true,label:'Inbox',attachments:['attachment']};
     await store.savePersonalGoogleRecord({clientId:owner,kind:'mail',id,connectionId,data:mail,updatedAt:now});
@@ -114,7 +114,7 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
     assert.equal((await ideas.refresh(owner)).ideas.some(item=>item.source.id===id),false);
     const retired=(await ideas.list(owner,{status:'all'})).ideas.find(item=>item.source.id===id && item.taskKind==='agent')!;
     assert.equal(retired.status,'dismissed');
-    await store.rotatePersonalGoogleCredential(owner,'disconnected',true);
+    assert.ok(await store.disconnectPersonalGoogleCredential(owner,connectionId,'disconnected'));
     await assert.rejects(ideas.propose(owner,{sourceKind:'mail',sourceId:id,title:'Old account',reason:'Old',prompt:'Old'}));
   });
 

@@ -37,14 +37,23 @@ const nanoid = customAlphabet('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm
 const AWAITING_TASK_REVIEW = `action.data->>'status' = 'awaiting_review' AND
   (action.data->>'expiresAt' IS NULL OR (action.data->>'expiresAt')::timestamptz > statement_timestamp())`;
 
+const CURRENT_GOOGLE_CONNECTION = `EXISTS (
+  SELECT 1 FROM personal_google_credentials credential
+  WHERE credential.client_id = action.client_id AND credential.connection_id = action.connection_id
+)`;
+
+// An unsubmitted standalone proposal belongs to one grant, even after expiry.
+// Keep task history, actual receipts and older records without a connection.
+const VISIBLE_GOOGLE_ACTION = `(
+  action.connection_id IS NULL OR action.data->>'sourceRoomId' IS NOT NULL
+  OR action.data->>'status' NOT IN ('awaiting_review', 'expired') OR ${CURRENT_GOOGLE_CONNECTION}
+)`;
+
 // The list and a subsequently opened review must agree, even after a pause,
 // account switch or expiry. A standalone action has no source turn.
 const ACTIVE_PERSONAL_REVIEW = `
   (action.data->>'expiresAt')::timestamptz > statement_timestamp()
-  AND EXISTS (
-    SELECT 1 FROM personal_google_credentials credential
-    WHERE credential.client_id = action.client_id AND credential.connection_id = action.connection_id
-  )
+  AND ${CURRENT_GOOGLE_CONNECTION}
   AND (
     (action.data->>'sourceRoomId' IS NULL AND action.data->>'sourceTurnId' IS NULL)
     OR EXISTS (
@@ -1587,19 +1596,51 @@ export class PostgresStore implements DurableRoomStore {
     const row = rows.rows[0];
     return row ? {clientId: row.client_id,generation: row.generation,connectionId: row.connection_id,secret: row.secret} : null;
   }
-  async rotatePersonalGoogleCredential(clientId: string, generation: string, disconnect: boolean): Promise<PersonalGoogleCredential> {
-    // Preserve the old tokens during reconnect, but rotate before starting OAuth or disconnecting.
+  async rotatePersonalGoogleCredential(clientId: string, generation: string): Promise<PersonalGoogleCredential> {
+    // Starting OAuth only supersedes earlier callbacks. The old connection still works.
     const rows = await this.pool.query(`INSERT INTO personal_google_credentials(client_id,generation)
-      VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET generation=$2,
-      connection_id=CASE WHEN $3 THEN NULL ELSE personal_google_credentials.connection_id END,
-      secret=CASE WHEN $3 THEN NULL ELSE personal_google_credentials.secret END RETURNING *`,[clientId,generation,disconnect]);
+      VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET generation=$2 RETURNING *`,[clientId,generation]);
     const row = rows.rows[0];
     return {clientId,generation:row.generation,connectionId:row.connection_id,secret:row.secret};
   }
+  async disconnectPersonalGoogleCredential(clientId: string, expectedConnectionId: string | null, generation: string): Promise<boolean> {
+    return this.transaction(async client => {
+      const changed = await client.query(`UPDATE personal_google_credentials SET generation=$3,connection_id=NULL,secret=NULL
+        WHERE client_id=$1 AND connection_id IS NOT DISTINCT FROM $2::text`, [clientId,expectedConnectionId,generation]);
+      if (!changed.rowCount) return false;
+      await this.closeInactiveGoogleReviews(client, clientId);
+      return true;
+    });
+  }
   async savePersonalGoogleCredential(value: PersonalGoogleCredential, expectedGeneration: string): Promise<boolean> {
-    const rows = await this.pool.query(`UPDATE personal_google_credentials SET generation=$3,connection_id=$4,secret=$5::jsonb
-      WHERE client_id=$1 AND generation=$2`,[value.clientId,expectedGeneration,value.generation,value.connectionId,JSON.stringify(value.secret)]);
-    return rows.rowCount === 1;
+    return this.transaction(async client => {
+      const changed = await client.query(`UPDATE personal_google_credentials SET generation=$3,connection_id=$4,secret=$5::jsonb
+        WHERE client_id=$1 AND generation=$2`,[value.clientId,expectedGeneration,value.generation,value.connectionId,JSON.stringify(value.secret)]);
+      if (!changed.rowCount) return false;
+      await this.closeInactiveGoogleReviews(client, value.clientId);
+      return true;
+    });
+  }
+  // Credential writes must finish all linked reviews before committing. The
+  // scheduler also recovers older disconnected tasks during its expiry sweep.
+  private async closeInactiveGoogleReviews(db: PostgresQueryable, clientId?: string) {
+    await db.query(`WITH stale AS (
+        SELECT action.client_id, action.id, state.disconnected
+        FROM personal_google_records action
+        LEFT JOIN personal_google_credentials credential ON credential.client_id=action.client_id
+        CROSS JOIN LATERAL (SELECT action.connection_id IS NOT NULL
+          AND action.connection_id IS DISTINCT FROM credential.connection_id
+          AND action.data->>'sourceRoomId' IS NOT NULL AND action.data->>'sourceTurnId' IS NOT NULL AS disconnected) state
+        WHERE action.kind='action' AND action.data->>'status'='awaiting_review'
+          AND ($1::text IS NULL OR action.client_id=$1)
+          AND (state.disconnected OR ($1 IS NULL AND (action.data->>'expiresAt')::timestamptz <= statement_timestamp()))
+        ORDER BY action.client_id, action.data->>'sourceRoomId', action.id FOR UPDATE OF action ${clientId === undefined ? 'SKIP LOCKED' : ''}
+      )
+      UPDATE personal_google_records action SET data = action.data || CASE WHEN stale.disconnected
+        THEN '{"status":"failed","error":"Google connection changed. No action was sent or executed. Prepare a new action."}'::jsonb
+        ELSE '{"status":"expired"}'::jsonb END,
+        updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',action.updated_at)+INTERVAL '1 millisecond')
+      FROM stale WHERE action.client_id=stale.client_id AND action.kind='action' AND action.id=stale.id`, [clientId ?? null]);
   }
   async refreshPersonalGoogleCredential(clientId: string, connectionId: string, secret: NonNullable<PersonalGoogleCredential['secret']>): Promise<boolean> {
     const rows = await this.pool.query('UPDATE personal_google_credentials SET secret=$3::jsonb WHERE client_id=$1 AND connection_id=$2',[clientId,connectionId,JSON.stringify(secret)]);
@@ -1619,8 +1660,10 @@ export class PostgresStore implements DurableRoomStore {
     return {clientId:row.client_id,kind:row.kind,id:row.id,data:row.data,connectionId:row.connection_id ?? undefined,updatedAt:new Date(row.updated_at).toISOString()};
   }
   async readPersonalGoogleRecords(clientId: string, kind: PersonalGoogleRecord['kind'], id?: string): Promise<PersonalGoogleRecord[]> {
-    const rows = await this.pool.query(`SELECT * FROM personal_google_records WHERE client_id=$1 AND kind=$2
-      AND ($3::text IS NULL OR id=$3) ORDER BY updated_at DESC,id LIMIT 500`,[clientId,kind,id ?? null]);
+    const rows = await this.pool.query(`SELECT * FROM personal_google_records action WHERE client_id=$1 AND kind=$2
+      AND ($3::text IS NULL OR id=$3)
+      ${kind === 'action' && id === undefined ? `AND ${VISIBLE_GOOGLE_ACTION}` : ''}
+      ORDER BY updated_at DESC,id LIMIT 500`,[clientId,kind,id ?? null]);
     return rows.rows.map(row => this.mapPersonalGoogleRecord(row));
   }
   async readPersonalAgentTaskReviews(clientId: string, roomId: string): Promise<PersonalGoogleRecord[]> {
@@ -1640,7 +1683,8 @@ export class PostgresStore implements DurableRoomStore {
   async readPersonalAgentReview(clientId: string, id: string, onlyActive = false): Promise<PersonalGoogleRecord | null> {
     const result = await this.pool.query(`SELECT action.* FROM personal_google_records action
       WHERE action.client_id = $1 AND action.kind = 'action' AND action.id = $2
-        AND ((NOT $3::boolean AND action.data->>'status' <> 'awaiting_review') OR (${ACTIVE_PERSONAL_REVIEW}))`, [clientId, id, onlyActive]);
+        AND ((NOT $3::boolean AND action.data->>'status' <> 'awaiting_review' AND ${VISIBLE_GOOGLE_ACTION})
+          OR (${ACTIVE_PERSONAL_REVIEW}))`, [clientId, id, onlyActive]);
     return result.rows[0] ? this.mapPersonalGoogleRecord(result.rows[0]) : null;
   }
 
@@ -1678,15 +1722,20 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async savePersonalGoogleRecord(value: PersonalGoogleRecord, expectedUpdatedAt?: string, source?: {roomId:string;turnId:string}): Promise<PersonalGoogleRecord | null> {
-    // Preparing a proposal can span an attachment or calendar read. Serialize
-    // insertion with task controls and completion, after those reads finish.
-    if (source) return this.transaction(async client => {
-      const {room, latest} = await this.lockPersonalAgentRound(client, value.clientId, source.roomId);
-      if (!room || room.personal_agent_task_control || latest?.id !== source.turnId || latest.status !== 'running') return null;
+    // Calendar and attachment reads can outlive a connection or a task. Lock
+    // room, credential, then review in that order. Receipts keep their old connection.
+    if (source || (!expectedUpdatedAt && value.kind === 'action' && value.connectionId && value.data.status === 'awaiting_review')) return this.transaction(async client => {
+      if (source) {
+        const {room, latest} = await this.lockPersonalAgentRound(client, value.clientId, source.roomId);
+        if (!room || room.personal_agent_task_control || latest?.id !== source.turnId || latest.status !== 'running') return null;
+      }
+      const active = await client.query(`SELECT 1 FROM personal_google_credentials WHERE client_id=$1 AND connection_id=$2 FOR SHARE`,
+        [value.clientId, value.connectionId]);
+      if (!active.rowCount) return null;
       const saved = await client.query(`INSERT INTO personal_google_records(client_id, kind, id, data, connection_id)
-        SELECT $1, 'action', $2, $3::jsonb, $4 FROM code_agent_room_leases
-        WHERE room_id=$5 AND turn_id=$6 AND expires_at>clock_timestamp() FOR SHARE RETURNING *`,
-        [value.clientId, value.id, JSON.stringify(value.data), value.connectionId, source.roomId, source.turnId]);
+        SELECT $1, 'action', $2, $3::jsonb, $4 ${source ? `FROM code_agent_room_leases
+        WHERE room_id=$5 AND turn_id=$6 AND expires_at>clock_timestamp() FOR SHARE` : ''} RETURNING *`,
+        [value.clientId, value.id, JSON.stringify(value.data), value.connectionId, ...(source ? [source.roomId, source.turnId] : [])]);
       return saved.rows[0] ? this.mapPersonalGoogleRecord(saved.rows[0]) : null;
     });
     const rows = expectedUpdatedAt
@@ -1702,10 +1751,21 @@ export class PostgresStore implements DurableRoomStore {
     return rows.rows[0] ? this.mapPersonalGoogleRecord(rows.rows[0]) : null;
   }
   async claimPersonalGoogleAction(clientId: string, id: string, expectedUpdatedAt: string, status: string): Promise<PersonalGoogleRecord | null> {
-    const rows = await this.pool.query(`UPDATE personal_google_records AS action SET data=jsonb_set(data,'{status}',to_jsonb($4::text)),updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',action.updated_at)+INTERVAL '1 millisecond')
-      WHERE client_id=$1 AND kind='action' AND id=$2 AND date_trunc('milliseconds',updated_at)=$3::timestamptz AND data->>'status'='awaiting_review'
-        AND ($4 <> 'executing' OR (${ACTIVE_PERSONAL_REVIEW})) RETURNING *`,[clientId,id,expectedUpdatedAt,status]);
-    return rows.rows[0] ? this.mapPersonalGoogleRecord(rows.rows[0]) : null;
+    return this.transaction(async client => {
+      if (status === 'executing') {
+        // Obtain a fresh snapshot for ACTIVE_PERSONAL_REVIEW after waiting on
+        // a task control or a concurrent credential replacement.
+        await client.query(`SELECT 1 FROM rooms room JOIN personal_google_records action
+          ON room.id=action.data->>'sourceRoomId' AND room.personal_agent_owner_id=action.client_id
+          WHERE action.client_id=$1 AND action.kind='action' AND action.id=$2 FOR SHARE OF room`, [clientId,id]);
+      }
+      await client.query('SELECT 1 FROM personal_google_credentials WHERE client_id=$1 FOR SHARE', [clientId]);
+      const rows = await client.query(`UPDATE personal_google_records AS action SET data=jsonb_set(data,'{status}',to_jsonb($4::text)),updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',action.updated_at)+INTERVAL '1 millisecond')
+        WHERE client_id=$1 AND kind='action' AND id=$2 AND date_trunc('milliseconds',updated_at)=$3::timestamptz AND data->>'status'='awaiting_review'
+          AND CASE WHEN $4='executing' THEN (${ACTIVE_PERSONAL_REVIEW}) ELSE ${VISIBLE_GOOGLE_ACTION} END
+        RETURNING *`,[clientId,id,expectedUpdatedAt,status]);
+      return rows.rows[0] ? this.mapPersonalGoogleRecord(rows.rows[0]) : null;
+    });
   }
 
   async savePersonalAgentInputRequest(input: PersonalAgentInputRequest): Promise<PersonalAgentInputRequest | null> {
@@ -2097,10 +2157,14 @@ export class PostgresStore implements DurableRoomStore {
       const stoppedIds = stopped.rows.map(room => room.id);
       let changedRoomIds: string[] = [];
       if (stoppedIds.length) {
-        await client.query(`UPDATE personal_google_records SET data = data || '{"status":"denied"}'::jsonb,
+        await client.query(`WITH waiting AS (
+            SELECT id FROM personal_google_records WHERE client_id=$1 AND kind='action'
+              AND data->>'sourceRoomId' = ANY($2::text[]) AND data->>'status'='awaiting_review'
+            ORDER BY data->>'sourceRoomId', id FOR UPDATE
+          )
+          UPDATE personal_google_records SET data = data || '{"status":"denied"}'::jsonb,
           updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
-          WHERE client_id = $1 AND kind = 'action' AND data->>'sourceRoomId' = ANY($2::text[])
-            AND data->>'status' = 'awaiting_review'`, [clientId, stoppedIds]);
+          WHERE client_id=$1 AND kind='action' AND id IN (SELECT id FROM waiting)`, [clientId, stoppedIds]);
         await client.query(`UPDATE personal_agent_input_requests SET continuation_pending = FALSE
           WHERE room_id = ANY($1::text[]) AND continuation_pending`, [stoppedIds]);
         const removed = await client.query<{ room_id: string }>(`DELETE FROM room_messages
@@ -2169,8 +2233,7 @@ export class PostgresStore implements DurableRoomStore {
       SET data = data || '{"status":"outcome_unknown","error":"Execution was interrupted. Check Google before trying again."}'::jsonb,
         updated_at = clock_timestamp()
       WHERE kind = 'action' AND data->>'status' = 'executing' AND updated_at < statement_timestamp() - INTERVAL '2 minutes'`);
-    await this.pool.query(`UPDATE personal_google_records SET data = jsonb_set(data, '{status}', '"expired"'::jsonb), updated_at = clock_timestamp()
-      WHERE kind = 'action' AND data->>'status' = 'awaiting_review' AND (data->>'expiresAt')::timestamptz <= statement_timestamp()`);
+    await this.closeInactiveGoogleReviews(this.pool);
     // Filter held work before limiting rounds, or 50 old receipts can starve
     // every runnable task. The transaction checks these conditions again.
     const result = await this.pool.query<PersonalAgentRound>(`WITH work AS (
@@ -2298,12 +2361,17 @@ export class PostgresStore implements DurableRoomStore {
 
     // An in-flight write owns its version until its receipt arrives. Keep
     // that version and its timeout intact, even as we close the model round.
-    const reviews = await client.query(`UPDATE personal_google_records SET
+    const reviews = await client.query(`WITH affected AS (
+        SELECT id FROM personal_google_records
+        WHERE client_id=$1 AND kind='action' AND data->>'sourceRoomId'=$2 AND data->>'sourceTurnId'=$3
+        ORDER BY id FOR UPDATE
+      )
+      UPDATE personal_google_records SET
         data = data || '{"taskOutcomeRecorded":true}'::jsonb ||
           CASE WHEN data->>'status'='awaiting_review' THEN '{"status":"denied"}'::jsonb ELSE '{}'::jsonb END,
         updated_at = CASE WHEN data->>'status'='executing' THEN updated_at
           ELSE GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') END
-      WHERE client_id=$1 AND kind='action' AND data->>'sourceRoomId'=$2 AND data->>'sourceTurnId'=$3`,
+      WHERE client_id=$1 AND kind='action' AND id IN (SELECT id FROM affected)`,
       [clientId, roomId, turnId]);
     if (!reviews.rowCount || room.personal_agent_task_control || !(room.personal_agent_goal_id || room.personal_agent_task_kind)) return;
 
@@ -2341,7 +2409,7 @@ export class PostgresStore implements DurableRoomStore {
           NOT (action.data ? 'taskContinuationMessageId' OR action.data ? 'taskOutcomeRecorded') AS pending
         FROM personal_google_records action JOIN latest ON latest.room_id = action.data->>'sourceRoomId'
           AND latest.turn_id = action.data->>'sourceTurnId'
-        WHERE action.client_id = $1 AND action.kind = 'action' ORDER BY action.id FOR UPDATE OF action
+        WHERE action.client_id = $1 AND action.kind = 'action' ORDER BY latest.room_id, action.id FOR UPDATE OF action
       )
       SELECT latest.*, EXISTS (SELECT 1 FROM room_messages WHERE room_id = latest.room_id
           AND code_agent_queued_input->>'state' IN ('queued','starting','steering')) AS queued,

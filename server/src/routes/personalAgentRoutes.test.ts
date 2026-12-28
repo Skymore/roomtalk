@@ -22,7 +22,7 @@ const profile: PersonalAgentProfile = {
 const closes: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(closes.splice(0).map(close => close())); });
 
-async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas' | 'tasks'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
+async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas' | 'tasks' | 'reviewDecided'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
   const profiles = new Map([['owner', { ...profile }], ['other', { ...profile, clientId: 'other', mainRoomId: 'other-main' }]]);
   const goals = new Map<string, PersonalAgentGoal>();
   const interrupted: string[] = [];
@@ -66,7 +66,7 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
   const app = express(); app.use(express.json());
   registerPersonalAgentRoutes(app, {
     ...services,
-    store: store as any, logger: { error() {} } as any,
+    store: store as any, logger: { error() {}, warn() {} } as any,
     getClientId: req => String(req.query.clientId || req.body?.clientId || ''),
     authorizeClientRequest: async (req, res, clientId) => {
       if (req.header('x-client-auth-token') === `${clientId}-token`) return true;
@@ -91,6 +91,38 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('requires the displayed Google grant and wakes tasks only on committed connection changes', async () => {
+    let wakes = 0;
+    const attempts: string[] = [];
+    const google = {auth: {
+      status: async (owner: string) => ({connected: true, connectionId: owner + '-current'}),
+      callback: async () => {},
+      disconnect: async (owner: string, id: string, committed: () => void) => {
+        attempts.push(owner + '/' + id);
+        if (id !== owner + '-current') throw new PersonalGoogleError('Changed', 409);
+        committed();
+        throw new PersonalGoogleError('Disconnected locally', 502, 'google_revocation_unconfirmed');
+      },
+    }} as unknown as PersonalAgentGoogleService;
+    const {request, base} = await startServer({google, reviewDecided: async () => { wakes++; throw Error('busy'); }});
+    const path = '/api/personal-agent/google';
+    const status = await request(path + '?clientId=owner');
+    assert.match(status.headers.get('cache-control')!, /private, no-store/);
+    assert.equal((await status.json()).connectionId, 'owner-current');
+    const disconnect = (expectedConnectionId?: unknown) => request(path + '/disconnect', 'owner', 'POST', {expectedConnectionId});
+    for (const invalid of [undefined, null, ' ', 42]) assert.equal((await disconnect(invalid)).status, 409);
+    assert.equal((await disconnect('other-current')).status, 409);
+    assert.deepEqual(attempts, ['owner/other-current']);
+    assert.equal((await fetch(base + path + '/callback?error=access_denied')).status, 400);
+    assert.equal(wakes, 0);
+    const result = await disconnect('owner-current');
+    assert.equal(result.status, 502);
+    assert.equal((await result.json()).code, 'google_revocation_unconfirmed');
+    assert.equal(wakes, 1);
+    assert.equal((await fetch(base + path + '/callback?state=test&code=synthetic')).status, 200);
+    assert.equal(wakes, 2);
+  });
+
   it('authenticates pending reads and validates the page before querying the owner', async () => {
     const calls: unknown[] = [];
     const { request, base } = await startServer({}, {

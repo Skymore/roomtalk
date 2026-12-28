@@ -91,7 +91,10 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     assert.equal(JSON.stringify(credential).includes('synthetic-access-token'),false);
     assert.equal(JSON.stringify(credential).includes('synthetic-refresh-token'),false);
     const status = await auth.status(owner);assert.equal(status.connected,true);assert.equal(status.canSend,true);assert.equal(status.account,'owner@example.com');
-    assert.equal('accessToken' in status,false);assert.equal(await auth.tokens(other),null);
+    assert.ok(status.connectionId);
+    assert.equal(status.connectionId, credential!.connectionId);
+    assert.doesNotMatch(JSON.stringify(status), /synthetic-|refreshToken|accessToken|generation|secret/);
+    assert.equal(await auth.tokens(other),null);
   });
   it('records the source task and prevents a cancelled task from executing its reviewed action',async()=>{
     onRequest=defaultRequest;await connect();
@@ -108,6 +111,86 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
   const reviewCounts = async () => (await pool.query(`SELECT kind, count(*) FROM personal_google_records
     WHERE client_id=$1 AND kind IN ('action','activity') GROUP BY kind ORDER BY kind`, [owner])).rows;
   const conflict = (error: unknown) => error instanceof PersonalGoogleError && error.status === 409;
+
+  it('disconnects only the displayed grant once, even after same-account reauthorization', async () => {
+    await connect();
+    const first = await auth.status(owner);
+    await connect();
+    const current = await auth.status(owner);
+    assert.equal(first.account, current.account);
+    assert.notEqual(first.connectionId, current.connectionId);
+    let wakes = 0;
+    const offset = requests.length;
+    const disconnect = (id: string) => auth.disconnect(owner, id, () => { wakes++; });
+    await assert.rejects(disconnect(first.connectionId!), conflict);
+    assert.deepEqual(await auth.status(owner), current);
+    assert.equal(wakes, 0);
+    assert.equal(requests.length, offset);
+    await duringRequest('/revoke', () => disconnect(current.connectionId!), async () => {
+      assert.equal(wakes, 1);
+      assert.equal(await auth.tokens(owner), null);
+      await assert.rejects(disconnect(current.connectionId!), conflict);
+      await connect();
+    });
+    const revokes = requests.slice(offset).filter(request => request.url.endsWith('/revoke'));
+    assert.equal(revokes.length, 1);
+    assert.equal(await revokes[0].text(), 'token=synthetic-refresh-token');
+    assert.equal(wakes, 1);
+    assert.ok((await auth.status(owner)).connected);
+  });
+
+  for (const failure of [400, 503, 'network', 'timeout'] as const) {
+    it('keeps the local disconnect and distinguishes unconfirmed revocation on ' + failure, async () => {
+      await connect();
+      const current = await auth.status(owner);
+      let wakes = 0, revokes = 0;
+      onRequest = async request => {
+        assert.ok(request.url.endsWith('/revoke'));
+        revokes++;
+        if (failure === 'network') throw new TypeError('synthetic-network-error');
+        if (failure === 'timeout') throw new DOMException('expired', 'TimeoutError');
+        return new Response(null, {status: failure});
+      };
+      try {
+        await assert.rejects(auth.disconnect(owner, current.connectionId!, () => { wakes++; }),
+          { status: 502, code: 'google_revocation_unconfirmed', message: /Disconnected locally/ });
+        assert.equal(wakes, 1);
+        assert.equal(revokes, 1);
+        assert.equal(await auth.tokens(owner), null);
+      } finally { onRequest = defaultRequest; }
+    });
+  }
+
+  it('publishes no stale action or activity when the grant changes during calendar lookup', async () => {
+    await connect();
+    const {source, finish} = await runningSource();
+    for (const task of [undefined, source]) {
+      const before = await reviewCounts();
+      const prepare = () => service.propose(owner, {kind:'calendar.delete', data:{
+        calendarId:'primary', eventId:event.id, title:event.summary,
+      }}, task);
+      await assert.rejects(duringRequest('/events/event-1', prepare, connect), conflict);
+      assert.deepEqual(await reviewCounts(), before);
+    }
+    await finish('complete');
+  });
+
+  it('drops a proposal disconnected during attachment validation without sending mail', async t => {
+    await connect();
+    const {source, finish} = await runningSource();
+    const before = await reviewCounts(), offset = requests.length;
+    const id = (await auth.status(owner)).connectionId!;
+    t.mock.method(files, 'get', async () => {
+      await auth.disconnect(owner, id);
+      return { file: { name: 'fake.pdf' } };
+    });
+    await assert.rejects(service.propose(owner, {kind:'email.send', data: {
+      to:['recipient@example.com'], subject:'Changed account', body:'Review', attachmentIds:['file'],
+    }}, source), conflict);
+    assert.deepEqual(await reviewCounts(), before);
+    assert.deepEqual(requests.slice(offset).map(item => new URL(item.url).pathname), ['/revoke']);
+    await finish('complete');
+  });
 
   it('cannot propose a new action for another account or another room of the same account', async () => {
     await connect();
@@ -147,7 +230,7 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     const tokenEntered = new Promise<void>(resolve=>{entered=resolve;}),barrier = new Promise<void>(resolve=>{release=resolve;});
     onRequest = async request=>{if(new URL(request.url).pathname === '/token'){entered();await barrier;}return defaultRequest(request);};
     const callback = auth.callback(state,'in-flight-code');const rejected = assert.rejects(callback,/disconnected during sign-in/);
-    await tokenEntered;await auth.disconnect(owner);release();await rejected;
+    await tokenEntered;await auth.disconnect(owner,(await auth.status(owner)).connectionId ?? null);release();await rejected;
     assert.equal(await auth.tokens(owner),null);onRequest=defaultRequest;await connect();
   });
   it('persists drafts across service restarts and rejects a stale correction and a different owner',async()=>{
@@ -195,7 +278,7 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     assert.equal(requests.filter(request=>request.method === 'POST' && new URL(request.url).pathname.endsWith('/events')).length,count);
     onRequest=defaultRequest;
   });
-  it('finds an independent review beyond 500 newer records without fetching Google or marking it read', async () => {
+  it('finds an independent review beyond 500 newer records without fetching Google or marking it read', async t => {
     await connect();
     const sent = requests.length;
     const label = '行'.repeat(200);
@@ -205,6 +288,9 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     await pool.query(`INSERT INTO personal_google_records (client_id, kind, id, data, updated_at)
       SELECT $1, 'action', 'old-' || n, '{"status":"succeeded"}'::jsonb, clock_timestamp() + interval '1 second'
       FROM generate_series(1, 501) n`, [owner]);
+    t.after(async () => {
+      await pool.query("DELETE FROM personal_google_records WHERE client_id=$1 AND kind='action' AND id LIKE 'old-%'", [owner]);
+    });
     assert.equal((await store.readPersonalGoogleRecords(owner, 'action')).some(item => item.id === action.id), false);
     const pending = (who = owner) => store.readPersonalAgentPending(who, { limit: 20, offset: 0 });
     assert.equal((await store.readPersonalAgentNotifications(owner)).total, 0);
@@ -267,6 +353,16 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     await connect();
     assert.deepEqual(await pending(), []);
     await assert.rejects(service.action(owner, standalone.action.id), { status: 404 });
+    const visible = async () => (await service.actions(owner)).actions.map(item => item.id);
+    assert.ok((await visible()).includes(sibling.id));
+    assert.ok(!(await visible()).includes(standalone.action.id));
+    await assert.rejects(service.decide(owner, standalone.action.id, standalone.action.updatedAt, 'deny'), conflict);
+    await pool.query(`UPDATE personal_google_records SET data=jsonb_set(data,'{expiresAt}',to_jsonb(now()-interval '1 minute'))
+      WHERE client_id=$1 AND kind='action' AND id=$2`, [owner, standalone.action.id]);
+    await store.readReadyPersonalAgentRounds();
+    assert.equal((await store.readPersonalGoogleRecords(owner,'action',standalone.action.id))[0].data.status, 'expired');
+    assert.ok(!(await visible()).includes(standalone.action.id));
+    await assert.rejects(service.action(owner, standalone.action.id), {status:404});
   });
 
   for (const phase of ['loading an attachment', 'reading profile', 'sending email'] as const) {

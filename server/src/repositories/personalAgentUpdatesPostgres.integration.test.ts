@@ -56,7 +56,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
       selectedModel: { id: 'gpt-5', apiModel: 'gpt-5', provider: 'openai', label: 'GPT', description: '' },
     });
     const tasks = new PersonalAgentTaskService(store, { create: scheduler.createQueuedMessage.bind(scheduler), wake: async () => {} });
-    const credential = await store.rotatePersonalGoogleCredential(owner, 'test-generation', false);
+    const credential = await store.rotatePersonalGoogleCredential(owner, 'test-generation');
     await store.savePersonalGoogleCredential({ ...credential, connectionId: 'test' }, credential.generation);
     const google = new PersonalAgentGoogleService(store, {
       tokens: async () => ({ account: 'test@example.com', connectionId: 'test', scopes: ['https://www.googleapis.com/auth/gmail.send'] }),

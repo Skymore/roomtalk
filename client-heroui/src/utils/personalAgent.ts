@@ -87,7 +87,9 @@ const request = async <T>(clientId: string, path: string, method = 'GET', data?:
   });
   const payload = response.ok ? await response.json() : await response.json().catch(() => null);
   checkAccount();
-  if (!response.ok) throw Object.assign(new Error(typeof payload?.error === 'string' ? payload.error : `Personal agent request failed (${response.status})`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(typeof payload?.error === 'string' ? payload.error : `Personal agent request failed (${response.status})`), {
+    status: response.status, code: typeof payload?.code === 'string' ? payload.code : undefined,
+  });
   return payload as T;
 };
 
@@ -332,7 +334,7 @@ export interface PersonalGoogleAction {
   target?: PersonalCalendarEvent; result?: string; error?: string; expiresAt: string;
 }
 export interface PersonalGoogleStatus {
-  configured: boolean; connected: boolean; account?: string; canSend: boolean; canEditCalendar: boolean;
+  configured: boolean; connected: boolean; connectionId?: string; account?: string; canSend: boolean; canEditCalendar: boolean;
 }
 export interface PersonalCalendarChoice { id: string; name: string; timeZone: string; accessRole: string; }
 export const personalGoogleRequest = <T>(clientId: string,path: string,method = 'GET',data?: Record<string,unknown>) => request<T>(clientId,path,method,data);

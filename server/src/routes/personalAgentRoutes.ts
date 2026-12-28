@@ -62,7 +62,8 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     } catch (error) {
       if (error instanceof PersonalComputerError)return res.status(error.status).json({error:error.message});
       if (error instanceof z.ZodError) return res.status(422).json({error:error.issues.map(issue=>issue.message).join('; ')});
-      if (error instanceof PersonalGoogleError || error instanceof GoogleApiError || error instanceof RecurringEventError) return res.status(error.status).json({error:error.message});
+      if (error instanceof PersonalGoogleError) return res.status(error.status).json({error:error.message,code:error.code});
+      if (error instanceof GoogleApiError || error instanceof RecurringEventError) return res.status(error.status).json({error:error.message});
       if (error instanceof PersonalAgentTaskError) return res.status(error.statusCode).json({error:error.message});
       if (error instanceof PdfError) return res.status(error.status).json({ error: error.message });
       if (error instanceof PersonalAgentFileError) return res.status(error.statusCode).json({ error: error.message });
@@ -86,6 +87,9 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     return res.json({ profile, rooms, goals, ideas: ideas?.ideas || [] });
   }));
 
+  const wakeReviewedTasks = async () => {
+    await options.reviewDecided?.().catch(error => options.logger.warn('Task wake will recover on the scheduler tick', {error}));
+  };
   app.get('/api/personal-agent/google/callback', async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     if (req.query.error) return res.status(400).type('html').send('<h1>Google connection cancelled</h1><p>Return to RoomTalk.</p>');
@@ -93,6 +97,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
       if (!options.google) throw new PersonalGoogleError('Google is unavailable',503);
       if (typeof req.query.state !== 'string' || typeof req.query.code !== 'string') throw new PersonalGoogleError('Google callback is incomplete',400);
       await options.google.auth.callback(req.query.state,req.query.code);
+      void wakeReviewedTasks();
       return res.type('html').send('<h1>Google is connected</h1><p>Return to RoomTalk and refresh your personal assistant.</p>');
     } catch (error) {
       return res.status(error instanceof PersonalGoogleError ? error.status : 502).type('text').send(error instanceof PersonalGoogleError ? error.message : 'Google could not complete sign-in. Connect again.');
@@ -100,9 +105,19 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   });
   const google = () => {if (!options.google) throw new PersonalGoogleError('Google is unavailable',503); return options.google;};
   app.get('/api/personal-agent/openbot',withProfile(async(_req,res)=>res.json(await new OpenBotAdapter().probe())));
-  app.get('/api/personal-agent/google',withProfile(async (_req,res,profile)=>res.json(await google().auth.status(profile.clientId))));
+  app.get('/api/personal-agent/google',withProfile(async (_req,res,profile)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    return res.json(await google().auth.status(profile.clientId));
+  }));
   app.post('/api/personal-agent/google/connect',withProfile(async (req,res,profile)=>res.json(await google().auth.connect(profile.clientId,req.body?.capability === 'write'))));
-  app.post('/api/personal-agent/google/disconnect',withProfile(async (_req,res,profile)=>{await google().auth.disconnect(profile.clientId);return res.json({disconnected:true});}));
+  app.post('/api/personal-agent/google/disconnect',withProfile(async (req,res,profile)=>{
+    const expected = req.body?.expectedConnectionId;
+    if (typeof expected !== 'string' || !expected.trim()) {
+      throw new PersonalGoogleError('Refresh the Google connection before disconnecting.',409);
+    }
+    await google().auth.disconnect(profile.clientId, expected, wakeReviewedTasks);
+    return res.json({disconnected:true});
+  }));
   app.get('/api/personal-agent/mail',withProfile(async (req,res,profile)=>res.json(await google().mail(profile.clientId,typeof req.query.q === 'string' ? req.query.q : undefined))));
   app.get('/api/personal-agent/mail/threads/:id',withProfile(async (req,res,profile)=>res.json(await google().thread(profile.clientId,req.params.id))));
   app.post('/api/personal-agent/mail/attachments',withProfile(async (req,res,profile)=>res.status(201).json(await google().importAttachment(profile.clientId,textField(req.body?.reference,'attachment reference',4000)))));
@@ -129,7 +144,8 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   app.post('/api/personal-agent/actions/:id/decide',withProfile(async (req,res,profile)=>{
     const input = z.object({expectedUpdatedAt:z.string(),decision:z.enum(['approve','deny'])}).parse(req.body);
     const result=await google().decide(profile.clientId,req.params.id,input.expectedUpdatedAt,input.decision);
-    await options.reviewDecided?.().catch(error=>options.logger.warn('Reviewed action saved; task wake will recover on the scheduler tick',{error}));return res.json(result);
+    await wakeReviewedTasks();
+    return res.json(result);
   }));
 
   app.get('/api/personal-agent/computer',withProfile(async(req,res,profile)=>{

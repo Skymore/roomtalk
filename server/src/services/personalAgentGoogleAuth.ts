@@ -6,7 +6,7 @@ import { CodexAuthCipher } from './codexConnection';
 import { PersonalGoogleCredential } from './personalAgentGoogleTypes';
 
 export class PersonalGoogleError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
 export interface PersonalGoogleConfig {
   clientId?: string; clientSecret?: string; encryptionKey?: string; redirectUri?: string;
@@ -31,14 +31,14 @@ export class PersonalAgentGoogleAuth {
   async tokens(clientId: string) { return this.decode(await this.store.readPersonalGoogleCredential!(clientId)); }
   async status(clientId: string) {
     const tokens = await this.tokens(clientId);
-    return {configured:this.configured(),connected:Boolean(tokens),account:tokens?.account,
+    return {configured:this.configured(),connected:Boolean(tokens),account:tokens?.account,connectionId:tokens?.connectionId,
       canSend:tokens?.scopes.includes('https://www.googleapis.com/auth/gmail.send') ?? false,
       canEditCalendar:tokens?.scopes.includes('https://www.googleapis.com/auth/calendar.events') ?? false};
   }
   async connect(clientId: string, write: boolean) {
     if (!this.configured()) throw new PersonalGoogleError('Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI and CODEX_AUTH_ENCRYPTION_KEY to connect Google',503);
     const id = randomBytes(32).toString('base64url'), verifier = randomBytes(48).toString('base64url'), generation = randomUUID();
-    const existing = this.decode(await this.store.rotatePersonalGoogleCredential!(clientId,generation,false));
+    const existing = this.decode(await this.store.rotatePersonalGoogleCredential!(clientId,generation));
     const scopes = Array.from(new Set([
       'https://www.googleapis.com/auth/gmail.readonly',
       'https://www.googleapis.com/auth/calendar.events.readonly',
@@ -96,12 +96,21 @@ export class PersonalAgentGoogleAuth {
     if (!await this.store.refreshPersonalGoogleCredential!(clientId,tokens.connectionId,secret)) throw new PersonalGoogleError('Google was disconnected during refresh',409);
     return token.access_token;
   }
-  async disconnect(clientId: string) {
+  async disconnect(clientId: string, expectedConnectionId: string | null, onDisconnected?: () => void) {
     const tokens = await this.tokens(clientId);
-    await this.store.rotatePersonalGoogleCredential!(clientId,randomUUID(),true);
+    if ((tokens?.connectionId ?? null) !== expectedConnectionId ||
+        !await this.store.disconnectPersonalGoogleCredential!(clientId, expectedConnectionId, randomUUID())) {
+      throw new PersonalGoogleError('Google connection changed. Check the current account.', 409);
+    }
+    onDisconnected?.();
     if (!tokens) return;
-    const response = await this.fetcher('https://oauth2.googleapis.com/revoke',{method:'POST',
-      headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:tokens.refreshToken ?? tokens.accessToken}),signal:AbortSignal.timeout(15000)});
-    if (!response.ok && response.status !== 400) throw new PersonalGoogleError('Disconnected locally. Remove access in Google account settings; Google revocation failed.',502);
+    const response = await this.fetcher('https://oauth2.googleapis.com/revoke', {
+      method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({token: tokens.refreshToken ?? tokens.accessToken}), signal: AbortSignal.timeout(15000),
+    }).catch(() => null);
+    if (response?.status !== 200) throw new PersonalGoogleError(
+      'Disconnected locally. Google did not confirm revocation. Check your Google Account permissions.',
+      502, 'google_revocation_unconfirmed',
+    );
   }
 }
