@@ -854,6 +854,24 @@ describe('message socket handlers', () => {
     assert.deepEqual(missingResponse, { success: false, error: 'Quoted message not found' });
   });
 
+  it('keeps personal messages and choice receipts out of the plain text write paths', async () => {
+    const { socket, store } = createHarness();
+    store.rooms = [room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' })];
+    const choice = '[OpenMuse choice] {"optionId":"B"}';
+    const replies: Array<{ success: boolean }> = [];
+    for (const content of ['ordinary text', choice]) {
+      await socket.invoke('send_message', { roomId: 'room-1', content }, (ack: { success: boolean }) => replies.push(ack));
+      store.messages = [message({ content, turnId: 'accepted' })];
+      await socket.invoke('edit_message', {
+        roomId: 'room-1', messageId: 'message-1', newContent: '[OpenMuse choice] {"optionId":"A"}',
+      }, (ack: { success: boolean }) => replies.push(ack));
+    }
+    assert.deepEqual(replies.map(ack => ack.success), [false, false, false, false]);
+    assert.deepEqual(store.appendedMessages, []);
+    assert.deepEqual(store.editedMessages, []);
+    assert.equal(store.messages[0].content, choice);
+  });
+
   it('edits messages with callbacks and leaves durable fan-out to room_events', async () => {
     const unregistered = createHarness(null);
     let unregisteredResponse: unknown;

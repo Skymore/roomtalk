@@ -5,6 +5,7 @@ import { createRoomRecord, createUserMessage } from '../services/messageDomain';
 import { PersonalAgentScheduler } from '../services/personalAgentScheduler';
 import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 import type { PersonalGoogleAction, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
+import { encodeJevAction } from '../services/personalChoices/domain';
 import { createPostgresPool } from './postgresPool';
 import { PostgresPool, PostgresStore } from './postgresStore';
 import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
@@ -119,6 +120,186 @@ describe('personal agent round continuations', { skip: !url }, () => {
     assert.ok((await store.appendMessageIdempotent(message))?.inserted);
     return message;
   }
+
+  async function history(roomId: string, turnId?: string, content = 'Original trip request') {
+    const prompt = createUserMessage({ roomId, clientId: owner, id: randomUUID(), content });
+    const reply = { ...prompt, clientId: 'ai_assistant', id: randomUUID(), messageType: 'ai' as const,
+      turnId, status: 'complete' as const, content: 'Choose a city' };
+    assert.ok(await store.appendMessage(prompt));
+    assert.ok(await store.appendMessage(reply));
+    return {
+      retry: () => store.truncateBeforeMessage(roomId, reply.id),
+      edit: (text = 'Edited trip request') => store.updateMessageAndTruncateAfter(roomId, prompt.id, text),
+    };
+  }
+
+  for (const state of ['paused', 'cancelled', 'error', 'running', 'remote lease', 'unanswered', 'answered',
+    'awaiting_review', 'executing', 'succeeded', 'manual', 'summary'] as const) {
+    it('preserves history on retry and edit while blocked by ' + state, async () => {
+      const source = await round(['unanswered', 'answered', 'summary'].includes(state) ? ['City?'] : [], 'side', state === 'answered');
+      const { roomId, turn } = source;
+      const { retry, edit } = await history(roomId, turn.id);
+      if (state === 'answered' || state === 'summary') {
+        await source.answer(0, 'Seattle');
+        if (state === 'answered') await source.complete();
+      } else if (state === 'awaiting_review' || state === 'executing' || state === 'succeeded') await source.review(state);
+      else if (state === 'manual') await enqueue(roomId, 'Later');
+      else if (state === 'running') await store.upsertRoomAgentTurn({ ...turn, status: 'running' });
+      else if (state === 'remote lease') assert.ok(await store.acquireCodeAgentRoomLease(roomId, randomUUID(), 'peer', turn.updatedAt, 60000));
+      else if (state !== 'unanswered') await pool.query('UPDATE rooms SET personal_agent_task_control=$2 WHERE id=$1', [roomId, state]);
+
+      const before = await source.messages(), head = await store.readRoomEventHead(roomId);
+      const results = [await retry(), await edit()];
+      assert.deepEqual(await source.messages(), before);
+      assert.equal(await store.readRoomEventHead(roomId), head);
+      for (const result of results) {
+        assert.equal(result?.targetFound, true);
+        assert.equal(result.blocked, true);
+        assert.equal(result.updatedMessage, undefined);
+      }
+      if (state === 'running' || state === 'remote lease' || state === 'awaiting_review') {
+        const followUp = { ...scheduler().createQueuedMessage(owner, roomId, 'New request'), clientMessageId: randomUUID() };
+        assert.ok((await store.appendMessageIdempotent(followUp))?.inserted);
+        const context = await store.readMessagePageByRoom(roomId, { agentContext: true });
+        assert.deepEqual(context.messages, before);
+      }
+    });
+  }
+
+  const choice = encodeJevAction({ panelId: 'cities', threadId: 'trip', candidateSetVersion: 1, optionId: 'Seattle' });
+
+  it('rolls back a personal choice on placeholder collision and accepts the same delivery once', async () => {
+    const { id: roomId } = await store.createPersonalAgentThread(owner, 'Trip');
+    const now = new Date().toISOString(), turnId = randomUUID(), head = await store.readRoomEventHead(roomId);
+    const message = createUserMessage({ roomId, clientId: owner, id: randomUUID(), clientMessageId: randomUUID(), content: choice });
+    const marker = () => store.readPersonalComputerRecords(owner, 'choice', message.id);
+    const submit = (id: string) => store.beginCodeAgentTurn({ roomId, ownerId: 'worker', now, leaseTtlMs: 60000,
+      turn: { id: turnId, roomId, status: 'running', startedAt: now, updatedAt: now, backend: 'codex-app-server', assistantName: 'Agent' },
+      placeholder: { id, roomId, turnId, clientId: 'ai_assistant', timestamp: now, content: '', messageType: 'ai', status: 'streaming' },
+      personalChoice: { message, async accept(records) {
+        assert.ok(await records.putPersonalComputerRecord!(owner, 'choice', message.id, { selected: 'Seattle' }, true));
+        return 'Seattle';
+      } },
+    });
+    await assert.rejects(submit(message.id), { code: '23505', constraint: 'room_messages_pkey' });
+    assert.deepEqual(await marker(), []);
+    assert.deepEqual(await store.readMessagesByRoom(roomId), []);
+    assert.deepEqual(await store.readRoomAgentTurns(roomId), []);
+    assert.equal(await store.hasActiveCodeAgentRoomLease(roomId, now), false);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+
+    const placeholderId = randomUUID(), result = await submit(placeholderId);
+    assert.equal(result.outcome, 'started');
+    assert.equal(result.choicePrompt, 'Seattle');
+    assert.equal(result.lease.fence, 1);
+    assert.notEqual((await submit(randomUUID())).outcome, 'started');
+    assert.deepEqual(await marker(), [{ id: message.id, data: { selected: 'Seattle' } }]);
+    assert.deepEqual((await store.readMessagesByRoom(roomId)).map(m => [m.id, m.turnId]), [[message.id, turnId], [placeholderId, turnId]]);
+  });
+
+  it('blocks retry and edit of a previous personal choice even when idle', async () => {
+    const { roomId, turn, messages } = await round();
+    const { retry, edit } = await history(roomId, turn.id, choice);
+    const before = await messages(), head = await store.readRoomEventHead(roomId);
+    const results = [await retry(), await edit()];
+    assert.deepEqual(await messages(), before);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+    for (const result of results) {
+      assert.equal(result?.targetFound, true);
+      assert.equal(result.blocked, true);
+    }
+  });
+
+  it('cannot turn an ordinary prompt into a personal choice by editing', async () => {
+    const { roomId, turn, messages } = await round();
+    const { edit } = await history(roomId, turn.id);
+    const before = await messages(), head = await store.readRoomEventHead(roomId);
+    assert.equal((await edit('  ' + choice))?.blocked, true);
+    assert.deepEqual(await messages(), before);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+  });
+
+  it('cannot turn a queued follow-up into a personal choice by editing', async () => {
+    const { roomId, messages } = await round();
+    const manual = await enqueue(roomId, 'Later');
+    const before = await messages(), head = await store.readRoomEventHead(roomId);
+    assert.equal(await store.updateCodeAgentQueuedMessage(roomId, manual.id, {
+      expectedState: 'queued', queuedInput: manual.codeAgentQueuedInput!, content: '  ' + choice,
+    }), null);
+    assert.deepEqual(await messages(), before);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+  });
+
+  for (const control of ['paused', 'cancelled', 'error']) {
+    it('acknowledges an existing input but refuses a new one when ' + control, async () => {
+      const source = await round(['City?']);
+      const { roomId } = source;
+      const message = { ...scheduler().createQueuedMessage(owner, roomId, 'Accepted'),
+        clientMessageId: randomUUID(), codeAgentImageMessageIds: ['image'] };
+      const send = (clientMessageId = message.clientMessageId) =>
+        store.appendMessageIdempotent({ ...message, id: randomUUID(), clientMessageId });
+      const attempts = await Promise.all([send(), send()]);
+      assert.equal(attempts.filter(item => item?.inserted).length, 1);
+      const accepted = attempts[0]!.message;
+      assert.equal(accepted.id, attempts[1]!.message.id);
+      assert.equal(accepted.codeAgentQueuedInput?.state, 'queued');
+      assert.deepEqual(accepted.codeAgentImageMessageIds, ['image']);
+      await pool.query('UPDATE rooms SET personal_agent_task_control=$2 WHERE id=$1', [roomId, control]);
+      const head = await store.readRoomEventHead(roomId);
+      const replay = await send();
+      assert.equal(replay?.inserted, false);
+      assert.equal(replay.message.id, accepted.id);
+      assert.equal(await send(randomUUID()), null);
+      assert.deepEqual((await source.messages()).map(row => row.id), [accepted.id]);
+      assert.equal(await store.readRoomEventHead(roomId), head);
+    });
+  }
+
+  it('rechecks a write waiting behind a pause before changing history, media or the queue', async () => {
+    const { roomId, turn, messages } = await round();
+    const { retry, edit } = await history(roomId, turn.id);
+    const image = createUserMessage({ id: randomUUID(), roomId, clientId: owner, content: 'Photo' });
+    assert.ok(await store.appendMediaMessageWithAsset(image, { id: randomUUID(), roomId, messageId: image.id,
+      objectKey: randomUUID(), kind: 'image', byteSize: 7, mimeType: 'image/png', createdAt: image.timestamp }));
+    const before = await messages(), head = await store.readRoomEventHead(roomId);
+    const control = await pool.connect();
+    try {
+      await control.query('BEGIN');
+      await control.query("UPDATE rooms SET personal_agent_task_control='paused' WHERE id=$1", [roomId]);
+      const followUp = { ...scheduler().createQueuedMessage(owner, roomId, 'Too late'), clientMessageId: randomUUID() };
+      const writes = Promise.all([retry(), edit(), store.appendMessageIdempotent(followUp)]);
+      const deadline = Date.now() + 5000;
+      while (!(await control.query(`SELECT 1 FROM pg_locks WHERE locktype='transactionid'
+          AND transactionid=pg_current_xact_id()::xid AND NOT granted`)).rows.length) {
+        assert.ok(Date.now() < deadline, 'a concurrent write must reach the room lock');
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      await control.query('COMMIT');
+      const [retried, edited, appended] = await writes;
+      assert.deepEqual([retried?.blocked, edited?.blocked, appended], [true, true, null]);
+      assert.deepEqual(await messages(), before);
+      assert.ok(await store.getMediaAssetByMessageId(image.id));
+      assert.equal(await store.readRoomEventHead(roomId), head);
+    } catch (error) {
+      await control.query('ROLLBACK');
+      throw error;
+    } finally { control.release(); }
+  });
+
+  it('allows idle personal retries and edits and leaves ordinary workspace semantics intact', async () => {
+    const workspace = createRoomRecord({ roomId: randomUUID(), creatorId: owner, type: 'codeAgent', name: 'Ordinary' });
+    assert.ok(await store.saveRoom(workspace));
+    for (const roomId of [(await round()).roomId, workspace.id]) {
+      for (const operation of ['retry', 'edit'] as const) {
+        const actions = await history(roomId);
+        if (roomId === workspace.id) await enqueue(roomId, 'Ordinary follow-up');
+        const result = await actions[operation]();
+        assert.equal(result?.targetFound, true);
+        assert.ok(!result.blocked);
+        assert.equal(result.messages.at(-1)?.content, operation === 'edit' ? 'Edited trip request' : 'Original trip request');
+      }
+    }
+  });
 
   function begin(roomId: string, queuedMessageId?: string, turnId: string = randomUUID()) {
     const now = new Date().toISOString();
@@ -300,6 +481,11 @@ describe('personal agent round continuations', { skip: !url }, () => {
         expectedState: 'queued', queuedInput: { ...queuedInput, state: 'steering' },
       }), null);
       assert.equal(await store.deleteCodeAgentQueuedMessage(roomId, summary.id), null);
+      const head = await store.readRoomEventHead(roomId);
+      assert.equal(await store.updateCodeAgentQueuedMessage(roomId, manual.id, {
+        expectedState: 'queued', queuedInput: { ...manual.codeAgentQueuedInput!, state: 'steering' },
+      }), null);
+      assert.equal(await store.readRoomEventHead(roomId), head);
       const edited = await store.updateCodeAgentQueuedMessage(roomId, manual.id, {
         expectedState: 'queued', queuedInput: manual.codeAgentQueuedInput!, content: 'Edited',
       });

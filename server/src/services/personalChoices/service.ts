@@ -52,11 +52,12 @@ export class JevService {
   ) {}
   get mode() { return this.deps.mode; }
   /** Host adaptation: keep the actual accepted user prompt bound to the active Codex turn. */
-  async beginTurn(owner: string, threadId: string, turnId: string, text: string): Promise<string> {
+  async beginTurn(owner: string, threadId: string, turnId: string, text: string, choiceTransaction?: Store): Promise<string> {
     const action = parseJevAction(text);
-    const prompt = action ? (await this.select(owner, threadId, action)).continuation : text;
+    if (choiceTransaction && !action) throw new Error("Expected a choice");
+    const prompt = action ? (await this.select(owner, threadId, action, choiceTransaction)).continuation : text;
     if (!action) await this.expireIfUnchanged(owner, threadId, await this.headSnapshot(owner, threadId), turnId);
-    await this.store.put(owner, "jev_user_messages", {id: `${threadId}:${turnId}`, text: prompt});
+    await (choiceTransaction ?? this.store).put(owner, "jev_user_messages", {id: `${threadId}:${turnId}`, text: prompt});
     return prompt;
   }
   async userMessage(owner: string, threadId: string, turnId: string): Promise<string | undefined> {
@@ -305,11 +306,13 @@ export class JevService {
     owner: string,
     threadId: string,
     rawAction: JevAction,
+    choiceTransaction?: Store,
   ): Promise<{ continuation: string; panel: JevPanel }> {
+    const store = choiceTransaction ?? this.store;
     const action = jevActionSchema.parse(rawAction);
     if (action.threadId !== threadId)
       throw new Error("This choice belongs to another conversation");
-    const record = await this.store.get<PanelRecord>(owner, "jev_panels", action.panelId);
+    const record = await store.get<PanelRecord>(owner, "jev_panels", action.panelId);
     if (
       !record ||
       record.panel.threadId !== threadId ||
@@ -319,17 +322,19 @@ export class JevService {
     const option = record.candidates.find((o) => o.id === action.optionId);
     if (!option || !record.panel.options.some((o) => o.id === action.optionId))
       throw new Error("This option is unavailable");
-    const head = await this.store.get<ThreadRecord>(owner, "jev_threads", threadId);
+    const head = await store.get<ThreadRecord>(owner, "jev_threads", threadId);
     if (
       !head ||
       head.revision !== action.candidateSetVersion ||
       head.currentPanelId !== action.panelId
     )
       throw new Error("These choices have been superseded");
+    // Replays of an accepted send are handled by clientMessageId before a new turn starts.
+    if (choiceTransaction && head.selectedId) throw new Error("This choice was already submitted");
     if (head.selectedId && head.selectedId !== action.optionId)
       throw new Error("A different choice was already selected");
     if (!head.selectedId) {
-      const claimed = await this.store.compareAndSwap<ThreadRecord>(
+      const claimed = await store.compareAndSwap<ThreadRecord>(
         owner,
         "jev_threads",
         threadId,
@@ -337,7 +342,8 @@ export class JevService {
         { selectedId: action.optionId },
       );
       if (!claimed) {
-        const reread = await this.store.get<ThreadRecord>(owner, "jev_threads", threadId);
+        if (choiceTransaction) throw new Error("This choice has changed");
+        const reread = await store.get<ThreadRecord>(owner, "jev_threads", threadId);
         if (reread?.selectedId !== action.optionId || reread?.currentPanelId !== action.panelId)
           throw new Error("This choice has changed");
       }

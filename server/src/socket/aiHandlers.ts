@@ -25,6 +25,7 @@ import {
 import { notifyRoomMessageBestEffort } from '../services/pushNotifications';
 import { CODE_AGENT_ACCESS_DENIED_MESSAGE } from '../services/codeAgentRoomAccess';
 import { normalizeCodexRunSettings } from '../services/codexRunSettings';
+import { jevActionPrefix } from '../services/personalChoices/domain';
 import type { CodeAgentRunnerMode } from '../services/codeAgentRunnerProtocol';
 import type { CodeAgentTurnInput } from '../services/codeAgentSessionService';
 import type { A2UIActionEvent, AIModelOption, CodexPermissionMode, CodexReasoningEffort, CodexServiceTier, Message } from '../types';
@@ -33,6 +34,7 @@ import { buildE2EFakeA2UIBatches } from '../services/e2eFakeA2UI';
 import type { AssistantRunEventPublisher } from '../services/assistantRunEvents';
 import { hasRoomAccess } from './roomAccess';
 import { authorizeRoomAction, buildRoomPermissions, getRoomMessage } from './roomAuthorization';
+import { isBoundedSocketIdentifier } from './socketPayloadValidation';
 import { SocketConnectionContext, SocketHandlerDeps } from './types';
 
 // Upper bound on the AI response length (Anthropic). Raised from 8096 to reduce
@@ -53,6 +55,8 @@ const getE2EFakeAIChunkDelayMs = () => {
 const wait = (delayMs: number) => new Promise(resolve => setTimeout(resolve, delayMs));
 
 const IMAGE_MODEL_REQUIRED = 'This model cannot read images. Choose a model with image input and try again.';
+const isValidClientMessageId = (value: unknown) => isBoundedSocketIdentifier(value) && !!value.trim();
+const isChoiceInput = (content: string) => content.trimStart().startsWith(jevActionPrefix);
 
 const appendAIErrorNotice = (content: string, notice: string) => (
   content.trim().length > 0 ? `${content}\n\n${notice}` : notice
@@ -514,6 +518,7 @@ type SendMessageAndAskAIAckCallback = (response: {
   aiMessageId?: string;
   aiStarted?: boolean;
   aiError?: string;
+  code?: string;
   error?: string;
 }) => void;
 
@@ -1245,6 +1250,24 @@ export function registerAIHandlers({
     });
   };
 
+  const submittedTurnInput = (data: SendMessageAndAskAIData, clientId: string, promptMessage?: Message): CodeAgentTurnInput => ({
+    ...buildCodeAgentTurnInput({
+      roomId: data.roomId,
+      clientId,
+      selectedModel: normalizeAIModel(data.model),
+      maxContextMessages: data.maxContextMessages,
+      socket,
+      requestedMode: data.codeAgentMode,
+      promptMessage,
+    }),
+    codexRunSettings: normalizeCodexRunSettings(
+      data.codexModel,
+      data.codexReasoningEffort,
+      data.codexPermissionMode,
+      data.codexServiceTier,
+    ),
+  });
+
   socket.on('queue_code_agent_input', async (
     data: SendMessageAndAskAIData,
     callback?: (response: { success: boolean; message?: Message; error?: string }) => void
@@ -1282,6 +1305,16 @@ export function registerAIHandlers({
       callback?.({ success: false, error: codeAgentSessionService ? CODE_AGENT_ACCESS_DENIED_MESSAGE : 'Workspace is unavailable' });
       return;
     }
+    if (postAuth.actor.room.personalAgentOwnerId) {
+      if (!isValidClientMessageId(data.clientMessageId)) {
+        callback?.({ success: false, error: 'Invalid client message ID' });
+        return;
+      }
+      if (isChoiceInput(data.content)) {
+        callback?.({ success: false, error: 'Choices must be confirmed directly' });
+        return;
+      }
+    }
     const imageMessageIds = await readCodeAgentImageMessageIds(store, data.roomId, clientId, data.imageMessageIds);
     if (!imageMessageIds.ok) {
       callback?.({ success: false, error: imageMessageIds.error });
@@ -1308,26 +1341,7 @@ export function registerAIHandlers({
       clientMessageId: data.clientMessageId,
     });
     if (imageMessageIds.ids.length > 0) message.codeAgentImageMessageIds = imageMessageIds.ids;
-    const codexRunSettings = normalizeCodexRunSettings(
-      data.codexModel,
-      data.codexReasoningEffort,
-      data.codexPermissionMode,
-      data.codexServiceTier
-    );
-    const result = await codeAgentSessionService.queueTurn({
-      ...buildCodeAgentTurnInput({
-        roomId: data.roomId,
-        clientId,
-        selectedModel: normalizeAIModel(data.model),
-        codexModel: codexRunSettings.model,
-        codexReasoningEffort: codexRunSettings.reasoningEffort,
-        codexPermissionMode: codexRunSettings.permissionMode,
-        codexServiceTier: codexRunSettings.serviceTier,
-        maxContextMessages: data.maxContextMessages,
-        socket,
-        requestedMode: data.codeAgentMode,
-      }),
-    }, message);
+    const result = await codeAgentSessionService.queueTurn(submittedTurnInput(data, clientId), message);
     callback?.(result);
   });
 
@@ -1375,11 +1389,19 @@ export function registerAIHandlers({
         return;
       }
 
+      if (room.personalAgentOwnerId && !data.retryForMessageId) {
+        callback?.({ success: false, error: 'Choose a response to retry' });
+        return;
+      }
       let requestedMode: CodeAgentRunnerMode | undefined;
       if (data.retryForMessageId) {
         const retryTarget = await getRoomMessage(store, data.roomId, data.retryForMessageId);
         if (!retryTarget) {
           callback?.({ success: false, error: 'Message not found' });
+          return;
+        }
+        if (room.personalAgentOwnerId && retryTarget.messageType !== 'ai') {
+          callback?.({ success: false, error: 'Choose a response to retry' });
           return;
         }
         const retryAuth = await authorizeRoomAction({
@@ -1397,6 +1419,10 @@ export function registerAIHandlers({
         const truncation = await store.truncateBeforeMessage(data.roomId, data.retryForMessageId);
         if (!truncation) {
           callback?.({ success: false, error: 'Unable to update message history before generating a response' });
+          return;
+        }
+        if (truncation.blocked) {
+          callback?.({ success: false, error: 'This response cannot be retried in the current task' });
           return;
         }
         if (!truncation.targetFound) {
@@ -1471,6 +1497,10 @@ export function registerAIHandlers({
         callback?.({ success: false, error: CODE_AGENT_ACCESS_DENIED_MESSAGE });
         return;
       }
+      if (roomForAIRequest.personalAgentOwnerId && !isValidClientMessageId(data.clientMessageId)) {
+        callback?.({ success: false, error: 'Invalid client message ID' });
+        return;
+      }
     }
     const imageMessageIds = await readCodeAgentImageMessageIds(
       store,
@@ -1496,7 +1526,7 @@ export function registerAIHandlers({
     const userMessage = createUserMessage({
       id: uuidv4(),
       clientId,
-      content: data.content,
+      content: roomForAIRequest.personalAgentOwnerId ? data.content.trim() : data.content,
       roomId: data.roomId,
       username: postAuth.actor.member.nickname || data.username,
       avatar: data.avatar,
@@ -1513,6 +1543,33 @@ export function registerAIHandlers({
         model: data.model,
         maxContextMessages: data.maxContextMessages,
       }, clientId, callback, { prompt: userMessage });
+      return;
+    }
+
+    if (roomForAIRequest.personalAgentOwnerId) {
+      if (!codeAgentSessionService) {
+        callback?.({ success: false, error: 'Workspace is unavailable' });
+        return;
+      }
+      if (isChoiceInput(data.content)) {
+        await codeAgentSessionService.startTurn({
+          ...submittedTurnInput(data, clientId, userMessage),
+          personalChoice: true,
+        }, ack => {
+          if (!ack.success || !ack.userMessage) {
+            callback?.({ success: false, error: ack.error || 'Could not confirm the choice', ...(ack.code ? { code: ack.code } : {}) });
+            return;
+          }
+          callback?.({ success: true, userMessage: ack.userMessage, aiStarted: true, aiMessageId: ack.messageId });
+        });
+        return;
+      }
+      const queued = await codeAgentSessionService.queueTurn(submittedTurnInput(data, clientId), userMessage);
+      if (!queued.success || !queued.message) {
+        callback?.({ success: false, error: queued.error || 'Failed to save queued agent input', ...(queued.code ? { code: queued.code } : {}) });
+        return;
+      }
+      callback?.({ success: true, userMessage: queued.message, aiStarted: false });
       return;
     }
 
@@ -1611,6 +1668,14 @@ export function registerAIHandlers({
       callback?.({ success: false, error: 'Queued agent inputs must be edited from their queue controls' });
       return;
     }
+    if (room.personalAgentOwnerId && (targetMessage.messageType !== 'text' || targetMessage.clientId !== clientId)) {
+      callback?.({ success: false, error: 'Choose one of your text messages to edit' });
+      return;
+    }
+    if (room.personalAgentOwnerId && (isChoiceInput(targetMessage.content) || isChoiceInput(data.newContent))) {
+      callback?.({ success: false, error: 'Choices cannot be edited' });
+      return;
+    }
 
     const editAuth = await authorizeRoomAction({
       store,
@@ -1628,6 +1693,10 @@ export function registerAIHandlers({
     const editResult = await store.updateMessageAndTruncateAfter(data.roomId, data.messageId, data.newContent);
     if (!editResult) {
       callback?.({ success: false, error: 'Failed to save edited message' });
+      return;
+    }
+    if (editResult.blocked) {
+      callback?.({ success: false, error: 'This message cannot be edited in the current task' });
       return;
     }
 

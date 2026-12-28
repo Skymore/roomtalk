@@ -41,7 +41,7 @@ const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction
   return <div className="w-full max-w-[440px] space-y-[13px] rounded-[20px] border border-default-200 bg-content1 p-[17px]" data-testid="personal-choice-card">
     <div className="space-y-1"><h3 className="text-lg font-semibold">{panel.title}</h3><p className="text-xs text-default-500">{t(panel.mode==='sample'?'personalChoicesSample':'personalChoicesLive')}</p>
       {preferred && !selectedId && <p className="text-xs text-default-500">{t('personalChoicesPrevious',{label:preferred.label})}</p>}
-      {(availability==='wrong-thread' || availability==='stale') && <p className="text-xs text-default-500">{t('personalChoicesEarlier')}</p>}
+      {!selectedId && !submittingId && !canRetry && (availability==='wrong-thread' || availability==='stale') && <p className="text-xs text-default-500">{t('personalChoicesEarlier')}</p>}
       {selectedId && <p className="text-xs text-default-500">{t('personalChoicesSubmitted')}</p>}
     </div>
     {panel.type==='clarification'?<div className="flex flex-wrap gap-2">{panel.options.map((option,index)=><React.Fragment key={option.id}>{button(option,index+1)}</React.Fragment>)}</div>:
@@ -49,7 +49,7 @@ const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction
         {!!option.details.length && <ul className="list-inside list-disc text-sm text-default-600">{option.details.map((detail,index)=><li key={index}>{detail}</li>)}</ul>}
         <div className="space-y-1">{option.sources.map(source=><a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" aria-label={t('personalChoicesSource',{title:source.title})} className="flex items-center gap-1 break-words text-xs text-foreground underline">{source.title}<Icon icon="lucide:external-link"/></a>)}</div>
         {button(option,index+1)}</div>)}</div>}
-    {submitError && <p role="alert" className="text-sm text-danger">{submitError}</p>}
+    {submitError && !selectedId && <p role="alert" className="break-words text-sm text-danger">{submitError}</p>}
     {failedOptionId && !selectedId && <Button size="sm" variant="light" isDisabled={!canRetry} onPress={()=>void choose(failedOptionId,true)}>{t('personalChoicesRetry')}</Button>}
   </div>;
 };

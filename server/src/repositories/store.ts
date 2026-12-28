@@ -176,6 +176,9 @@ export interface CodeAgentTurnClaim {
   fence: number;
 }
 
+export type PersonalComputerRecords = Pick<DurableRoomStore,
+  'readPersonalComputerRecords' | 'putPersonalComputerRecord' | 'patchPersonalComputerRecord'>;
+
 export interface CodeAgentTurnStartInput {
   roomId: string;
   turn: RoomAgentTurn;
@@ -187,6 +190,11 @@ export interface CodeAgentTurnStartInput {
   backendSessionIdBefore?: string;
   backendLastTurnIdBefore?: string;
   queuedMessageId?: string;
+  personalChoice?: {
+    message: Message;
+    // Use only the transaction's records here. No adapter calls or network I/O.
+    accept(records: PersonalComputerRecords): Promise<string>;
+  };
 }
 
 export interface CodeAgentWorkspaceActivity {
@@ -254,6 +262,7 @@ export type CodeAgentTurnStartResult =
       placeholder: Message;
       lease: CodeAgentRoomLease;
       materializedPrompt?: Message;
+      choicePrompt?: string;
     }
   | {
       outcome: 'busy' | 'missing_room' | 'queue_conflict';
@@ -343,6 +352,7 @@ export interface MessageTruncateResult {
   room: Room;
   messages: Message[];
   targetFound: boolean;
+  blocked?: boolean;
   aiMessageId?: string;
   imageModelRequired?: boolean;
 }
@@ -1498,7 +1508,7 @@ export class CompositeRoomStore implements RoomStore {
 
   async truncateBeforeMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
     const result = await this.durableStore.truncateBeforeMessage(roomId, messageId, assistant);
-    if (result?.targetFound) {
+    if (result?.targetFound && !result.blocked) {
       await this.invalidateRoomMessagesCache(roomId);
     }
     return result;
@@ -1506,7 +1516,7 @@ export class CompositeRoomStore implements RoomStore {
 
   async truncateAfterMessage(roomId: string, messageId: string, assistant?: ChatPromptRun) {
     const result = await this.durableStore.truncateAfterMessage(roomId, messageId, assistant);
-    if (result?.targetFound) {
+    if (result?.targetFound && !result.blocked) {
       await this.invalidateRoomMessagesCache(roomId);
     }
     return result;
@@ -1514,7 +1524,7 @@ export class CompositeRoomStore implements RoomStore {
 
   async updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string, assistant?: ChatPromptRun) {
     const result = await this.durableStore.updateMessageAndTruncateAfter(roomId, messageId, newContent, updatedAt, assistant);
-    if (result?.targetFound) {
+    if (result?.targetFound && !result.blocked) {
       await this.invalidateRoomMessagesCache(roomId);
     }
     return result;

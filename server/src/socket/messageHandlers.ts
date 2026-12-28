@@ -426,6 +426,10 @@ export function registerMessageHandlers({ io, socket, store, socketLogger, resol
     }
 
     const messageType = messageData.messageType ?? 'text';
+    if (messageType === 'text' && postAuth.actor.room.personalAgentOwnerId) {
+      callback?.({ success: false, error: 'Send this message through the personal agent' });
+      return;
+    }
     if (messageType !== 'text' && messageType !== 'sticker') {
       socketLogger.warn('Client tried to send media through text message socket path', { socketId: socket.id, clientId, roomId: messageData.roomId, messageType: messageData.messageType });
       callback?.({ success: false, error: 'Media messages must use the media upload API' });
@@ -536,6 +540,10 @@ export function registerMessageHandlers({ io, socket, store, socketLogger, resol
     });
     if (!auth.ok) {
       return callback?.({ success: false, error: auth.message });
+    }
+
+    if (auth.actor.room.personalAgentOwnerId) {
+      return callback?.({ success: false, error: 'Personal agent messages cannot be edited in place' });
     }
 
     socketLogger.info('Received edit message request', { ...data, editorClientId: clientId });

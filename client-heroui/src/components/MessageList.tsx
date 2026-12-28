@@ -29,6 +29,7 @@ import {
   markOptimisticMessageFailed,
   replaceMessage,
   replaceOptimisticMessage,
+  sameDelivery,
   sortMessages,
 } from '../utils/messageState';
 import { acknowledgeTextDraft } from '../hooks/useRoomTextDraft';
@@ -47,7 +48,7 @@ import { AppConfirmDialog } from './AppActionDialog';
 
 const LOAD_MORE_MESSAGE_COUNT = 80;
 // The server replaces the optimistic id. Keep the row and its open controls mounted.
-const messageRowKey = (message: Message) => message.clientMessageId
+const messageRowKey = (message: Message) => message.clientMessageId && message.deliveryAction !== 'personal' && message.deliveryAction !== 'personal-choice'
   ? JSON.stringify([message.clientId, message.clientMessageId])
   : message.id;
 
@@ -162,6 +163,7 @@ interface MessageListProps {
   presentation?: 'chat' | 'code-agent' | 'personal-agent';
   onOpenPersonalComputer?:()=>void;
   onOpenPersonalTask?:()=>void;
+  onPersonalDelivery?: (messages: Message[]) => void;
   onSendPersonalChoice?:PersonalChoiceSender;
   onOpenPersonalWorkspace?:PersonalWorkspaceOpener;
   onRetryPersonalMessage?:(message:Message)=>void;
@@ -194,7 +196,7 @@ export interface MessageListHandle {
   jumpToHistory: (page: MessageContext) => void;
   openExport: () => void;
   scrollToBottom: (behavior?: ScrollBehavior) => void;
-  addOptimisticMessage: (message: Message) => void;
+  addOptimisticMessage: (message: Message, retry?: boolean) => void;
   replaceOptimisticMessage: (clientMessageId: string, savedMessage: Message) => void;
   markOptimisticMessageFailed: (clientMessageId: string, error?: string) => void;
 }
@@ -219,6 +221,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   onOpenWorkspaceFile,
   onOpenPersonalComputer,
   onOpenPersonalTask,
+  onPersonalDelivery,
   onSendPersonalChoice,
   onOpenPersonalWorkspace,
   onRetryPersonalMessage,
@@ -414,10 +417,14 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
 
   const getCurrentAgentTurns = useCallback(() => agentTurnsRef.current, []);
   const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[]) => {
+    onPersonalDelivery?.(canonicalMessages);
     // The durable event also confirms the draft if the direct ACK was lost.
-    if (messagesRef.current.some(message => message.messageType === 'text'
-      && (message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed'))) {
-      acknowledgeTextDraft(clientId, roomId, canonicalMessages);
+    const unsettled = messagesRef.current.filter(message => message.messageType === 'text'
+      && (message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed'));
+    if (unsettled.length) {
+      acknowledgeTextDraft(clientId, roomId, onPersonalDelivery
+        ? canonicalMessages.filter(saved => unsettled.some(local => sameDelivery(local, saved)))
+        : canonicalMessages);
     }
     reactionMutationGenerationRef.current.forEach((_generation, messageId) => {
       const canonicalReaction = canonicalMessages
@@ -425,7 +432,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
         ?.reactions?.find(reaction => reaction.clientId === clientId)?.type;
       confirmedOwnReactionRef.current.set(messageId, canonicalReaction);
     });
-  }, [roomId]);
+  }, [onPersonalDelivery, roomId]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = containerRef.current;
@@ -483,11 +490,13 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       pendingJump.current = next.anchorId;
       open(next);
     },
-    addOptimisticMessage: (message: Message) => {
+    addOptimisticMessage: (message: Message, retry = false) => {
       open();
       readingAnchorRef.current = null;
       isNearBottomRef.current = true;
-      updateMessages(prev => addOptimisticMessage(prev, message));
+      updateMessages(prev => retry
+        ? prev.map(item => item.deliveryStatus === 'failed' && item.id === message.id ? message : item)
+        : addOptimisticMessage(prev, message));
     },
     replaceOptimisticMessage: (clientMessageId: string, savedMessage: Message) => {
       updateMessages(prev => replaceOptimisticMessage(prev, clientMessageId, savedMessage));
@@ -631,6 +640,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     let nextErrorAnnouncement = '';
 
     messages.forEach(message => {
+      // The choice card reports submission errors without reading the protocol payload.
+      if (message.deliveryAction === 'personal-choice') return;
       const previousState = previous.get(message.id);
       if (previousState && previousState.deliveryStatus !== 'failed' && message.deliveryStatus === 'failed') {
         nextErrorAnnouncement = t('messageDeliveryFailedAnnouncement', {

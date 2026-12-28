@@ -1597,6 +1597,13 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await expect(remove).toBeEnabled();
   const readTask = async () => (await request.get(`${root}/tasks/${roomId}`, { headers })).json();
   expect(await readTask()).toMatchObject({ room: { personalAgentTaskStatus: 'waiting_input' }, turns: [{ id: turnId }] });
+  const later = 'Check the route for stairs.';
+  await editor.fill(later);
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  const removeLater = page.getByRole('button', { name: 'Remove queued message: ' + later, exact: true });
+  await expect(removeLater).toBeEnabled();
+  await expect(remove).toBeEnabled();
+  expect(await readTask()).toMatchObject({ room: { personalAgentTaskStatus: 'waiting_input' }, turns: [{ id: turnId }] });
   await editor.fill('Keep this draft');
   const bell = page.getByRole('button', { name: 'Updates for you', exact: true });
   await bell.click();
@@ -1623,16 +1630,19 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await expect(bell).toBeFocused();
   await expect(editor).toHaveText('Keep this draft');
   await expect.poll(async () => (await readTask()).turns.map((turn: { status: string }) => turn.status),
-    { timeout: 35000 }).toEqual(['complete', 'complete', 'complete']);
+    { timeout: 45000 }).toEqual(['complete', 'complete', 'complete', 'complete']);
   const detail = await readTask();
   expect(detail.requests.find((r: {id: string}) => r.id === id).answer.text).toBe('The public library');
   const prompts = (detail.messages as Message[]).filter(message => message.messageType === 'text');
   expect(prompts).toMatchObject([
-    { content: 'Plan an afternoon walk.' },
+    { turnId, content: 'Plan an afternoon walk.' },
     { turnId: detail.turns[1].id, codeAgentQueuedInput: { state: 'started', personalAgentContinuation: true } },
     { turnId: detail.turns[2].id, content: followUp },
+    { turnId: detail.turns[3].id, content: later },
   ]);
   await expect(remove).toHaveCount(0);
+  await expect(removeLater).toHaveCount(0);
+  await expect(page.getByText(later, { exact: true })).toBeVisible();
   await expect(page.getByText(followUp, { exact: true })).toBeVisible();
   await expect(page.getByText(prompts[1].content, { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Task details', exact: true }).click();

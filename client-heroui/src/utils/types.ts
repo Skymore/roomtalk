@@ -133,7 +133,7 @@ export interface Message {
   clientBatchIndex?: number;
   deliveryStatus?: 'pending' | 'sent' | 'failed';
   deliveryError?: string;
-  deliveryAction?: 'send' | 'ask-ai';
+  deliveryAction?: 'send' | 'ask-ai' | 'personal' | 'personal-choice';
   aiModel?: {
     id: string;
     apiModel: string;

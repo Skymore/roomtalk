@@ -262,6 +262,12 @@ class MemoryCodeAgentStore {
       messages.push(queued);
       materializedPrompt = { ...queued };
     }
+    let choicePrompt: string | undefined;
+    if (input.personalChoice) {
+      choicePrompt = await input.personalChoice.accept(this);
+      materializedPrompt = { ...input.personalChoice.message, turnId: input.turn.id } as Message;
+      await this.appendMessage(materializedPrompt);
+    }
     const lease = await this.acquireCodeAgentRoomLease(
       input.roomId,
       input.turn.id,
@@ -293,6 +299,7 @@ class MemoryCodeAgentStore {
       placeholder,
       lease,
       ...(materializedPrompt ? { materializedPrompt } : {}),
+      ...(choicePrompt ? { choicePrompt } : {}),
     };
   }
 
@@ -604,6 +611,10 @@ class MemoryCodeAgentStore {
 
   async appendMessage(message: Message) {
     return this.appendMessageWithAtomicPosition(message);
+  }
+
+  async readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string) {
+    return this.messages.get(roomId)?.find(item => item.clientId === clientId && item.clientMessageId === clientMessageId) ?? null;
   }
 
   async appendMessageIdempotent(message: Message) {
@@ -1316,6 +1327,28 @@ describe('CodeAgentSessionService', () => {
     assert.equal(observability.events.find(event => event.event === 'code_agent.turn.failed')?.errorCode, 'turn_interrupted');
   });
 
+  it('keeps personal supplements out of the active runner and rejects changed payloads using a saved ID', async () => {
+    const store = personalTaskStore();
+    const runner = new ControlBlockingRunner();
+    const { service, sandboxService } = createService({ store, runner });
+    sandboxService.startRunner = async input => createInterruptibleProcess(input, runner, true).process;
+    const input = { roomId: 'room-1', clientId: 'client-1', selectedModel };
+    const active = service.startTurn(input);
+    try {
+      await runner.started;
+      const original = { ...userMessage('Read this too'), id: 'supplement', clientMessageId: 'send-2', codeAgentImageMessageIds: ['picture'] };
+      assert.equal((await service.queueTurn(input, original)).success, true);
+      assert.equal((await service.queueTurn(input, { ...original, content: 'Changed' })).success, false);
+      assert.equal((await service.queueTurn(input, { ...original, codeAgentImageMessageIds: [] })).success, false);
+      assert.equal((await service.queueTurn(input, { ...original, id: 'retry' })).message?.id, 'supplement');
+      assert.equal((await service.steerTurn('room-1', 'client-1', '[OpenMuse choice] {}')).success, false);
+      assert.equal((await service.cancelQueuedTurn('room-1', 'client-1', original.id)).success, true);
+    } finally {
+      runner.release();
+      await active;
+    }
+  });
+
   it('interrupts a running personal task cancelled from another app on the next lease heartbeat', async () => {
     const store = personalTaskStore();
     const runner = new ControlBlockingRunner();
@@ -1403,26 +1436,65 @@ describe('CodeAgentSessionService', () => {
     assert.equal(store.roomLeases.size, 0);
   });
 
-  it('validates and saves a personal choice before acknowledging it, then sends its continuation to the runner',async()=>{
-    const text='[OpenMuse choice] '+JSON.stringify({panelId:'panel',threadId:'room-1',candidateSetVersion:1,optionId:'plan'});
-    const store=new MemoryCodeAgentStore(room({personalAgentOwnerId:'client-1',codeAgentBackend:'hermes-agent'}),[userMessage(text)]);
-    store.personalAgentProfiles.set('client-1',{clientId:'client-1',name:'Muse',avatar:'sky',instructions:'',memory:'',mainRoomId:'room-1',createdAt:'2026-05-03T00:00:00Z',updatedAt:'2026-05-03T00:00:00Z'});
-    let selected=false;
-    const runner=new FakeCodeAgentRunnerClient([acpFinalEvent('hermes-agent','I will continue the plan.')]);
-    const {service}=createService({store,runner,backend:'hermes-agent',personalChoices:{beginTurn:async(owner:string,thread:string,turn:string,prompt:string)=>{
-      assert.equal(owner,'client-1');assert.equal(thread,'room-1');assert.ok(turn);assert.equal(prompt,text);selected=true;return 'I choose “Plan” from clarification choices. Continue with that preference.';
-    }} as any});
-    await service.startTurn({roomId:'room-1',clientId:'client-1',selectedModel},response=>{assert.equal(response.success,true);assert.equal(selected,true);});
-    assert.match(runner.requests[0].prompt,/I choose “Plan”/);
-    assert.match(runner.requests[0].prompt,/roomtalk choices present/);
-    assert.equal(store.messages.get('room-1')!.find(message=>message.messageType==='text')!.content,text);
+  it('acknowledges only committed personal choices and replays without starting a second turn', async () => {
+    const prompt = { ...userMessage('[OpenMuse choice] ' + JSON.stringify({
+      panelId: 'panel', threadId: 'room-1', candidateSetVersion: 1, optionId: 'plan',
+    })), clientMessageId: 'choice-1' };
+    const store = new MemoryCodeAgentStore(room({ personalAgentOwnerId: 'client-1', codeAgentBackend: 'hermes-agent' }), []);
+    store.personalAgentProfiles.set('client-1', {
+      clientId: 'client-1', name: 'Muse', avatar: 'sky', instructions: '', memory: '', mainRoomId: 'room-1',
+      createdAt: '2026-05-03T00:00:00Z', updatedAt: '2026-05-03T00:00:00Z',
+    });
+    let selectedTurn: string | undefined;
+    const continuation = 'I choose “Plan” from clarification choices. Continue with that preference.';
+    const runner = new FakeCodeAgentRunnerClient([acpFinalEvent('hermes-agent', 'I will continue the plan.')]);
+    const { service } = createService({ store, runner, backend: 'hermes-agent', personalChoices: {
+      beginTurn: async (owner: string, thread: string, turn: string, text: string) => {
+        assert.equal(owner, 'client-1');
+        assert.equal(thread, 'room-1');
+        assert.ok(turn);
+        assert.equal(text, prompt.content);
+        assert.equal(selectedTurn, undefined);
+        selectedTurn = turn;
+        return continuation;
+      },
+      userMessage: async (_owner: string, _room: string, turn: string) => turn === selectedTurn ? continuation : undefined,
+    } as any });
+    const input = { roomId: 'room-1', clientId: 'client-1', selectedModel, personalChoice: true as const,
+      promptMessageId: prompt.id, promptMessage: prompt };
+    const acks: Message[] = [];
+    for (let i = 0; i < 2; i++) {
+      await service.startTurn(input, response => {
+        assert.equal(response.success, true);
+        assert.ok(selectedTurn);
+        assert.equal(response.userMessage?.turnId, selectedTurn);
+        acks.push(response.userMessage!);
+      });
+    }
+    assert.deepEqual(acks.map(message => message.id), [prompt.id, prompt.id]);
+    assert.equal(runner.requests.length, 1);
+    assert.match(runner.requests[0].prompt, /I choose “Plan”/);
+    assert.match(runner.requests[0].prompt, /roomtalk choices present/);
+    assert.equal(store.messages.get('room-1')!.find(message => message.messageType === 'text')!.content, prompt.content);
+    const conflict = { ...userMessage(), clientMessageId: prompt.clientMessageId };
+    assert.equal((await service.queueTurn(input, conflict)).success, false);
   });
-  it('returns a rejected personal choice to the UI without invoking the runner',async()=>{
-    const store=new MemoryCodeAgentStore(room({personalAgentOwnerId:'client-1',codeAgentBackend:'hermes-agent'}),[userMessage('[OpenMuse choice] invalid')]);
-    const runner=new FakeCodeAgentRunnerClient([]);
-    const {service}=createService({store,runner,backend:'hermes-agent',personalChoices:{beginTurn:async()=>{throw new Error('These choices have been superseded');}} as any});
-    const result=await service.startTurn({roomId:'room-1',clientId:'client-1',selectedModel},response=>{assert.equal(response.success,false);assert.match(response.error!,/superseded/);});
-    assert.equal(result.success,false);assert.equal(runner.requests.length,0);
+
+  it('does not confirm a rejected selection or an unbound legacy personal message', async () => {
+    const legacy = { ...userMessage(), clientMessageId: 'old-1' };
+    const store = new MemoryCodeAgentStore(room({ personalAgentOwnerId: 'client-1', codeAgentBackend: 'hermes-agent' }), [legacy]);
+    const runner = new FakeCodeAgentRunnerClient([]);
+    const { service } = createService({ store, runner, backend: 'hermes-agent', personalChoices: {
+      beginTurn: async () => { throw new Error('These choices have been superseded'); },
+    } as any });
+    const input = { roomId: 'room-1', clientId: 'client-1', selectedModel };
+    const choice = { ...userMessage('[OpenMuse choice] invalid'), id: 'new', clientMessageId: 'choice' };
+    const result = await service.startTurn({ ...input, personalChoice: true, promptMessageId: choice.id, promptMessage: choice });
+    assert.equal(result.success, false);
+    assert.match(result.error!, /choice is no longer available/);
+    assert.equal((await service.queueTurn(input, { ...legacy, id: 'duplicate' })).success, false);
+    assert.deepEqual(store.messages.get('room-1'), [legacy]);
+    assert.equal(runner.requests.length, 0);
   });
 
   it('reloads personal context for every turn without changing saved user messages and reports durable completion', async () => {

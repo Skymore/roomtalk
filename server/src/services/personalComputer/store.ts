@@ -23,10 +23,10 @@ SOFTWARE.
 
 Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 */
-import type {RoomStore} from '../../repositories/store';
+import type {PersonalComputerRecords} from '../../repositories/store';
 // OpenMuse record-store contract, scoped to the personal computer tables.
 export class Store {
-  constructor(private readonly rooms:RoomStore){}
+  constructor(private readonly rooms:PersonalComputerRecords){}
   async get<T>(owner:string,kind:string,id:string):Promise<T|null>{return (await this.rooms.readPersonalComputerRecords!(owner,kind,id))[0]?.data as T ?? null;}
   async list<T>(owner:string,kind:string):Promise<T[]>{return (await this.rooms.readPersonalComputerRecords!(owner,kind)).map(row=>row.data as T);}
   async put<T extends {id:string}>(owner:string,kind:string,value:T):Promise<T>{const saved=await this.rooms.putPersonalComputerRecord!(owner,kind,value.id,value as Record<string,unknown>);return saved!.data as T;}

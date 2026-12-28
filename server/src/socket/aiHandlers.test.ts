@@ -724,6 +724,146 @@ describe('AI socket handlers', () => {
     assert.deepEqual(response, { success: true, message: calls[0][1] });
   });
 
+  it('queues a direct personal follow-up with its reply, images and settings and acknowledges the canonical message', async () => {
+    const calls: [unknown, Message][] = [];
+    const image = message({ id: 'photo', messageType: 'media', content: '',
+      mediaAsset: { id: 'asset', kind: 'image', mimeType: 'image/png', byteSize: 3 } });
+    const { socket, store, io } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1', personalAgentTaskStatus: 'waiting_input' }),
+      headers: roomtalkOriginHeaders,
+      messages: [message(), image],
+      codeAgentSessionService: {
+        startTurn: async () => assert.fail('a supplement must not start directly'),
+        queueTurn: async (input, prompt) => {
+          calls.push([input, prompt]);
+          return { success: true, message: { ...prompt, id: 'persisted', codeAgentQueuedInput: {
+            state: 'queued', selectedModel, queuedAt: prompt.timestamp, updatedAt: prompt.timestamp,
+          } } };
+        },
+      },
+    });
+    const replies: any[] = [];
+    await socket.invoke('send_message_and_ask_ai', {
+      roomId: 'room-1', content: 'Read this too', clientMessageId: 'send-1', imageMessageIds: ['photo'],
+      replyToMessageId: 'message-1', model: selectedModel.id, maxContextMessages: 0, codeAgentMode: 'fullAccess',
+      codexModel: 'gpt-6.1-terra', codexReasoningEffort: 'xhigh', codexPermissionMode: 'fullAccess', codexServiceTier: 'priority',
+    }, (ack: unknown) => replies.push(ack));
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0][0], {
+      roomId: 'room-1', clientId: 'client-1', selectedModel, maxContextMessages: 0,
+      codexRunSettings: { model: 'gpt-6.1-terra', reasoningEffort: 'xhigh', permissionMode: 'fullAccess', serviceTier: 'priority' },
+      clientOrigin: 'https://room.ruit.me', serverOrigin: 'https://room.ruit.me',
+      requestedMode: 'fullAccess', requestedModeSource: 'originalTurn',
+    });
+    const prompt = calls[0][1];
+    assert.equal(prompt.clientMessageId, 'send-1');
+    assert.equal(prompt.content, 'Read this too');
+    assert.equal(prompt.replyTo?.messageId, 'message-1');
+    assert.deepEqual(prompt.codeAgentImageMessageIds, ['photo']);
+    assert.equal(replies[0].userMessage.id, 'persisted');
+    assert.equal(replies[0].userMessage.codeAgentQueuedInput.state, 'queued');
+    assert.deepEqual(replies, [{ success: true, aiStarted: false, userMessage: replies[0].userMessage }]);
+    assert.deepEqual(store.appendedMessages, []);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
+  it('reports personal queue rejection without first saving a plain message', async () => {
+    const { socket, store } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: {
+        startTurn: async () => assert.fail('unexpected direct start'),
+        queueTurn: async () => ({ success: false, code: 'PERSONAL_TASK_PAUSED', error: 'Resume the task first' }),
+      },
+    });
+    const replies: unknown[] = [];
+    await socket.invoke('send_message_and_ask_ai', { roomId: 'room-1', clientMessageId: 'failed', content: 'later' },
+      (ack: unknown) => replies.push(ack));
+    assert.deepEqual(replies, [{ success: false, code: 'PERSONAL_TASK_PAUSED', error: 'Resume the task first' }]);
+    assert.deepEqual(store.appendedMessages, []);
+  });
+
+  it('requires a client message ID on both personal submission paths', async () => {
+    const { socket, store } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: {
+        startTurn: async () => assert.fail('unexpected choice'),
+        queueTurn: async () => assert.fail('unexpected follow-up'),
+      },
+    });
+    for (const event of ['send_message_and_ask_ai', 'queue_code_agent_input']) {
+      for (const clientMessageId of [undefined, '  ']) {
+        const replies: unknown[] = [];
+        await socket.invoke(event, { roomId: 'room-1', content: 'later', clientMessageId },
+          (ack: unknown) => replies.push(ack));
+        assert.deepEqual(replies, [{ success: false, error: 'Invalid client message ID' }]);
+      }
+    }
+    assert.deepEqual(store.appendedMessages, []);
+  });
+
+  it('does not accept a personal choice through the follow-up queue even with leading whitespace', async () => {
+    const { socket } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: { queueTurn: async () => assert.fail('a choice must be confirmed directly') },
+    });
+    const replies: any[] = [];
+    await socket.invoke('queue_code_agent_input', { roomId: 'room-1', clientMessageId: 'id', content: '  [OpenMuse choice] {} ' },
+      (ack: unknown) => replies.push(ack));
+    assert.equal(replies[0].success, false);
+    assert.match(replies[0].error, /choice/i);
+  });
+
+  it('only acknowledges a personal choice with the confirmed row, including a replay of the same client ID', async () => {
+    const content = '[OpenMuse choice] {"panelId":"p","threadId":"room-1","candidateSetVersion":1,"optionId":"a"}';
+    const confirmed = message({ id: 'saved', content, clientMessageId: 'choose', turnId: 'turn' });
+    const accepted = { success: true, messageId: 'answer', userMessage: confirmed };
+    const outcomes = [{ success: false, error: 'Choice expired' }, { success: true }, accepted, { success: true, userMessage: confirmed }];
+    const { socket, store, io } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: {
+        queueTurn: async () => assert.fail('a choice must not be queued'),
+        startTurn: async (input, ack) => {
+          assert.equal(input.personalChoice, true);
+          assert.equal(input.promptMessage.id, input.promptMessageId);
+          assert.equal(input.promptMessage.content, content);
+          assert.equal(input.promptMessage.clientMessageId, 'choose');
+          ack(outcomes.shift());
+        },
+      },
+    });
+    const replies: any[] = [];
+    for (let i = 0; i < 4; i++) {
+      await socket.invoke('send_message_and_ask_ai', { roomId: 'room-1', clientMessageId: 'choose', content: '  ' + content },
+        (ack: unknown) => replies.push(ack));
+    }
+    assert.deepEqual(replies[0], { success: false, error: 'Choice expired' });
+    assert.equal(replies[1].success, false);
+    const success = { success: true, userMessage: confirmed, aiStarted: true, aiMessageId: 'answer' };
+    assert.deepEqual(replies.slice(2), [success, { ...success, aiMessageId: undefined }]);
+    assert.deepEqual(store.appendedMessages, []);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
+  it('rejects implicit personal reruns and edits to or from a choice before changing history', async () => {
+    const choice = '  [OpenMuse choice] {}';
+    const { socket, store, io } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      messages: [message(), message({ id: 'choice', content: choice }), message({ id: 'answer', messageType: 'ai', clientId: 'ai_assistant' })],
+      codeAgentSessionService: { startTurn: async () => assert.fail('unexpected replay') },
+    });
+    const replies: any[] = [];
+    const record = (ack: unknown) => replies.push(ack);
+    await socket.invoke('ask_ai', { roomId: 'room-1' }, record);
+    await socket.invoke('ask_ai', { roomId: 'room-1', retryForMessageId: 'choice' }, record);
+    await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'answer', newContent: 'overwrite' }, record);
+    await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'message-1', newContent: choice }, record);
+    await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'choice', newContent: 'normal text' }, record);
+    assert.deepEqual(replies.map(reply => reply.success), [false, false, false, false, false]);
+    assert.deepEqual(store.truncateBeforeCalls, []);
+    assert.deepEqual(store.editAndTruncateCalls, []);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
   it('rejects code-agent image links that are not owned by the requesting client', async () => {
     let queueCalls = 0;
     const codeAgentSessionService = {
@@ -1495,6 +1635,27 @@ describe('AI socket handlers', () => {
       assert.equal(store.assistantRuns.length, 0);
     });
   }
+
+  it('does not announce or start a personal retry or edit blocked by the room transaction', async () => {
+    const { socket, store, io } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: { startTurn: async () => assert.fail('history change was refused') },
+    });
+    store.messages.push(message({ id: 'answer', messageType: 'ai', clientId: 'ai_assistant', status: 'complete' }));
+    const blocked = async () => ({ room: store.rooms[0], messages: store.messages, targetFound: true, blocked: true });
+    store.truncateBeforeMessage = blocked;
+    store.updateMessageAndTruncateAfter = blocked;
+    const replies: any[] = [];
+    await socket.invoke('ask_ai', { roomId: 'room-1', retryForMessageId: 'answer' }, (ack: unknown) => replies.push(ack));
+    await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'message-1', newContent: 'other' },
+      (ack: unknown) => replies.push(ack));
+    assert.equal(replies.length, 2);
+    for (const reply of replies) {
+      assert.equal(reply.success, false);
+      assert.match(reply.error, /task/i);
+    }
+    assert.deepEqual(io.roomEmits, []);
+  });
 
   it('truncates retry history before upserting the replacement AI message', async () => {
     const { socket, store } = createHarness();

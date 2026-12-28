@@ -74,7 +74,8 @@ import {
   displayNameForCodeAgentBackend,
   isCodexCodeAgentBackend,
 } from './codeAgentBackends';
-import {jevActionPrefix} from './personalChoices/domain';
+import { jevActionPrefix } from './personalChoices/domain';
+import { Store as PersonalComputerStore } from './personalComputer/store';
 import type { JevService } from './personalChoices/service';
 import { buildPersonalAgentPrompt } from './personalAgentContext';
 
@@ -199,9 +200,26 @@ export interface CodeAgentTurnInput {
   serverOrigin?: string;
   promptMessageId?: string;
   promptMessage?: Message;
+  personalChoice?: true;
 }
 
-export type CodeAgentTurnAck = { success: boolean; messageId?: string; error?: string };
+function samePersonalInput(stored: Message, submitted: Message) {
+  const images = stored.codeAgentImageMessageIds ?? [];
+  const incoming = submitted.codeAgentImageMessageIds ?? [];
+  return stored.content.trim() === submitted.content.trim()
+    && images.length === incoming.length && images.every((id, index) => id === incoming[index]);
+}
+
+function stoppedPersonalTask(control: NonNullable<Room['personalAgentTaskControl']>) {
+  const error = {
+    paused: 'Resume the task before sending this message.',
+    cancelled: 'This task was cancelled. Start a new chat to continue.',
+    error: 'Retry the failed task before sending this message.',
+  }[control];
+  return { success: false, code: 'PERSONAL_TASK_' + control.toUpperCase(), error };
+}
+
+export type CodeAgentTurnAck = { success: boolean; messageId?: string; userMessage?: Message; code?: string; error?: string };
 export type CodeAgentTurnAckCallback = (response: CodeAgentTurnAck) => void;
 
 export type CodeAgentControlAck = { success: boolean; error?: string };
@@ -393,7 +411,7 @@ export class CodeAgentSessionService {
     };
 
     const turnStartedAtMs = this.now().getTime();
-    const rejectTurn = async (error: string, payload: Record<string, unknown> = {}) => {
+    const rejectTurn = async (error: string, payload: Record<string, unknown> = {}, code?: string) => {
       await this.recordObservabilityEvent({
         level: 'warn',
         event: 'code_agent.turn.rejected',
@@ -404,7 +422,7 @@ export class CodeAgentSessionService {
         errorMessage: error,
         payload,
       });
-      return ack({ success: false, error });
+      return ack({ success: false, error, ...(code ? { code } : {}) });
     };
 
     if (!this.options.enabled) {
@@ -425,8 +443,27 @@ export class CodeAgentSessionService {
       return rejectTurn(validation.error || 'code-agent turn rejected', { reason: 'room_validation_failed' });
     }
 
+    const choice = input.personalChoice ? input.promptMessage : undefined;
+    const choices = this.options.personalChoices;
+    const acceptedChoice = async () => {
+      if (!choice?.clientMessageId || !choices) return null;
+      const saved = await this.store.readMessageByClientMessageId(input.roomId, input.clientId, choice.clientMessageId);
+      if (!saved) return null;
+      if (!samePersonalInput(saved, choice) || !saved.turnId || !await choices.userMessage(input.clientId, input.roomId, saved.turnId)) {
+        return rejectTurn('This message does not confirm the choice');
+      }
+      return ack({ success: true, userMessage: saved });
+    };
+    if (input.personalChoice) {
+      if (room!.personalAgentOwnerId !== input.clientId || !choices || !choice?.clientMessageId
+        || !choice.content.startsWith(jevActionPrefix)) return rejectTurn('Choices are unavailable in this conversation');
+      const replay = await acceptedChoice();
+      if (replay) return replay;
+    }
+
     if (room!.personalAgentTaskControl) {
-      return rejectTurn('Resume the task before continuing. Cancelled tasks cannot continue.', { reason: 'personal_task_stopped' });
+      const { error, code } = stoppedPersonalTask(room!.personalAgentTaskControl);
+      return rejectTurn(error, { reason: 'personal_task_stopped' }, code);
     }
 
     if (this.activeTurns.has(input.roomId)) {
@@ -648,11 +685,25 @@ export class CodeAgentSessionService {
         captureWorkspaceRevision,
         ...(room!.codeAgentSessionId ? { backendSessionIdBefore: room!.codeAgentSessionId } : {}),
         ...(room!.codeAgentLastTurnId ? { backendLastTurnIdBefore: room!.codeAgentLastTurnId } : {}),
+        personalChoice: choice && choices ? {
+          message: choice,
+          accept: async records => {
+            publicFailureMessage = 'This choice is no longer available. Check the latest options.';
+            const prompt = await choices.beginTurn(input.clientId, input.roomId, turnId, choice.content, new PersonalComputerStore(records));
+            publicFailureMessage = 'Unable to start a durable agent response';
+            return prompt;
+          },
+        } : undefined,
         ...(input.promptMessageId && input.promptMessage?.codeAgentQueuedInput?.state === 'starting'
           ? { queuedMessageId: input.promptMessageId }
           : {}),
       });
       if (started.outcome !== 'started') {
+        if (choice) {
+          // A concurrent retry may have waited for the original transaction to commit.
+          const replay = await acceptedChoice();
+          if (replay) return replay;
+        }
         if (started.outcome === 'busy') {
           return rejectTurn('An agent task is already running in this workspace', { reason: 'room_lease_unavailable' });
         }
@@ -769,6 +820,9 @@ export class CodeAgentSessionService {
         });
       }, CODE_AGENT_TURN_HEARTBEAT_MS);
       heartbeatTimer.unref?.();
+      if (choice && started.materializedPrompt) {
+        ack({ success: true, messageId: aiMessageId, userMessage: started.materializedPrompt });
+      }
       if (room!.personalAgentOwnerId) {
         await checkPersonalTaskControl('preparing');
         assertTurnWithinDeadline();
@@ -796,21 +850,11 @@ export class CodeAgentSessionService {
       if (room!.personalAgentOwnerId && this.options.onPersonalAgentPrompt) {
         void this.options.onPersonalAgentPrompt(room!).catch(error => this.logger.warn('Could not generate personal chat title', { error, roomId: input.roomId }));
       }
-      let preparedChoicePrompt: string | undefined;
-      if(room!.personalAgentOwnerId) {
-        if(promptContext.prompt.startsWith(jevActionPrefix)) {
-          if(!this.options.personalChoices) {
-            publicFailureMessage='Choices are unavailable in this conversation';
-            throw new Error(publicFailureMessage);
-          }
-          try {
-            preparedChoicePrompt=await this.options.personalChoices.beginTurn(input.clientId,input.roomId,turnId,promptContext.prompt);
-          }catch(error) {
-            publicFailureMessage=error instanceof Error?error.message:'Could not select this choice';
-            throw error;
-          }
+      if (room!.personalAgentOwnerId && !choice) {
+        if (promptContext.prompt.startsWith(jevActionPrefix)) {
+          publicFailureMessage = 'Select a current option in the conversation';
+          throw new Error(publicFailureMessage);
         }
-        // A choice ack means the persistent selection was accepted, as in OpenMuse.
         ack({ success: true, messageId: aiMessageId });
       }
       if (turnBackend === 'codex' && promptContext.imageMessageIds.length > 0) {
@@ -965,7 +1009,7 @@ export class CodeAgentSessionService {
           room!.personalAgentMemoryId ? this.store.readPersonalAgentMemories?.(profile.clientId, { id: room!.personalAgentMemoryId, kind: 'topic', limit: 1 }) : undefined,
         ]);
         const memories = [...new Map([...(preferences?.memories || []), ...(relevant?.memories || [])].map(memory => [memory.id, memory])).values()];
-        const personalPrompt = preparedChoicePrompt ?? (this.options.personalChoices
+        const personalPrompt = started.choicePrompt ?? (this.options.personalChoices
           ? await this.options.personalChoices.beginTurn(profile.clientId, input.roomId, turnId, promptContext.prompt)
           : promptContext.prompt);
         runnerRequest.prompt = buildPersonalAgentPrompt(
@@ -1811,7 +1855,7 @@ export class CodeAgentSessionService {
     }
   }
 
-  async queueTurn(input: CodeAgentTurnInput, message: Message): Promise<{ success: boolean; message?: Message; error?: string }> {
+  async queueTurn(input: CodeAgentTurnInput, message: Message): Promise<{ success: boolean; message?: Message; code?: string; error?: string }> {
     if (!this.store.updateCodeAgentQueuedMessage || !this.store.claimNextCodeAgentQueuedMessage || !this.store.materializeCodeAgentQueuedMessage) {
       return { success: false, error: 'Queued agent inputs are unavailable' };
     }
@@ -1837,9 +1881,21 @@ export class CodeAgentSessionService {
     };
     const appendResult = await this.store.appendMessageIdempotent(queuedMessage);
     if (!appendResult) {
+      const room = await this.store.getRoomById(input.roomId);
+      if (room?.personalAgentTaskControl) {
+        return stoppedPersonalTask(room.personalAgentTaskControl);
+      }
       return { success: false, error: 'Failed to save queued agent input' };
     }
     const persistedMessage = appendResult.message;
+    if (appendResult.room.personalAgentOwnerId && !appendResult.inserted) {
+      if (!samePersonalInput(persistedMessage, message) || persistedMessage.content.trim().startsWith(jevActionPrefix)) {
+        return { success: false, error: 'A different message was already sent with this ID' };
+      }
+      if (!persistedMessage.codeAgentQueuedInput && !persistedMessage.turnId) {
+        return { success: false, error: 'This message has no confirmed delivery. Send it again as a new message.' };
+      }
+    }
     if (appendResult.inserted) {
       this.emitter.to(appendResult.room.creatorId).emit('room_updated', appendResult.room);
     }
@@ -1987,6 +2043,9 @@ export class CodeAgentSessionService {
     const active = this.activeTurns.get(roomId);
     if (!active) {
       return { success: false, error: 'No agent turn is running in this workspace' };
+    }
+    if (active.personalAgent) {
+      return { success: false, error: 'Send a follow-up for the next turn' };
     }
     if (!codeAgentBackendSupportsSteer(active.backend)) {
       return { success: false, error: 'The current engine does not support turn steering' };

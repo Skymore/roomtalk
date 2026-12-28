@@ -106,9 +106,17 @@ export const markMessageSent = (message: Message): Message => ({
   deliveryError: undefined,
 });
 
-const sameDelivery = (message: Message, other: Message) =>
-  message.roomId === other.roomId && message.clientId === other.clientId
-  && message.clientMessageId === other.clientMessageId;
+export const sameDelivery = (local: Message, saved: Message) => {
+  if (local.roomId !== saved.roomId || local.clientId !== saved.clientId || local.clientMessageId !== saved.clientMessageId) return false;
+  if (local.deliveryStatus === "sent" || (local.deliveryAction !== "personal" && local.deliveryAction !== "personal-choice")) return true;
+
+  // Personal inputs can be refused even if another request with this ID was saved.
+  const images = local.codeAgentImageMessageIds ?? [];
+  const savedImages = saved.codeAgentImageMessageIds ?? [];
+  if (local.content !== saved.content || images.length !== savedImages.length || images.some((id, index) => savedImages[index] !== id)) return false;
+  const state = saved.codeAgentQueuedInput?.state;
+  return !!saved.turnId || (local.deliveryAction === "personal" && (state === "queued" || state === "starting"));
+};
 
 const withDeliveryDetails = (saved: Message, previous: Message): Message => ({
   ...saved,

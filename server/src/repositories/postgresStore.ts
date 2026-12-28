@@ -1,6 +1,7 @@
 import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
+import { jevActionPrefix } from '../services/personalChoices/domain';
 import { supportsChatImages } from '../services/aiModels';
-import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentWatchVersion } from './store';
+import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
 import { PersonalAgentRound, PersonalAgentRoundInput, PersonalAgentRoundResult, PersonalAgentTaskControlError } from './store';
 import type { PersonalGoogleAction, PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
@@ -107,6 +108,27 @@ export interface PostgresPool {
 }
 
 type PostgresQueryable = Pick<PostgresPool, 'query'>;
+
+function personalComputerRecords(db: PostgresQueryable): Required<PersonalComputerRecords> {
+  return {
+    async readPersonalComputerRecords(clientId, kind, id) {
+      return (await db.query(`SELECT id, data FROM personal_agent_computer_records
+        WHERE client_id = $1 AND kind = $2 AND ($3::text IS NULL OR id = $3) ORDER BY updated_at DESC, id`,
+      [clientId, kind, id ?? null])).rows;
+    },
+    async putPersonalComputerRecord(clientId, kind, id, data, insertOnly = false) {
+      return (await db.query(`INSERT INTO personal_agent_computer_records (client_id, kind, id, data)
+        VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (client_id, kind, id)
+        ${insertOnly ? 'DO NOTHING' : 'DO UPDATE SET data = EXCLUDED.data, updated_at = clock_timestamp()'}
+        RETURNING id, data`, [clientId, kind, id, JSON.stringify(data)])).rows[0] ?? null;
+    },
+    async patchPersonalComputerRecord(clientId, kind, id, expected, patch) {
+      return (await db.query(`UPDATE personal_agent_computer_records SET data = data || $5::jsonb, updated_at = clock_timestamp()
+        WHERE client_id = $1 AND kind = $2 AND id = $3 AND data @> $4::jsonb RETURNING id, data`,
+      [clientId, kind, id, JSON.stringify(expected), JSON.stringify(patch)])).rows[0] ?? null;
+    },
+  };
+}
 
 type RoundAnswerRow = {
   id: string;
@@ -2039,15 +2061,16 @@ export class PostgresStore implements DurableRoomStore {
     return result.rows.map(mapPersonalAgentGoal);
   }
 
-  async readPersonalComputerRecords(clientId:string,kind:string,id?:string):Promise<{id:string;data:Record<string,unknown>}[]>{
-    return (await this.pool.query(`SELECT id,data FROM personal_agent_computer_records WHERE client_id=$1 AND kind=$2 AND ($3::text IS NULL OR id=$3) ORDER BY updated_at DESC,id`,[clientId,kind,id ?? null])).rows;
+  readPersonalComputerRecords(clientId: string, kind: string, id?: string) {
+    return personalComputerRecords(this.pool).readPersonalComputerRecords(clientId, kind, id);
   }
-  async putPersonalComputerRecord(clientId:string,kind:string,id:string,data:Record<string,unknown>,insertOnly=false):Promise<{id:string;data:Record<string,unknown>}|null>{
-    return (await this.pool.query(`INSERT INTO personal_agent_computer_records(client_id,kind,id,data) VALUES($1,$2,$3,$4::jsonb)
-      ON CONFLICT(client_id,kind,id) ${insertOnly?'DO NOTHING':'DO UPDATE SET data=EXCLUDED.data,updated_at=clock_timestamp()'} RETURNING id,data`,[clientId,kind,id,JSON.stringify(data)])).rows[0] ?? null;
+
+  putPersonalComputerRecord(clientId: string, kind: string, id: string, data: Record<string, unknown>, insertOnly = false) {
+    return personalComputerRecords(this.pool).putPersonalComputerRecord(clientId, kind, id, data, insertOnly);
   }
-  async patchPersonalComputerRecord(clientId:string,kind:string,id:string,expected:Record<string,unknown>,patch:Record<string,unknown>):Promise<{id:string;data:Record<string,unknown>}|null>{
-    return (await this.pool.query(`UPDATE personal_agent_computer_records SET data=data || $5::jsonb,updated_at=clock_timestamp() WHERE client_id=$1 AND kind=$2 AND id=$3 AND data @> $4::jsonb RETURNING id,data`,[clientId,kind,id,JSON.stringify(expected),JSON.stringify(patch)])).rows[0] ?? null;
+
+  patchPersonalComputerRecord(clientId: string, kind: string, id: string, expected: Record<string, unknown>, patch: Record<string, unknown>) {
+    return personalComputerRecords(this.pool).patchPersonalComputerRecord(clientId, kind, id, expected, patch);
   }
 
   async startPersonalAgentTask(task:import('../types').PersonalAgentTask,room:Room,message:Message):Promise<Room>{
@@ -2491,6 +2514,10 @@ export class PostgresStore implements DurableRoomStore {
           }
         }
 
+        // An already accepted message remains deliverable even if a pause won the next lock.
+        if (room.rows[0].personal_agent_owner_id && message.codeAgentQueuedInput && message.clientMessageId
+          && room.rows[0].personal_agent_task_control) return null;
+
         const nextPosition = await client.query<{ position: number | string }>(
           'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM room_messages WHERE room_id = $1',
           [message.roomId]
@@ -2867,8 +2894,8 @@ export class PostgresStore implements DurableRoomStore {
 
   // The caller holds the room lock. Pick one exact ID before taking a message
   // lock so SKIP LOCKED cannot advance past a claimed or locked continuation.
-  private async nextPersonalAgentInput(client: PostgresClient, room: RoomRow) {
-    const result = await client.query<{ id: string; continuation: boolean }>(`WITH latest AS (
+  private async personalAgentQueueState(client: PostgresClient, room: RoomRow) {
+    const result = await client.query<{ id: string | null; continuation: boolean; blocked: boolean }>(`WITH latest AS (
         SELECT id, status FROM room_agent_turns WHERE room_id = $1 ORDER BY started_at DESC, id DESC LIMIT 1
       ), resumable AS (
         SELECT id FROM latest WHERE status = 'complete' OR (status = 'cancelled' AND id = $3)
@@ -2882,14 +2909,17 @@ export class PostgresStore implements DurableRoomStore {
         FROM personal_google_records
         WHERE client_id = $2 AND kind = 'action' AND data->>'sourceRoomId' = $1
           AND data->>'sourceTurnId' = (SELECT id FROM resumable)
+      ), head AS (
+        SELECT message.id, EXISTS (SELECT 1 FROM work WHERE message_id = message.id) AS continuation
+        FROM room_messages message
+        WHERE message.room_id = $1 AND message.code_agent_queued_input->>'state' IN ('queued','starting','steering')
+        ORDER BY continuation DESC, message.position LIMIT 1
       )
-      SELECT message.id, EXISTS (SELECT 1 FROM work WHERE message_id = message.id) AS continuation
-      FROM room_messages message
-      WHERE message.room_id = $1 AND (message.code_agent_queued_input->>'state' = 'queued'
-        OR message.code_agent_queued_input->>'state' IN ('starting','steering'))
-        AND NOT EXISTS (SELECT 1 FROM latest WHERE status = 'running')
-        AND NOT EXISTS (SELECT 1 FROM work WHERE pending)
-      ORDER BY continuation DESC, message.position LIMIT 1`,
+      SELECT (SELECT id FROM head) AS id, COALESCE((SELECT continuation FROM head), false) AS continuation,
+        EXISTS (SELECT 1 FROM latest WHERE status = 'running')
+          OR EXISTS (SELECT 1 FROM work WHERE pending)
+          OR EXISTS (SELECT 1 FROM code_agent_room_leases WHERE room_id = $1 AND expires_at > clock_timestamp())
+        AS blocked`,
     [room.id, room.personal_agent_owner_id, room.personal_agent_resumed_turn_id ?? null]);
     return result.rows[0];
   }
@@ -2923,6 +2953,8 @@ export class PostgresStore implements DurableRoomStore {
           return null;
         }
 
+        if (room.rows[0].personal_agent_owner_id &&
+          (update.queuedInput?.state === 'steering' || update.content?.trim().startsWith(jevActionPrefix))) return null;
         if (update.expectedState === 'queued' && await this.isPersonalAgentContinuation(client, room.rows[0], messageId)) {
           return null;
         }
@@ -3081,8 +3113,8 @@ export class PostgresStore implements DurableRoomStore {
         }
 
         const personal = room.rows[0].personal_agent_owner_id;
-        const next = personal ? await this.nextPersonalAgentInput(client, room.rows[0]) : undefined;
-        if (personal && !next) return null;
+        const next = personal ? await this.personalAgentQueueState(client, room.rows[0]) : undefined;
+        if (personal && (next?.blocked || !next?.id)) return null;
         const queued = await client.query<MessageRow>(
           `SELECT ${MESSAGE_COLUMNS}
           FROM room_messages
@@ -3296,6 +3328,18 @@ export class PostgresStore implements DurableRoomStore {
         }
 
         const position = Number(target.rows[0].position);
+        if (room.rows[0].personal_agent_owner_id) {
+          const next = await this.personalAgentQueueState(client, room.rows[0]);
+          const blocked = { room: mapRoom(room.rows[0]), messages: [], targetFound: true, blocked: true };
+          if (room.rows[0].personal_agent_task_control || next.blocked || next.id) return blocked;
+          // Retrying an answer must not replay a choice or remove its receipt.
+          const prompt = mode === 'after' ? target.rows[0] : (await client.query<{content: string}>(
+            `SELECT content FROM room_messages WHERE room_id = $1 AND position < $2
+              AND client_id = $3 AND message_type = 'text' ORDER BY position DESC LIMIT 1`,
+            [roomId, position, room.rows[0].personal_agent_owner_id],
+          )).rows[0];
+          if (prompt?.content.trim().startsWith(jevActionPrefix) || edit?.content.trim().startsWith(jevActionPrefix)) return blocked;
+        }
         const history = assistant ? await this.readChatHistory(
           client, roomId, position, assistant.run.maxContextMessages,
           mode === 'after' ? mapMessage(target.rows[0]) : undefined,
@@ -3750,10 +3794,21 @@ export class PostgresStore implements DurableRoomStore {
         if (!room.rows[0]) return { outcome: 'missing_room' as const };
         if (room.rows[0].personal_agent_task_control) return { outcome: 'busy' as const };
         let continuation = false;
-        if (input.queuedMessageId && room.rows[0].personal_agent_owner_id) {
-          const next = await this.nextPersonalAgentInput(client, room.rows[0]);
-          if (next?.id !== input.queuedMessageId) return { outcome: 'busy' as const };
+        if (room.rows[0].personal_agent_owner_id) {
+          const next = await this.personalAgentQueueState(client, room.rows[0]);
+          if (next.blocked || next.id !== (input.queuedMessageId ?? null)) return { outcome: 'busy' as const };
           continuation = next.continuation;
+        }
+
+        if (input.personalChoice) {
+          const { message } = input.personalChoice;
+          if (input.queuedMessageId || !message.clientMessageId || message.roomId !== input.roomId
+            || room.rows[0].personal_agent_owner_id !== message.clientId) return { outcome: 'queue_conflict' as const };
+          const existing = await client.query(
+            'SELECT 1 FROM room_messages WHERE room_id = $1 AND client_id = $2 AND client_message_id = $3',
+            [input.roomId, message.clientId, message.clientMessageId],
+          );
+          if (existing.rows.length) return { outcome: 'queue_conflict' as const };
         }
 
         let workspaceParentRevisionId: string | null = null;
@@ -3835,13 +3890,27 @@ export class PostgresStore implements DurableRoomStore {
           materializedPrompt = mapMessage(materialized.rows[0]);
         }
 
+        // Do not publish the selection, the user message or the placeholder separately.
+        let choicePrompt: string | undefined;
+        if (input.personalChoice) {
+          choicePrompt = await input.personalChoice.accept(personalComputerRecords(client));
+        }
         const nextPosition = await client.query<{ position: number | string }>(
           'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM room_messages WHERE room_id = $1',
           [input.roomId],
         );
+        let position = Number(nextPosition.rows[0].position);
+        if (input.personalChoice) {
+          const prompt = { ...input.personalChoice.message, turnId: input.turn.id };
+          const saved = await client.query<MessageRow>(
+            `${INSERT_MESSAGE_ROW_SQL} RETURNING ${MESSAGE_COLUMNS}`,
+            messageParams(prompt, position++),
+          );
+          materializedPrompt = mapMessage(saved.rows[0]);
+        }
         const placeholder = await client.query<MessageRow>(
           `${INSERT_MESSAGE_ROW_SQL} RETURNING ${MESSAGE_COLUMNS}`,
-          messageParams(input.placeholder, Number(nextPosition.rows[0]?.position || 0)),
+          messageParams(input.placeholder, position),
         );
         if (!placeholder.rows[0]) throw new Error('Failed to insert code-agent placeholder');
 
@@ -3903,6 +3972,7 @@ export class PostgresStore implements DurableRoomStore {
           ),
           lease: mapCodeAgentRoomLease(leaseRow),
           ...(materializedPrompt ? { materializedPrompt } : {}),
+          ...(choicePrompt ? { choicePrompt } : {}),
         };
       });
     } catch (error) {

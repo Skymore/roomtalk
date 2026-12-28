@@ -7,6 +7,7 @@ const test=(name:string,fn:(t:TestContext)=>Promise<void>)=>nodeTest(name,{skip:
 import { createStore } from "./testStore.test";
 import type { JevAdapter } from "./adapter";
 import { JevService } from "./service";
+import { encodeJevAction } from "./domain";
 
 const options = [
   {
@@ -68,6 +69,8 @@ test("panels survive restart and reject owner, thread, option, version and repla
   await assert.rejects(restored.select("owner", "thread", { ...action, candidateSetVersion: 99 }));
   assert.match((await restored.select("owner", "thread", action)).continuation, /Rocky Shore/);
   assert.match((await restored.select("owner", "thread", action)).continuation, /Rocky Shore/);
+  await assert.rejects(restored.beginTurn("owner", "thread", "second", encodeJevAction(action), store), /already submitted/);
+  assert.equal(await restored.userMessage("owner", "thread", "second"), undefined);
   await assert.rejects(restored.select("owner", "thread", { ...action, optionId: "a" }));
 });
 

@@ -7,9 +7,13 @@ import * as personalChoices from '../utils/personalChoiceTranscript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message, RoomPermissions } from '../utils/types';
 import { buildMessageTimeline, MessageList, MessageListHandle } from './MessageList';
+import { PersonalAgentConversation } from './PersonalAgentConversation';
 import { clearCachedRoomMessageWindow, writeCachedRoomMessageWindow } from '../utils/messageHistoryCache';
 
 const messageRenderMock = vi.hoisted(() => vi.fn());
+const personalSend = vi.hoisted(() => vi.fn());
+const personalUpload = vi.hoisted(() => vi.fn());
+const personalQueue = vi.hoisted(() => vi.fn());
 const requestAIResponseMock = vi.hoisted(() => vi.fn());
 const requestEditMessageAndAIResponseMock = vi.hoisted(() => vi.fn());
 const requestRoomAICostMock = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -191,6 +195,9 @@ describe('buildMessageTimeline', () => {
 vi.mock('../utils/socket', () => ({
   socket: socketMock,
   clientId: 'client-1',
+  sendMessageAndAskAI: personalSend,
+  uploadMediaMessage: personalUpload,
+  queueCodeAgentInput: personalQueue,
   requestAIResponse: requestAIResponseMock,
   requestEditMessageAndAIResponse: requestEditMessageAndAIResponseMock,
   editQueuedCodeAgentInput: editQueuedCodeAgentInputMock,
@@ -827,6 +834,187 @@ describe('MessageList optimistic messages', () => {
     expect(screen.queryByText('edit-and-ask')).toBeNull();
     fireEvent.click(await screen.findByText('save-edit'));
     await waitFor(() => expect(editQueuedCodeAgentInputMock).toHaveBeenCalledWith('room-1', 'queued-1', 'edited content'));
+  });
+
+  describe('personal conversation delivery', () => {
+    const room = {id:'room-1', creatorId:'client-1', name:'Agent', createdAt:message().timestamp, personalAgentOwnerId:'client-1', personalAgentThreadKind:'main' as const};
+    const showError = vi.fn();
+    const open = async (messages: Message[] = [], codeAgentStatus: 'running' | 'idle' = 'idle') => {
+      render(<PersonalAgentConversation room={{...room, codeAgentStatus}} clientId="client-1" username="Owner" roomPermissions={postingPermissions}
+        isRoomSessionReady canUseRetainedRoomAccess ensureRoomSessionReady={vi.fn().mockResolvedValue(undefined)}
+        onRoomUpdated={vi.fn()} onRoomDeleted={vi.fn()} onRoomAccessDenied={vi.fn()} onBack={vi.fn()} onComputer={vi.fn()} showError={showError}/>);
+      await resolveNextHistory({roomId:room.id, messages, snapshotSeq:0, hasMore:false, mode:'replace'});
+    };
+    const type = (text: string) => {
+      const editor = screen.getByRole('textbox');
+      Object.defineProperty(editor,'innerText',{configurable:true,value:text});
+      editor.textContent = text;
+      fireEvent.input(editor);
+    };
+    const send = (text: string) => {
+      type(text);
+      fireEvent.keyDown(screen.getByRole('textbox'),{key:'Enter'});
+    };
+    const image = async () => {
+      personalUpload.mockResolvedValue({id:'picture',mediaAsset:{kind:'image',filename:'picture.jpg'}});
+      const file = screen.getByTestId('personal-agent-conversation').querySelector('input[type=file]')!;
+      fireEvent.change(file,{target:{files:[new File(['image'],'picture.jpg',{type:'image/jpeg'})]}});
+      await screen.findByText('picture.jpg');
+    };
+    const queued = (clientMessageId:string, content:string, codeAgentImageMessageIds?:string[]) => message({
+      id:'saved', clientMessageId, content, codeAgentImageMessageIds,
+      codeAgentQueuedInput:{state:'queued',queuedAt:message().timestamp,updatedAt:message().timestamp},
+    });
+    beforeEach(({onTestFinished})=>{
+      personalSend.mockReset();
+      personalQueue.mockReset();
+      showError.mockClear();
+      const results = vi.spyOn(personalApi, 'readPersonalAgentResults').mockResolvedValue({ results: [], total: 0 });
+      const visits = vi.spyOn(personalApi, 'readPersonalBrowserObservations').mockResolvedValue({ observations: [], total: 0 });
+      onTestFinished(() => { results.mockRestore(); visits.mockRestore(); });
+    });
+
+    it('does not confirm an aiError and keeps the original image and ID on retry', async () => {
+      personalSend.mockImplementationOnce(async ({clientMessageId,content})=>({
+        userMessage:message({clientMessageId,content}),aiStarted:false,aiError:'Resume this task',
+      })).mockImplementationOnce(async ({clientMessageId,content,imageMessageIds})=>({
+        userMessage:queued(clientMessageId,content,imageMessageIds),aiStarted:false,
+      }));
+      await open();
+      await image();
+      send('Read this picture');
+      const retry = await screen.findByRole('button',{name:'retry'});
+      expect(screen.getByText('Resume this task')).toBeTruthy();
+      expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toContain('Read this picture');
+      fireEvent.click(retry);
+      await screen.findByTestId('personal-pending-message');
+      expect(personalSend.mock.calls[1]).toEqual(personalSend.mock.calls[0]);
+      expect(personalSend.mock.calls[1][0].imageMessageIds).toEqual(['picture']);
+      expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toBeNull();
+      expect(screen.queryByText('picture.jpg')).toBeNull();
+    });
+
+    it('keeps text recoverable until a matching queued or started message is confirmed', async () => {
+      personalSend.mockImplementationOnce(async ({clientMessageId,content})=>({
+        userMessage:message({clientMessageId,content}), aiStarted:false,
+      })).mockImplementationOnce(async ({clientMessageId,content})=>({
+        userMessage:{...queued(clientMessageId, content),roomId:'different'}, aiStarted:false,
+      })).mockImplementationOnce(async ({clientMessageId,content})=>({
+        userMessage:message({clientMessageId,content,turnId:'started'}),aiStarted:false,
+      }));
+      await open();
+      send('Keep me');
+      fireEvent.click(await screen.findByRole('button',{name:'retry'}));
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(2));
+      const retry = await screen.findByRole('button',{name:'retry'});
+      expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toContain('Keep me');
+      fireEvent.click(retry);
+      await waitFor(()=>expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toBeNull());
+      expect(screen.getAllByText('Keep me')).toHaveLength(1);
+      expect(personalSend.mock.calls[2]).toEqual(personalSend.mock.calls[0]);
+    });
+
+    it('accepts a starting queue receipt while another turn runs', async () => {
+      personalQueue.mockImplementationOnce(async ({clientMessageId,content}) => message({clientMessageId,content,
+        codeAgentQueuedInput:{state:'starting',queuedAt:message().timestamp,updatedAt:message().timestamp},
+      }));
+      await open([], 'running');
+      send('Add this');
+      await waitFor(()=>expect(personalQueue).toHaveBeenCalledTimes(1));
+      expect(personalSend).not.toHaveBeenCalled();
+      expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toBeNull();
+      expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
+    });
+
+    it('lets the next draft send after a confirmed event even when the original ACK times out', async () => {
+      let timeout!: (error: Error)=>void;
+      personalSend.mockImplementationOnce(()=>new Promise((_,reject)=>{timeout=reject;}))
+        .mockImplementationOnce(async ({clientMessageId,content})=>({userMessage:queued(clientMessageId,content),aiStarted:false}));
+      await open();
+      await image();
+      send('Read this picture');
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(1));
+      type('Another draft');
+      const saved = queued(personalSend.mock.calls[0][0].clientMessageId,'Read this picture',['picture']);
+      await act(async()=>socketMock.publishEvent('room-1','messages.upserted',{messageIds:[saved.id],messages:[saved]}));
+      await screen.findByTestId('personal-pending-message');
+      expect(screen.getByRole('textbox').textContent).toBe('Another draft');
+      expect(screen.queryByText('picture.jpg')).toBeNull();
+      send('Another draft');
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(2));
+      expect(personalSend.mock.calls[1][0].imageMessageIds).toEqual([]);
+      await act(async()=>timeout(new Error('ACK lost')));
+      expect(showError).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
+    });
+
+    it.each([
+      ['other text', 'Other device', ['picture']],
+      ['another image', 'First draft', ['different']],
+    ] as const)('does not settle a draft on a matching ID with %s', async (_label,content,images) => {
+      let reject!: (error:Error)=>void;
+      personalSend.mockImplementationOnce(()=>new Promise((_,fail)=>{reject=fail;}));
+      await open();
+      await image();
+      send('First draft');
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(1));
+      const saved = queued(personalSend.mock.calls[0][0].clientMessageId,content,[...images]);
+      await act(async()=>socketMock.publishEvent('room-1','messages.upserted',{messageIds:[saved.id],messages:[saved]}));
+      await act(async()=>reject(new Error('Different request')));
+      expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toContain('First draft');
+      expect(screen.getByTestId('personal-pending-message').textContent).toContain(content);
+      expect(screen.getByTestId('personal-user-message').textContent).toContain('First draft');
+      expect(screen.getByText('Different request')).toBeTruthy();
+      expect(screen.getByRole('button',{name:'retry'})).toBeTruthy();
+    });
+
+    it('visibly retries once, then updates the failure reason without touching a newer draft', async () => {
+      let fail!: (error:Error)=>void;
+      personalSend.mockRejectedValueOnce(new Error('Disconnected')).mockImplementationOnce(()=>new Promise((_,reject)=>{fail=reject;}));
+      await open();
+      send('Please retry');
+      fireEvent.click(await screen.findByRole('button',{name:'retry'}));
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(2));
+      type('Unsent work');
+      expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
+      expect(screen.getByText('messageSending')).toBeTruthy();
+      await act(async()=>fail(Object.assign(new Error('Still paused'), { code: 'PERSONAL_TASK_PAUSED' })));
+      expect(screen.getByText('personalSendPaused')).toBeTruthy();
+      expect(screen.getByRole('button',{name:'retry'})).toBeTruthy();
+      expect(screen.getByRole('textbox').textContent).toBe('Unsent work');
+      expect(personalSend.mock.calls[1]).toEqual(personalSend.mock.calls[0]);
+    });
+
+    it('waits for a validated choice and retries only through the original selection', async () => {
+      let reject!: (error:Error)=>void;
+      personalSend.mockImplementationOnce(()=>new Promise((_,fail)=>{reject=fail;}))
+        .mockImplementationOnce(async ({clientMessageId,content})=>({
+          // The socket wrapper returns false on an accepted replay without an AI placeholder.
+          userMessage:message({id:'chosen',clientMessageId,content,turnId:'selected'}),aiStarted:false,
+        }));
+      const panel = {id:'panel',threadId:room.id,turnId:'turn',candidateSetVersion:1,type:'clarification',
+        title:'Choose a stop',mode:'sample',options:[{id:'north',label:'North',details:[],sources:[]}]};
+      const call = {turnId:'turn', toolCallId:'ask', toolName:'present_choices'};
+      await open([
+        message({...call,id:'call',messageType:'tool_call'}),
+        message({...call,id:'result',messageType:'tool_result',content:JSON.stringify({panel})}),
+      ]);
+      type('Draft behind the choice');
+      fireEvent.click(await screen.findByRole('button',{name:'North'}));
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText('Selected: North')).toBeNull();
+      expect(screen.queryByText('personalChoicesEarlier')).toBeNull();
+      await act(async()=>reject(new Error('Choice unavailable')));
+      expect(screen.getByText('Choice unavailable')).toBeTruthy();
+      expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
+      fireEvent.click(screen.getByRole('button',{name:'personalChoicesRetry'}));
+      await screen.findByText('personalChoicesSubmitted');
+      expect(screen.queryByText('personalChoicesEarlier')).toBeNull();
+      expect(screen.getByText('Selected: North')).toBeTruthy();
+      expect(personalQueue).not.toHaveBeenCalled();
+      expect(personalSend.mock.calls[1]).toEqual(personalSend.mock.calls[0]);
+      expect(screen.getByRole('textbox').textContent).toBe('Draft behind the choice');
+    });
   });
 
   it('shows the source personal queue with a remove action without workspace edit controls',async()=>{

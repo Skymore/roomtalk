@@ -12,7 +12,9 @@ import type { Message, Room, RoomPermissions } from '../utils/types';
 import type { EnsureRoomSessionReady } from '../utils/roomSessionController';
 import { apiPath } from '../utils/apiBase';
 import { isWorkspaceBrowserPreviewPath, isWorkspaceImagePreviewPath } from '../utils/codeWorkspaceFilePreview';
-import { useRoomTextDraft } from '../hooks/useRoomTextDraft';
+import { jevActionPrefix } from '../utils/personalChoiceDomain';
+import { acknowledgeTextDraft, useRoomTextDraft } from '../hooks/useRoomTextDraft';
+import { sameDelivery } from '../utils/messageState';
 
 export const PersonalAgentConversation: React.FC<{
   room: Room; clientId: string; username: string; roomPermissions: RoomPermissions | null;
@@ -37,78 +39,85 @@ export const PersonalAgentConversation: React.FC<{
 
   const running = room.codeAgentStatus === 'running';
   const canSend = props.canUseRetainedRoomAccess && Boolean(props.roomPermissions?.canPost && props.roomPermissions?.canUseCodeAgent);
-  const failedSendImages=React.useRef(new Map<string,string[]>());
-  const failedChoice=React.useRef<{content:string;id:string}>();
-  const sendChoice=async(content:string,retry=false)=>{
-    if(running || sending || !canSend)throw new Error(t('errorSendingMessage'));
-    const clientMessageId=retry && failedChoice.current?.content===content?failedChoice.current.id:crypto.randomUUID();
+  const failedChoice = React.useRef<{content:string;id:string}>();
+  const pending = React.useRef<{message:Message; resolve:(message:Message)=>void}>();
+  const onDelivery = React.useCallback((messages: Message[]) => {
+    const waiting = pending.current;
+    if (!waiting) return;
+    const saved = messages.find(message => sameDelivery(waiting.message, message));
+    if (saved) waiting.resolve(saved);
+  }, []);
+
+  const deliver = async (message:Message, retry = false) => {
+    const id = message.clientMessageId || message.id;
+    const choice = message.content.startsWith(jevActionPrefix);
+    // An event can confirm the same delivery before the socket ACK or its timeout.
+    const received = new Promise<Message>(resolve => { pending.current = {message, resolve}; });
     setSending(true);
+    list.current?.addOptimisticMessage({...message, deliveryStatus:'pending', deliveryError:undefined}, retry);
+    const submit = async () => {
+      await ensureRoomSessionReady(room.id);
+      if (!mounted.current || pending.current?.message !== message) return;
+      const params = {roomId:room.id, content:message.content, username:message.username, avatar:message.avatar,
+        clientMessageId:id, imageMessageIds:message.codeAgentImageMessageIds,
+        codeAgentMode:'fullAccess' as const, codexPermissionMode:'fullAccess' as const};
+      if (running && !choice) return queueCodeAgentInput(params);
+      const result = await sendMessageAndAskAI(params);
+      if (result.aiError) throw new Error(result.aiError);
+      return result.userMessage;
+    };
     try {
-      await ensureRoomSessionReady(room.id);
-      const avatar={text:getAvatarText(username),color:getAvatarColor(clientId)};
-      list.current?.addOptimisticMessage({id:clientMessageId,clientMessageId,clientId,roomId:room.id,content,timestamp:new Date().toISOString(),username,avatar,messageType:'text',deliveryStatus:'pending',deliveryAction:'ask-ai'});
-      const saved=await sendMessageAndAskAI({roomId:room.id,content,username,avatar,clientMessageId,codeAgentMode:'fullAccess',codexPermissionMode:'fullAccess'});
-      list.current?.replaceOptimisticMessage(clientMessageId,saved.userMessage);
-      if(saved.aiError)throw new Error(saved.aiError);
-      failedChoice.current=undefined;
+      const saved = await Promise.race([received, submit()]);
+      if (!saved) return;
+      // A replay can retain the accepted turn after its AI placeholder is gone.
+      if (!sameDelivery(message, saved)) throw new Error(t('errorSendingMessage'));
+      acknowledgeTextDraft(clientId, room.id, [saved]);
+      list.current?.replaceOptimisticMessage(id, saved);
       list.current?.scrollToBottom();
-    }catch(error){
-      failedChoice.current={content,id:clientMessageId};
-      list.current?.markOptimisticMessageFailed(clientMessageId,error instanceof Error?error.message:t('errorSendingMessage'));
-      throw error;
-    }finally{if(mounted.current)setSending(false);}
+    } catch (failure) {
+      const code = failure instanceof Error && 'code' in failure ? failure.code : undefined;
+      const key = code === 'PERSONAL_TASK_PAUSED' ? 'personalSendPaused'
+        : code === 'PERSONAL_TASK_CANCELLED' ? 'personalSendCancelled'
+        : code === 'PERSONAL_TASK_ERROR' ? 'personalSendFailed' : undefined;
+      const error = !key && failure instanceof Error ? failure : new Error(t(key ?? 'errorSendingMessage'));
+      list.current?.markOptimisticMessageFailed(id, error.message);
+      if (choice) throw error;
+    } finally {
+      pending.current = undefined;
+      if (mounted.current) setSending(false);
+    }
   };
-  const retry=async(message:Message)=>{
-    if(sending || !canSend || message.roomId!==room.id || message.clientId!==clientId || message.deliveryStatus!=='failed' || message.messageType!=='text' || !message.clientMessageId)return;
-    setSending(true);
-    try{
-      await ensureRoomSessionReady(room.id);
-      list.current?.addOptimisticMessage({...message,deliveryStatus:'pending',deliveryError:undefined});
-      const params={imageMessageIds:failedSendImages.current.get(message.clientMessageId),roomId:room.id,content:message.content,username:message.username,avatar:message.avatar,clientMessageId:message.clientMessageId,codeAgentMode:'fullAccess' as const,codexPermissionMode:'fullAccess' as const};
-      const saved=running?await queueCodeAgentInput(params):await sendMessageAndAskAI(params);
-      list.current?.replaceOptimisticMessage(message.clientMessageId,'userMessage' in saved?saved.userMessage:saved);
-      if('aiError' in saved && saved.aiError)throw new Error(saved.aiError);
-      failedSendImages.current.delete(message.clientMessageId);
-    }catch(error){const reason=error instanceof Error?error.message:t('errorSendingMessage');list.current?.markOptimisticMessageFailed(message.clientMessageId,reason);showError(reason);}
-    finally{if(mounted.current)setSending(false);}
-  };
-  const send = async () => {
-    if (!text.trim() || sending || !canSend) return;
-    let clientMessageId: string | undefined;
-    setSending(true);
+  const newMessage = (content:string, id:string = crypto.randomUUID()): Message => ({
+    id, clientMessageId:id, clientId, roomId:room.id, content, timestamp:new Date().toISOString(), username,
+    avatar:{text:getAvatarText(username), color:getAvatarColor(clientId)}, messageType:'text', deliveryAction:'personal',
+  });
+  const sendChoice = async (content:string, retry = false) => {
+    if (running || sending || pending.current || !canSend) throw new Error(t('errorSendingMessage'));
+    const previous = retry && failedChoice.current?.content === content ? failedChoice.current.id : undefined;
+    const message = newMessage(content, previous);
+    if (content.startsWith(jevActionPrefix)) message.deliveryAction = 'personal-choice';
     try {
-      await ensureRoomSessionReady(room.id);
-      if (!mounted.current) return;
-      const content = text.trim();
-      clientMessageId = crypto.randomUUID();
-      const avatar = { text: getAvatarText(username), color: getAvatarColor(clientId) };
-      const timestamp = new Date().toISOString();
-      const message: Message = { id: clientMessageId, clientMessageId, clientId, roomId: room.id, content, timestamp,
-        username, avatar, messageType: 'text', deliveryStatus: 'pending', deliveryAction: 'ask-ai' };
-      list.current?.addOptimisticMessage(message);
-      // The user can already be writing the next message while the session reconnects.
-      const unchanged = editor.current?.innerText === text;
-      const completeDraft = unchanged ? beginDraftSend(clientMessageId) : undefined;
-      if (unchanged && editor.current) {
-        editor.current.textContent = '';
-        setText('');
-      }
-      const imageMessageIds = attachments.filter(item => item.mediaAsset?.kind === 'image').map(item => item.id);
-      failedSendImages.current.set(clientMessageId,imageMessageIds);
-      const params = { roomId: room.id, content, username, avatar, clientMessageId, imageMessageIds,
-        codeAgentMode: 'fullAccess' as const, codexPermissionMode: 'fullAccess' as const };
-      const saved = running ? await queueCodeAgentInput(params) : await sendMessageAndAskAI(params);
-      failedSendImages.current.delete(clientMessageId);
-      completeDraft?.();
-      if (!mounted.current) return;
-      const userMessage = 'userMessage' in saved ? saved.userMessage : saved;
-      list.current?.replaceOptimisticMessage(clientMessageId, userMessage);
-      list.current?.scrollToBottom();
-      setAttachments([]);
-      if ('aiError' in saved && saved.aiError) showError(saved.aiError);
+      await deliver(message, !!previous);
+      failedChoice.current = undefined;
     } catch (error) {
-      if (mounted.current) { const message = error instanceof Error ? error.message : t('errorSendingMessage'); if (clientMessageId) list.current?.markOptimisticMessageFailed(clientMessageId, message); showError(message); }
-    } finally { if (mounted.current) setSending(false); }
+      failedChoice.current = {content, id:message.id};
+      throw error;
+    }
+  };
+  const retry = (message:Message) => {
+    if (sending || pending.current || !canSend || message.roomId!==room.id || message.clientId!==clientId ||
+      message.deliveryStatus!=='failed' || message.messageType!=='text' || !message.clientMessageId) return;
+    void deliver(message, true).catch(error=>showError(error.message));
+  };
+  const send = () => {
+    if (!text.trim() || sending || pending.current || !canSend) return;
+    const message = newMessage(text.trim());
+    message.codeAgentImageMessageIds = attachments.filter(item => item.mediaAsset?.kind === 'image').map(item => item.id);
+    beginDraftSend(message.id);
+    if (editor.current) editor.current.textContent = '';
+    setText('');
+    setAttachments([]);
+    void deliver(message).catch(error=>showError(error.message));
   };
   const upload = async (files: File[]) => {
     if (!canSend || sending) return;
@@ -144,14 +153,14 @@ export const PersonalAgentConversation: React.FC<{
   return <section className="flex h-full min-h-0 w-full flex-col bg-background" data-testid="personal-agent-conversation">
     {room.personalAgentThreadKind!=='main' && <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-divider"><p className="min-w-0 flex-1 truncate text-sm font-medium">{room.name}</p><Button isIconOnly size="sm" variant="light" className="size-11" aria-label={t('personalTaskDetail')} onPress={()=>setTaskOpen(true)}><ListChecks/></Button></header>}
     <div className="relative flex min-h-0 flex-1 flex-col pt-4">
-      <MessageList key={room.id} ref={list} roomId={room.id} room={room} currentRoom={room} presentation="personal-agent" onSendPersonalChoice={sendChoice} onSendPersonalPrompt={canSend && !sending && !running ? content=>void sendChoice(content).catch(error=>showError(error.message)) : undefined} onOpenPersonalWorkspace={props.onOpenWorkspace} onRetryPersonalMessage={message=>void retry(message)} onOpenPersonalComputer={()=>props.onComputer('Desktop')}
+      <MessageList key={room.id} ref={list} roomId={room.id} room={room} currentRoom={room} presentation="personal-agent" onSendPersonalChoice={sendChoice} onSendPersonalPrompt={canSend && !sending && !running ? content=>void sendChoice(content).catch(error=>showError(error.message)) : undefined} onOpenPersonalWorkspace={props.onOpenWorkspace} onRetryPersonalMessage={retry} onPersonalDelivery={onDelivery} onOpenPersonalComputer={()=>props.onComputer('Desktop')}
         onOpenPersonalTask={room.personalAgentThreadKind==='main' ? ()=>setTaskOpen(true) : undefined}
         roomPermissions={props.roomPermissions} isRoomSessionReady={props.isRoomSessionReady} canUseRetainedRoomAccess={props.canUseRetainedRoomAccess}
         ensureRoomSessionReady={ensureRoomSessionReady} messageSyncRequestId={props.messageSyncRequestId} onRoomUpdated={props.onRoomUpdated}
         onRoomDeleted={props.onRoomDeleted} onRoomAccessDenied={props.onRoomAccessDenied} onOpenWorkspaceFile={path => void openFile(path)} />
     </div>
     <div className="mx-auto w-full max-w-3xl shrink-0 pb-1.5 pt-2">
-      {attachments.length > 0 && <div className="mb-2 flex flex-wrap gap-2">{attachments.map(item => <span key={item.id} className="flex items-center gap-1 rounded-full bg-default-100 px-3 py-1 text-xs">{item.mediaAsset?.filename || t('attachment')}<button type="button" aria-label={t('remove')} onClick={() => setAttachments(previous => previous.filter(entry => entry.id !== item.id))}><X size={16} /></button></span>)}</div>}
+      {attachments.length > 0 && <div className="mb-2 flex max-h-24 flex-wrap gap-2 overflow-y-auto">{attachments.map(item => <span key={item.id} className="flex max-w-full items-center rounded-lg bg-default-100 pl-3 text-xs"><span className="truncate">{item.mediaAsset?.filename || t('attachment')}</span><button type="button" className="grid size-10 shrink-0 place-items-center" aria-label={t('remove')} onClick={() => setAttachments(previous => previous.filter(entry => entry.id !== item.id))}><X size={16} /></button></span>)}</div>}
       <div className="flex items-end gap-2 rounded-xl border border-default-300 bg-content1 p-1.5 focus-within:border-secondary">
         <input ref={fileInput} type="file" multiple className="hidden" onChange={event => { void upload(Array.from(event.target.files || [])); event.target.value = ''; }} />
         <Button isIconOnly variant="light" radius="full" aria-label={t('personalAgentAttach')} isDisabled={!canSend || sending} onPress={() => fileInput.current?.click()}><Plus className="h-5 w-5" /></Button>
