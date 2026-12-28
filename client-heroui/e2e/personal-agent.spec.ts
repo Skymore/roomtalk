@@ -313,8 +313,14 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   await page.getByRole('dialog').getByRole('button', { name: 'Save name', exact: true }).click();
   const renamedCard = page.getByTestId('personal-agent-chat-card').filter({ hasText: 'My weekly plan' });
   await expect(renamedCard).toBeVisible();
-  await renamedCard.getByRole('button', { name: /^Conversation actions:/ }).click();
-  await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
+  const actions = renamedCard.getByRole('button', { name: /^Conversation actions:/ });
+  // Let Playwright settle the collapsing editor and any scroll it needs before
+  // opening the menu. A pending ancestor scroll would dismiss the new menu.
+  await actions.click({ trial: true });
+  await actions.click();
+  const menu = page.getByRole('menu', { name: 'Conversation actions: My weekly plan', exact: true });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'Archive', exact: true }).click();
   await expect(page.getByTestId('personal-agent-chat-card')).toHaveCount(0);
   await page.reload();
   await expect(page.getByTestId('personal-agent-conversation')).toBeVisible();
