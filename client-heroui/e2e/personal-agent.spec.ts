@@ -3,7 +3,7 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from '@
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { openRoomsPage, resetE2EData, seedClient, serverURL, uniqueName } from './helpers';
+import { openRoomsPage, resetE2EData, seedClient, serverURL, tinyPng, uniqueName } from './helpers';
 import type { Message, Room } from '../src/utils/types';
 
 test.beforeEach(async ({ request, page }) => {
@@ -89,6 +89,80 @@ const expectCompletedTurn = async (request: APIRequestContext, clientId: string,
     return room.codeAgentStatus==='idle' && room.codeAgentSessionId && complete?'complete':room.codeAgentStatus;
   }, { timeout: 20000 }).toBe('complete');
 };
+
+test('retries only the original message after switching conversations and keeps the next attachment', async ({page,context,request})=>{
+  test.setTimeout(70000);
+  const clientId=await seedClient(context,uniqueName('personal-return'));
+  const sends:{roomId:string;clientMessageId:string;imageMessageIds?:string[]}[]=[];
+  // Reject just the first Socket.IO send. The retry goes through the real store and test executor.
+  await page.routeWebSocket(/\/socket\.io\//,socket=>{
+    const server=socket.connectToServer();
+    socket.onMessage(data=>{
+      const event=typeof data==='string' && /^42(\d+)(\["send_message_and_ask_ai",.*\])$/.exec(data);
+      if(event){
+        sends.push(JSON.parse(event[2])[1]);
+        if(sends.length===1){
+          socket.send('43'+event[1]+JSON.stringify([{success:false,error:'Could not send the message.'}]));
+          return;
+        }
+      }
+      server.send(data);
+    });
+  });
+  await openRoomsPage(page);
+  await page.getByRole('button',{name:'Settings',exact:true}).first().click();
+  await page.getByLabel('User ID password',{exact:true}).first().fill('Send-return-test-2026');
+  await page.getByRole('button',{name:'Set password',exact:true}).click();
+  await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Connect Codex',exact:true}).click();
+  await expect(page.getByText('Connected',{exact:true}).first()).toBeVisible({timeout:15000});
+  const token=(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!;
+  await openPersonalAgent(page);
+  await page.setViewportSize({width:390,height:844});
+  await createSideChat(page,'Train tickets');
+  const chat=page.getByTestId('personal-agent-conversation');
+  const editor=chat.getByTestId('message-editor');
+  const upload=chat.locator('input[type=file]');
+  await editor.fill('Read this ticket');
+  await editor.press('Enter');
+  const failed=chat.getByTestId('personal-user-message').filter({hasText:'Read this ticket'});
+  const retry=failed.getByRole('button',{name:'Retry',exact:true});
+  await expect(retry).toBeVisible();
+  expect(sends).toHaveLength(1);
+  await editor.fill('A new draft');
+  const remove=chat.getByRole('button',{name:'Remove',exact:true});
+  await upload.setInputFiles(tinyPng);
+  await expect(remove).toBeVisible();
+  await openThreads(page);
+  await page.getByRole('dialog').getByRole('button',{name:'Main chat',exact:true}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(chat.getByRole('button',{name:'Track a website',exact:true})).toBeVisible();
+  await expect(editor).toHaveText('');
+  await expect(failed).toHaveCount(0);
+  await expect(remove).toHaveCount(0);
+  await openThreads(page);
+  await page.getByRole('dialog').getByRole('button',{name:'Open conversation: Train tickets',exact:true}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(chat.getByText('Train tickets',{exact:true})).toBeVisible();
+  await expect(editor).toHaveText('A new draft');
+  await expect(remove).toBeVisible();
+  await expect(retry).toBeEnabled();
+  expect(sends).toHaveLength(1);
+  await retry.press('Enter');
+  await expectCompletedTurn(request,clientId,token,sends[0].roomId);
+  expect(sends).toHaveLength(2);
+  expect(sends[1]).toMatchObject({roomId:sends[0].roomId,clientMessageId:sends[0].clientMessageId});
+  expect(sends[1].imageMessageIds ?? []).toHaveLength(0);
+  const response=await request.get(serverURL+'/api/rooms/'+sends[0].roomId+'/messages?clientId='+clientId,{headers:accountHeaders(clientId,token)});
+  const history=await response.json() as Message[];
+  const saved=history.filter(item=>item.clientMessageId===sends[0].clientMessageId);
+  expect(saved).toHaveLength(1);
+  expect(saved[0].codeAgentImageMessageIds ?? []).toHaveLength(0);
+  await expect(remove).toBeEnabled();
+  await expect(retry).toHaveCount(0);
+  await expect(failed).toHaveCount(1);
+  await expect(editor).toHaveText('A new draft');
+});
 
 test('shows account sign-in guidance to guests', async ({ page, context }) => {
   await seedClient(context, uniqueName('personal-guest'));
@@ -1718,12 +1792,12 @@ test('replays and selects source interactive choices with explicit scripted Jev 
     await page.getByTestId('message-editor').fill('Unsent draft stays here');
     await page.getByRole('button',{name:'Plan my day',exact:true}).click();
     await expect(page.getByTestId('personal-choice-card')).toContainText('Choice submitted');
-    await expect(page.getByTestId('personal-user-message').filter({hasText:'Selected: Plan my day'})).toBeVisible();
+    await expect(page.getByTestId('personal-user-message').last()).toHaveText('Plan my day');
     expect((await store.readPersonalComputerRecords(clientId,'jev_threads',roomId))[0].data.selectedId).toBe('plan');
     await expect(page.getByTestId('message-editor')).toHaveText('Unsent draft stays here');
     await expectCompletedTurn(request,clientId,token,roomId);await page.reload();
     await expect(page.getByRole('button',{name:'Research options',exact:true})).toBeDisabled();
-    await expect(page.getByTestId('personal-user-message').filter({hasText:'Selected: Plan my day'})).toBeVisible();
+    await expect(page.getByTestId('personal-user-message').last()).toHaveText('Plan my day');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:'/tmp/roomtalk-openmuse-choices-mobile.png',fullPage:true});
   }finally{await pool.end();}

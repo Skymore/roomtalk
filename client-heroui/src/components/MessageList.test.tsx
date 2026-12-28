@@ -7,7 +7,7 @@ import * as personalChoices from '../utils/personalChoiceTranscript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message, Room, RoomPermissions } from '../utils/types';
 import { buildMessageTimeline, MessageList, MessageListHandle } from './MessageList';
-import { PersonalAgentConversation } from './PersonalAgentConversation';
+import { PersonalAgentConversation, type PersonalRoomDelivery } from './PersonalAgentConversation';
 import { clearCachedRoomMessageWindow, writeCachedRoomMessageWindow } from '../utils/messageHistoryCache';
 
 const messageRenderMock = vi.hoisted(() => vi.fn());
@@ -61,7 +61,7 @@ const socketMock = vi.hoisted(() => {
     });
   };
 
-  const publishEvent = (roomId: string, type: string, payload: Record<string, any>) => {
+  const publishEvent = (roomId: string, type: string, payload: Record<string, any>, notify = true) => {
     headSeq += 1;
     eventLog.push({
       id: `${roomId}:${headSeq}`,
@@ -72,7 +72,7 @@ const socketMock = vi.hoisted(() => {
       payload,
       createdAt: '2026-07-20T00:00:00.000Z',
     });
-    handlers.get('room_event_available')?.forEach(handler => handler({ roomId, headSeq }));
+    if (notify) handlers.get('room_event_available')?.forEach(handler => handler({ roomId, headSeq }));
   };
 
   const api = {
@@ -840,12 +840,13 @@ describe('MessageList optimistic messages', () => {
     const room = {id:'room-1', creatorId:'client-1', name:'Agent', createdAt:message().timestamp, personalAgentOwnerId:'client-1', personalAgentThreadKind:'main' as const};
     const showError = vi.fn();
     const open = async (messages: Message[] = [], codeAgentStatus: 'running' | 'idle' = 'idle') => {
-      const conversation=(active:boolean)=><PersonalAgentConversation active={active} room={{...room, codeAgentStatus}} clientId="client-1" username="Owner" roomPermissions={postingPermissions}
+      const deliveries = new Map<string, PersonalRoomDelivery>();
+      const conversation=(active:boolean,permissions=postingPermissions)=><PersonalAgentConversation deliveries={deliveries} active={active} room={{...room, codeAgentStatus}} clientId="client-1" username="Owner" roomPermissions={permissions}
         isRoomSessionReady canUseRetainedRoomAccess ensureRoomSessionReady={vi.fn().mockResolvedValue(undefined)}
         onRoomUpdated={vi.fn()} onRoomDeleted={vi.fn()} onRoomAccessDenied={vi.fn()} onBack={vi.fn()} onComputer={vi.fn()} showError={showError}/>;
       const {rerender}=render(conversation(true));
       await resolveNextHistory({roomId:room.id, messages, snapshotSeq:0, hasMore:false, mode:'replace'});
-      return (active:boolean)=>rerender(conversation(active));
+      return (active:boolean|'leave',permissions=postingPermissions)=>rerender(active==='leave' ? <></> : conversation(active,permissions));
     };
     const type = (text: string) => {
       const editor = screen.getByRole('textbox');
@@ -896,6 +897,28 @@ describe('MessageList optimistic messages', () => {
       expect(screen.queryByText('picture.jpg')).toBeNull();
     });
 
+    it('identifies each retry and disables it without posting permission or during another send', async () => {
+      let reject!: (error:Error)=>void;
+      personalSend.mockRejectedValueOnce(new Error('Offline')).mockRejectedValueOnce(new Error('Offline'))
+        .mockImplementationOnce(()=>new Promise((_,fail)=>{ reject=fail; }));
+      const update=await open();
+      const retry=(description:string)=>screen.getByRole('button',{name:'retry',description}) as HTMLButtonElement;
+      send('First image');
+      await screen.findByRole('button',{name:'retry'});
+      send('Second image');
+      await waitFor(()=>expect(screen.getAllByRole('button',{name:'retry'})).toHaveLength(2));
+      update(true,{...postingPermissions,canPost:false});
+      expect(retry('First image').disabled).toBe(true);
+      expect(retry('Second image').disabled).toBe(true);
+      update(true);
+      fireEvent.click(retry('First image'));
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(3));
+      expect(retry('Second image').disabled).toBe(true);
+      await act(async()=>reject(new Error('Offline')));
+      expect(retry('Second image').disabled).toBe(false);
+      expect(personalSend.mock.calls[2]).toEqual(personalSend.mock.calls[0]);
+    });
+
     it('keeps the failed image, next draft and its own attachment across tabs without listening while away', async () => {
       personalSend.mockRejectedValueOnce(new Error('Paused')).mockImplementationOnce(async ({clientMessageId,content,imageMessageIds})=>
         ({userMessage:queued(clientMessageId,content,imageMessageIds),aiStarted:false}));
@@ -921,14 +944,14 @@ describe('MessageList optimistic messages', () => {
       expect(screen.getByRole('textbox').textContent).toBe('Another draft');
     });
 
-    it('reconciles a send accepted while away before a lost acknowledgement can create a retry', async () => {
+    it.each(['tab','room'])('reconciles a send accepted while away from the %s before a lost acknowledgement can create a retry', async mode => {
       let timeout!: (error: Error)=>void;
       personalSend.mockImplementationOnce(()=>new Promise((_,reject)=>{timeout=reject;}));
       const setActive=await open();
       send('In transit');
       await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(1));
-      type('Another draft');
-      setActive(false);
+      if(mode==='tab')type('Another draft');
+      setActive(mode==='tab' ? false : 'leave');
       expect(socketMock.handlers.get('room_event_available')?.size).toBe(0);
       const saved=queued(personalSend.mock.calls[0][0].clientMessageId,'In transit');
       await act(async()=>socketMock.publishEvent('room-1','messages.upserted',{messageIds:[saved.id],messages:[saved]}));
@@ -938,8 +961,30 @@ describe('MessageList optimistic messages', () => {
       await act(async()=>timeout(new Error('Timed out')));
       expect(screen.getAllByText('In transit')).toHaveLength(1);
       expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
-      expect(screen.getByRole('textbox').textContent).toBe('Another draft');
+      expect(screen.getByRole('textbox').textContent).toBe(mode==='tab' ? 'Another draft' : '');
+      if(mode==='room')expect(localStorage.getItem('roomtalk.textDraft.client-1.room-1')).toBeNull();
       expect(personalSend).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['timeout first','replay first','other image'])('settles only matching personal sends inserted and deleted in one replay (%s)', async mode => {
+      let timeout!: (error: Error)=>void;
+      personalSend.mockImplementationOnce(()=>new Promise((_,reject)=>{timeout=reject;}));
+      await open();
+      await image();
+      send('Read this picture');
+      await waitFor(()=>expect(personalSend).toHaveBeenCalledOnce());
+      const saved=queued(personalSend.mock.calls[0][0].clientMessageId,'Read this picture',[mode==='other image'?'other':'picture']);
+      const reject=()=>act(async()=>timeout(new Error('Timed out')));
+      if(mode==='timeout first')await reject();
+      await act(async()=>{
+        socketMock.publishEvent(room.id,'messages.upserted',{messageIds:[saved.id],messages:[saved]},false);
+        socketMock.publishEvent(room.id,'messages.deleted',{messageIds:[saved.id]});
+      });
+      if(mode!=='timeout first')await reject();
+      const unrelated=mode==='other image';
+      expect(screen.queryAllByRole('button',{name:'retry'})).toHaveLength(unrelated?1:0);
+      expect(screen.queryAllByText('Read this picture')).toHaveLength(unrelated?1:0);
+      expect(Boolean(localStorage.getItem('roomtalk.textDraft.client-1.room-1'))).toBe(unrelated);
     });
 
     it('keeps text recoverable until a matching queued or started message is confirmed', async () => {
@@ -1051,7 +1096,7 @@ describe('MessageList optimistic messages', () => {
       type('Draft behind the choice');
       fireEvent.click(await screen.findByRole('button',{name:'North'}));
       await waitFor(()=>expect(personalSend).toHaveBeenCalledTimes(1));
-      expect(screen.queryByText('Selected: North')).toBeNull();
+      expect(screen.queryByTestId('personal-user-message')).toBeNull();
       expect(screen.queryByText('personalChoicesEarlier')).toBeNull();
       await act(async()=>reject(new Error('Choice unavailable')));
       expect(screen.getByText('Choice unavailable')).toBeTruthy();
@@ -1063,7 +1108,7 @@ describe('MessageList optimistic messages', () => {
       fireEvent.click(screen.getByRole('button',{name:'personalChoicesRetry'}));
       await screen.findByText('personalChoicesSubmitted');
       expect(screen.queryByText('personalChoicesEarlier')).toBeNull();
-      expect(screen.getByText('Selected: North')).toBeTruthy();
+      expect(screen.getByTestId('personal-user-message').textContent).toBe('North');
       expect(personalQueue).not.toHaveBeenCalled();
       expect(personalSend.mock.calls[1]).toEqual(personalSend.mock.calls[0]);
       expect(screen.getByRole('textbox').textContent).toBe('Draft behind the choice');

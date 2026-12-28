@@ -17,6 +17,7 @@ import type { Message, RoomAgentTurn } from '../utils/types';
 
 export const PersonalAgentMessage: React.FC<{ message: Message; displayText?:string; onRetry?: (message: Message) => void; onOpenFile?: (path: string) => void; canInteract?: boolean }> = ({ message, displayText, onRetry, onOpenFile, canInteract = true }) => {
   const { t } = useTranslation();
+  const textId = React.useId();
   if (message.messageType === 'media') return <div className="mx-auto w-full max-w-3xl"><MessageItem message={message} roomPermissions={null} onStartEdit={() => {}} onDeleteMessage={() => {}} onReply={() => {}} isInteractionDisabled={!canInteract} /></div>;
   if (message.messageType !== 'text' && message.messageType !== 'ai') return null;
   if (message.deliveryAction === 'personal-choice' && (message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed')) return null;
@@ -24,11 +25,11 @@ export const PersonalAgentMessage: React.FC<{ message: Message; displayText?:str
   const own = message.messageType === 'text';
   return <div className={`mx-auto flex w-full max-w-3xl ${own ? 'justify-end' : 'justify-start'}`} data-testid={own ? 'personal-user-message' : 'personal-agent-message'}>
     <div className={`min-w-0 rounded-[22px] px-4 py-[13px] text-base leading-6 ${own ? 'max-w-[85%] rounded-br-[7px] bg-secondary/15' : 'max-w-[95%] rounded-bl-[7px] bg-content2'} ${message.status === 'error' || message.deliveryStatus === 'failed' ? 'border border-danger-200' : ''}`}>
-      {own ? <p className="whitespace-pre-wrap break-words">{displayText ?? message.content}</p> : <MarkdownContent content={message.content} isStreaming={message.status === 'streaming'} onOpenWorkspaceFile={onOpenFile} />}
+      {own ? <p id={textId} className="whitespace-pre-wrap break-words">{displayText ?? message.content}</p> : <MarkdownContent content={message.content} isStreaming={message.status === 'streaming'} onOpenWorkspaceFile={onOpenFile} />}
       {message.deliveryStatus === 'pending' && <p className="mt-1 text-xs text-default-500">{t('messageSending')}</p>}
       {message.deliveryStatus === 'failed' && <div className="flex flex-wrap items-center gap-x-2 text-sm text-danger-700 dark:text-danger-300">
         <span className="[overflow-wrap:anywhere]">{message.deliveryError || t('errorSendingMessage')}</span>
-        <button type="button" className="min-h-11 min-w-11 text-start underline" disabled={!canInteract} onClick={() => onRetry?.(message)}>{t('retry')}</button>
+        <button type="button" aria-describedby={textId} className="min-h-11 min-w-11 text-start underline disabled:opacity-50" disabled={!canInteract || !onRetry} onClick={() => onRetry?.(message)}>{t('retry')}</button>
       </div>}
       {message.codeAgentQueuedInput?.state === 'queued' && <p className="mt-1 text-xs text-default-500">{t('personalAgentQueued')}</p>}
     </div>

@@ -3,6 +3,7 @@ import { Icon } from "@iconify/react";
 import { useTheme } from "@heroui/use-theme";
 import { RoomList } from "../components/RoomList";
 import { SavedRoomList } from "../components/SavedRoomList";
+import type { PersonalRoomDelivery } from "../components/PersonalAgentConversation";
 import {
   socket,
   roomSessionController,
@@ -178,6 +179,8 @@ export const MessagePage: React.FC = () => {
   });
   const [personalChatId,setPersonalChatId] = useState<string | null>(() => localStorage.getItem('roomtalk.personalAgent.activeChat') || (getStoredView() === 'chat' && getStoredRoom()?.personalAgentOwnerId ? getStoredRoom()!.id : null));
   const [personalChatSelection,setPersonalChatSelection] = useState(0);
+  // Account changes reload this page. Switching rooms only remounts the conversation.
+  const [personalDeliveries] = useState(() => new Map<string, PersonalRoomDelivery>());
   const viewRef = useRef<AppView>(view);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -446,6 +449,7 @@ export const MessagePage: React.FC = () => {
   }, [searchParams, setSearchParams]);
 
   const discardRoom = useCallback((roomId: string) => {
+    personalDeliveries.delete(roomId);
     roomListDeltasRef.current?.push({ kind: 'room-removed', roomId });
     setRooms(previous => previous.filter(room => room.id !== roomId));
     setSavedRooms(previous => previous.filter(room => room.id !== roomId));
@@ -455,7 +459,7 @@ export const MessagePage: React.FC = () => {
       if (localStorage.getItem(key) === roomId) localStorage.removeItem(key);
     }
     void invalidatePersistentRoomCache(roomId);
-  }, []);
+  }, [personalDeliveries]);
 
   const applyRoomSessionResult = useCallback((
     roomId: string,
@@ -1461,6 +1465,7 @@ export const MessagePage: React.FC = () => {
           selectedRoomId={personalChatId}
           conversationSelection={personalChatSelection}
           conversation={currentRoom?.personalAgentOwnerId && personalChatId === currentRoom.id ? ((openThreads,openComputer,openWorkspace,active) => <PersonalAgentConversation key={currentRoom.id} active={active}
+          deliveries={personalDeliveries}
           room={currentRoom} clientId={clientId} username={username} roomPermissions={roomPermissions}
           isRoomSessionReady={isCurrentRoomSessionReady} canUseRetainedRoomAccess={canUseRetainedRoomAccess}
           ensureRoomSessionReady={ensureRoomSessionReadyForOperation} messageSyncRequestId={roomSession.messageSyncRequestId}

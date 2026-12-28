@@ -12,7 +12,7 @@ import { Icon } from '@iconify/react';
 import { ChartNoAxesCombined, ChevronDown, ChevronRight, ListChecks, NotebookPen, Send, X } from 'lucide-react';
 import { cancelQueuedCodeAgentInput, clientId, deleteMessage, editMessage, editQueuedCodeAgentInput, getMediaDownloadUrl, getRoomMessagesForExport, getRoomRoleMembers, removeRoomAdmin, removeRoomMember, requestAIResponse, requestEditMessageAndAIResponse, restoreCodeAgentCheckpoint, sendMessage, sendSticker, setMessageReaction, setRoomAdmin, socket, steerQueuedCodeAgentInput, transferRoomOwnership } from '../utils/socket';
 import { MessageItem, MessageUserAction, preloadMarkdownContent } from './MessageItem';
-import { Message, MessageReactionType, Room, RoomAgentTurn, RoomPermissions, RoomRoleMember } from '../utils/types';
+import { Message, MessageReactionType, Room, RoomAgentTurn, RoomEvent, RoomPermissions, RoomRoleMember } from '../utils/types';
 import { PersonalAgentMessage, PersonalAgentTurn } from './PersonalAgentMessage';
 import { AgentTurnItem } from './AgentTurnItem';
 import { readMemoryRoomMessageWindow } from '../utils/messageHistoryCache';
@@ -448,8 +448,16 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   );
 
   const getCurrentAgentTurns = useCallback(() => agentTurnsRef.current, []);
-  const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[], deletedIds?: ReadonlySet<string>) => {
-    onPersonalDelivery?.(canonicalMessages, deletedIds);
+  const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[], deletedIds?: ReadonlySet<string>, events?: RoomEvent[]) => {
+    if (onPersonalDelivery) {
+      // A single replay may contain both the receipt and its removal.
+      // Confirm the send without ever rendering or caching the removed row.
+      const removed = deletedIds?.size && events ? events.flatMap(event =>
+        event.type === 'messages.upserted'
+          ? (event.payload.messages ?? []).filter(item => item.clientMessageId && deletedIds.has(item.id))
+          : []) : [];
+      onPersonalDelivery(removed.length ? canonicalMessages.concat(removed) : canonicalMessages, deletedIds);
+    }
     // The durable event also confirms the draft if the direct ACK was lost.
     const unsettled = messagesRef.current.filter(message => message.messageType === 'text'
       && (message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed'));
@@ -1367,7 +1375,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       key={messageRowKey(message)}
       message={message}
       displayText={message.messageType === 'text' && message.content.startsWith(jevActionPrefix)
-        ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages.slice(0, personalChoiceMessages.indexOf(message))))
+        ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages.slice(0, personalChoiceMessages.indexOf(message)))) ?? t('personalPendingUnavailable')
         : undefined}
       onRetry={onRetryPersonalMessage}
       onOpenFile={onOpenWorkspaceFile}
@@ -1404,7 +1412,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
       isInteractionDisabled={!canUseRetainedRoomAccess}
       ensureRoomOperationReady={ensureRoomOperationReady}
     />
-  ), [jumpToMessage, personalChoiceMessages, presentation, aiRequestRoomKind, canUseRetainedRoomAccess, ensureRoomOperationReady,
+  ), [t, jumpToMessage, personalChoiceMessages, presentation, aiRequestRoomKind, canUseRetainedRoomAccess, ensureRoomOperationReady,
     handleCancelQueuedMessage, handleOpenDeleteModal, handleOpenEditModal, handleRefreshAI, handleRetryDelivery,
     handleSetReaction, handleSteerQueuedMessage, handleUserAction, onRetryPersonalMessage, onOpenWorkspaceFile, onReply,
     roleMemberByClientId, roomCreatorId, roomPermissions, toolResultPairing.resultByCallId, workspaceRoot]);
@@ -1629,7 +1637,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
             {pendingQueueMessages.map(message => {
               if (presentation === 'personal-agent') {
                 const text = message.content.startsWith(jevActionPrefix)
-                  ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages)) : message.content;
+                  ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages)) ?? t('personalPendingUnavailable') : message.content;
                 return <div key={message.id} className="flex items-center gap-2" data-testid="personal-pending-message">
                   <PersonalQueuedText text={text}/>
                   <button type="button" className="grid size-11 shrink-0 self-end place-items-center rounded-lg text-default-500 hover:bg-content2 disabled:opacity-50"

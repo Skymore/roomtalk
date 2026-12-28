@@ -33,20 +33,26 @@ export const useRoomTextDraft = (
   roomId: string,
   editorRef: RefObject<HTMLDivElement>,
   onRestore: (text: string) => void,
+  unresolved?: ReadonlyMap<string, Message>,
 ) => {
   const key = storageKey(clientId, roomId);
   const observedDraft = useRef<TextDraft | null>(null);
 
   useLayoutEffect(() => {
-    observedDraft.current = readDraft(key);
+    const stored = readDraft(key);
+    const delivery = stored?.clientMessageId ? unresolved?.get(stored.clientMessageId) : undefined;
+    // This message already has a pending or retry row. Keep its text on disk
+    // for a full reload, but let the editor start a separate draft.
+    observedDraft.current = delivery?.clientId === clientId && delivery.roomId === roomId ? null : stored;
     const text = observedDraft.current?.text || '';
     if (editorRef.current) editorRef.current.textContent = text;
     onRestore(text);
-  }, [editorRef, key, onRestore]);
+  }, [clientId, editorRef, key, onRestore, roomId, unresolved]);
 
   const saveDraft = useCallback((text: string) => {
     const previous = observedDraft.current;
-    if ((previous?.text || '') === text) return;
+    // Replacing restored text with the same words is still a new edit.
+    if ((previous?.text || '') === text && !(unresolved && previous?.clientMessageId)) return;
     const stored = readDraft(key);
     if (!text) {
       observedDraft.current = null;
@@ -61,10 +67,11 @@ export const useRoomTextDraft = (
     } catch {
       // A full or unavailable local store must not block the live editor.
     }
-  }, [key]);
+  }, [key, unresolved]);
 
   const beginDraftSend = useCallback((clientMessageId?: string) => {
-    saveDraft(editorRef.current?.innerText ?? editorRef.current?.textContent ?? '');
+    const text = editorRef.current?.innerText ?? editorRef.current?.textContent ?? '';
+    if (text !== observedDraft.current?.text) saveDraft(text);
     // Another tab may already have replaced this editor's draft, even with
     // identical text. Only bind an ACK or a later retry to the version we saw.
     const sent = observedDraft.current;

@@ -1,17 +1,18 @@
 import type {PersonalChoiceSender} from '../utils/personalChoiceTranscript';
 import React from 'react';
 import {Button,Spinner} from '@heroui/react';
-import {Icon} from '@iconify/react';
+import {Check,ExternalLink} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import type {Message} from '../utils/types';
-import type {JevPanel,JevToolResult} from '../utils/personalChoiceDomain';
+import type {JevToolResult} from '../utils/personalChoiceDomain';
 import {choiceAvailability,confirmedJevSelection,latestJevPanelId,retryChoiceAvailable,selectionText} from '../utils/personalChoiceActions';
 import {personalChoiceSteps,personalChoiceTranscript} from '../utils/personalChoiceTranscript';
 
-type Interaction={threadId:string;busy:boolean;latestPanelId:string|null;latestUserText:string|null;choiceError?:string;canRetry:boolean;confirmedSelection:(panelId:string)=>string|null;send:PersonalChoiceSender};
+type Interaction={threadId:string;busy:boolean;latestPanelId:string|null;latestUserText:string|null;choiceError?:string;confirmedSelection:(panelId:string)=>string|null;send?:PersonalChoiceSender};
 // Ported from OpenMuse jev-tool-card.tsx: source chips, comparison cards and selection lifecycle.
 const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction:Interaction}>=({result,loading,interaction})=>{
   const {t}=useTranslation();
+  const labelPrefix=React.useId();
   const [submittingId,setSubmittingId]=React.useState<string|null>(null);
   const [confirmedId,setConfirmedId]=React.useState<string|null>(null);
   const [failureId,setFailedOptionId]=React.useState<string|null>(null);
@@ -29,40 +30,62 @@ const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction
   const restored=interaction.choiceError && panel.options.find(option=>selectionText(panel,option.id)===interaction.latestUserText);
   const failedOptionId=failureId || (restored ? restored.id : null);
   const submitError=error || (restored && interaction.choiceError);
-  const canRetry=retryChoiceAvailable(panel,interaction.threadId,interaction.latestPanelId,failedOptionId,interaction.latestUserText,!!selectedId,!interaction.canRetry || submittingId!==null);
+  const canRetry=retryChoiceAvailable(panel,interaction.threadId,interaction.latestPanelId,failedOptionId,interaction.latestUserText,!!selectedId,interaction.busy || submittingId!==null);
   const choose=async(optionId:string,retrying=false)=>{
-    if(pending.current || selectedId || (retrying?(!canRetry || optionId!==failedOptionId):choiceAvailability(panel,interaction.threadId,interaction.latestPanelId,interaction.busy,false)!=='ready'))return;
+    if(!interaction.send || pending.current || selectedId || (retrying?(!canRetry || optionId!==failedOptionId):choiceAvailability(panel,interaction.threadId,interaction.latestPanelId,interaction.busy,false)!=='ready'))return;
     pending.current=true;setSubmittingId(optionId);setSubmitError('');
     try {await interaction.send(selectionText(panel,optionId),retrying);setConfirmedId(optionId);setFailedOptionId(null);}
     catch(error){setFailedOptionId(optionId);setSubmitError(error instanceof Error?error.message:String(error));}
     finally{pending.current=false;setSubmittingId(null);}
   };
-  const button=(option:JevPanel['options'][number],position:number)=>{
-    const caption=panel.type==='comparison'?t(/exhibit/i.test(panel.title)?'personalChoicesExhibit':'personalChoicesOption'):option.label;
-    return <Button size="sm" className="h-auto min-h-9 max-w-full whitespace-normal bg-secondary/15 px-4 py-2 text-foreground" aria-label={panel.type==='comparison'?`${caption}: ${option.label} (option ${position})`:option.label} aria-pressed={selectedId===option.id}
-      isDisabled={availability!=='ready'} isLoading={submittingId===option.id} onPress={()=>void choose(option.id)}>{selectedId===option.id && <Icon icon="lucide:check"/>}{caption}</Button>;
-  };
-  return <div className="w-full max-w-[440px] space-y-[13px] rounded-[20px] border border-default-200 bg-content1 p-[17px]" data-testid="personal-choice-card">
-    <div className="space-y-1"><h3 className="text-lg font-semibold">{panel.title}</h3><p className="text-xs text-default-500">{t(panel.mode==='sample'?'personalChoicesSample':'personalChoicesLive')}</p>
+  const comparison=panel.type==='comparison';
+  return <div className="w-full min-w-0 max-w-[440px] space-y-3 [overflow-wrap:anywhere]" data-testid="personal-choice-card">
+    <div className="space-y-1"><h3 className="text-base font-semibold">{panel.title}</h3><p className="text-xs text-default-500">{t(panel.mode==='sample'?'personalChoicesSample':'personalChoicesLive')}</p>
       {preferred && !selectedId && <p className="text-xs text-default-500">{t('personalChoicesPrevious',{label:preferred.label})}</p>}
       {!selectedId && !submittingId && !canRetry && (availability==='wrong-thread' || availability==='stale') && <p className="text-xs text-default-500">{t('personalChoicesEarlier')}</p>}
       {selectedId && <p className="text-xs text-default-500">{t('personalChoicesSubmitted')}</p>}
     </div>
-    {panel.type==='clarification'?<div className="flex flex-wrap gap-2">{panel.options.map((option,index)=><React.Fragment key={option.id}>{button(option,index+1)}</React.Fragment>)}</div>:
-      <div className="space-y-2.5">{panel.options.map((option,index)=><div key={option.id} className="space-y-2 rounded-2xl bg-content2 p-3.5"><p className="font-semibold">{option.label}</p>
-        {!!option.details.length && <ul className="list-inside list-disc text-sm text-default-600">{option.details.map((detail,index)=><li key={index}>{detail}</li>)}</ul>}
-        <div className="space-y-1">{option.sources.map(source=><a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" aria-label={t('personalChoicesSource',{title:source.title})} className="flex items-center gap-1 break-words text-xs text-foreground underline">{source.title}<Icon icon="lucide:external-link"/></a>)}</div>
-        {button(option,index+1)}</div>)}</div>}
-    {submitError && !selectedId && <p role="alert" className="break-words text-sm text-danger">{submitError}</p>}
-    {failedOptionId && !selectedId && <Button size="sm" variant="light" isDisabled={!canRetry} onPress={()=>void choose(failedOptionId,true)}>{t('personalChoicesRetry')}</Button>}
+    <ul className={comparison?'divide-y divide-divider':'flex flex-wrap gap-2'}>
+      {panel.options.map((option,index)=>{
+        const labelId=`${labelPrefix}-${index}`;
+        const failed=!selectedId && failedOptionId===option.id;
+        const caption=comparison?t(/exhibit/i.test(panel.title)?'personalChoicesExhibit':'personalChoicesOption'):option.label;
+        return <li key={option.id} className={comparison?'py-3 first:pt-0 last:pb-0':'min-w-0 max-w-full'}>
+          {comparison && <>
+            <p id={labelId} className="font-medium">{option.label}</p>
+            {!!option.details.length && <ul className="mt-1 list-inside list-disc text-sm text-default-600">
+              {option.details.map((detail,index)=><li key={index}>{detail}</li>)}
+            </ul>}
+            {option.sources.map(source=><a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer"
+              aria-label={t('personalChoicesSource',{title:source.title})}
+              className="flex min-h-11 w-fit max-w-full items-center gap-1.5 rounded text-sm text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary">
+              <span className="min-w-0 underline underline-offset-2">{source.title}</span>
+              <ExternalLink size={14} aria-hidden="true" className="shrink-0 text-default-600"/>
+            </a>)}
+          </>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button className="h-auto min-h-11 max-w-full whitespace-normal rounded-lg bg-secondary/15 px-3 py-2 text-foreground"
+              aria-label={comparison?`${caption}: ${option.label} (${index+1})`:option.label} aria-pressed={selectedId===option.id}
+              isDisabled={availability!=='ready'} isLoading={submittingId===option.id && !failed} onPress={()=>void choose(option.id)}>
+              {selectedId===option.id && <Check size={16} aria-hidden="true" className="shrink-0"/>}
+              <span id={comparison?undefined:labelId} className="min-w-0 [overflow-wrap:anywhere]">{caption}</span>
+            </Button>
+            {failed && <Button variant="light" className="h-auto min-h-11 max-w-full whitespace-normal rounded-lg px-3 py-2"
+              aria-describedby={labelId} isDisabled={!canRetry} isLoading={submittingId===option.id}
+              onPress={()=>void choose(option.id,true)}>{t('personalChoicesRetry')}</Button>}
+          </div>
+          {failed && submitError && !submittingId && <p role="alert" className="mt-1 text-sm text-danger">{submitError}</p>}
+        </li>;
+      })}
+    </ul>
   </div>;
 };
 export const PersonalChoiceCards:React.FC<{messages:Message[];transcript:Message[];threadId:string;busy:boolean;canInteract:boolean;send?:PersonalChoiceSender}>=({messages,transcript,threadId,busy,canInteract,send})=>{
   const history=React.useMemo(()=>personalChoiceTranscript(transcript),[transcript]);
   const latest=transcript.filter(message=>message.messageType==='text').at(-1);
-  const interaction:Interaction={threadId,busy:busy || !canInteract,latestPanelId:latestJevPanelId(history,threadId),latestUserText:latest?.content ?? null,
+  const interaction:Interaction={threadId,busy:busy || !canInteract || !send,latestPanelId:latestJevPanelId(history,threadId),latestUserText:latest?.content ?? null,
     choiceError:latest?.deliveryAction==='personal-choice' && latest.deliveryStatus==='failed' ? latest.deliveryError : undefined,
-    canRetry:canInteract && !busy,confirmedSelection:panelId=>confirmedJevSelection(history,panelId),send:send ?? (async()=>{throw new Error('Open an active conversation to choose an option.');})};
+    confirmedSelection:panelId=>confirmedJevSelection(history,panelId),send};
   return <>{personalChoiceSteps(messages).map(step=><ChoiceCard key={step.id} {...step} interaction={interaction}/>)}</>;
 };
 

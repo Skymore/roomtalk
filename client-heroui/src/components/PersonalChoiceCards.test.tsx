@@ -1,4 +1,4 @@
-import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import {render,screen,fireEvent,waitFor,cleanup,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import {PersonalChoiceCards} from './PersonalChoiceCards';
 import {personalChoiceTranscript,personalChoiceResult} from '../utils/personalChoiceTranscript';
@@ -6,8 +6,6 @@ import {displayJevUserMessage,selectionText} from '../utils/personalChoiceAction
 import type {Message} from '../utils/types';
 import type {JevPanel} from '../utils/personalChoiceDomain';
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string,options?:Record<string,string>)=>key==='personalChoicesSource'?`Source: ${options?.title}`:key})}));
-vi.mock('@iconify/react',()=>({Icon:()=>null}));
-vi.mock('@heroui/react',()=>({Button:({children,onPress,isDisabled,isLoading,...props}:Record<string,any>)=><button aria-label={props['aria-label']} aria-pressed={props['aria-pressed']} disabled={isDisabled || isLoading} onClick={onPress}>{children}</button>,Spinner:()=>null}));
 afterEach(cleanup);
 const panel:JevPanel={id:'panel',threadId:'thread',turnId:'turn',candidateSetVersion:1,type:'comparison',title:'Choose a place',mode:'live',options:[{id:'a',label:'Place A',details:['Real evidence'],sources:[{title:'Actual source',url:'https://example.org/place'}]},{id:'b',label:'Place B',details:['Other evidence'],sources:[{title:'Other source',url:'https://example.org/other'}]}]};
 const message=(id:string,data:Partial<Message>):Message=>({id,clientId:'owner',roomId:'thread',content:'',timestamp:'2026-10-06T12:00:00Z',username:'Owner',messageType:'text',...data});
@@ -24,7 +22,7 @@ it('renders source comparison cards and sends a single validated structured choi
   expect(send).toHaveBeenCalledTimes(1);expect(send).toHaveBeenCalledWith(selectionText(panel,'a'),false);
   expect((a as HTMLButtonElement).disabled).toBe(true);expect((b as HTMLButtonElement).disabled).toBe(true);release();
   await waitFor(()=>expect(screen.getByText('personalChoicesSubmitted')).toBeTruthy());
-  expect(displayJevUserMessage(selectionText(panel,'a'),personalChoiceTranscript(history))).toBe('Selected: Place A');
+  expect(displayJevUserMessage(selectionText(panel,'a'),personalChoiceTranscript(history))).toBe('Place A');
 });
 it('disables a prior panel after another user request or when access is lost',()=>{
   const send=vi.fn();
@@ -41,6 +39,40 @@ it('allows retry only for the failed current choice, then confirms the saved sel
   fireEvent.click(screen.getByRole('button',{name:'personalChoicesRetry'}));
   await waitFor(()=>expect(send).toHaveBeenLastCalledWith(selectionText(panel,'a'),true));
   await screen.findByText('personalChoicesSubmitted');
+});
+it.each(['clarification','comparison'] as const)('keeps the restored %s retry with its option and waits for sending access',async type=>{
+  const label='LongDestinationName'.repeat(9);
+  const current:JevPanel={...panel,type,options:[panel.options[0],{...panel.options[1],label}]};
+  const messages=[...calls,{...receipt,content:JSON.stringify({panel:current})}];
+  const content=selectionText(current,'b');
+  const failed=message('failed',{content,deliveryAction:'personal-choice',deliveryStatus:'failed',deliveryError:'Offline'});
+  const props={messages,transcript:[...messages,failed],threadId:'thread',busy:false,canInteract:true};
+  const send=vi.fn().mockResolvedValue(undefined);
+  const {rerender}=render(<PersonalChoiceCards {...props}/>);
+  const retry=screen.getByRole('button',{name:'personalChoicesRetry',description:label}) as HTMLButtonElement;
+  const row=within(retry.closest('li')!);
+  expect(row.getByText(label)).toBeTruthy();
+  expect(row.getByRole('alert').textContent).toBe('Offline');
+  expect(row.queryByText('Place A')).toBeNull();
+  const option=row.getByRole('button',{name:new RegExp(label)});
+  expect(option.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.queryByText('personalChoicesSubmitted')).toBeNull();
+  expect(retry.disabled).toBe(true);
+  rerender(<PersonalChoiceCards {...props} send={send} canInteract={false}/>);
+  expect(retry.disabled).toBe(true);
+  rerender(<PersonalChoiceCards {...props} send={send} busy/>);
+  expect(retry.disabled).toBe(true);
+  fireEvent.click(retry);
+  expect(send).not.toHaveBeenCalled();
+  rerender(<PersonalChoiceCards {...props} send={send}/>);
+  expect(retry.disabled).toBe(false);
+  retry.focus();
+  expect(document.activeElement).toBe(retry);
+  fireEvent.click(retry);
+  await screen.findByText('personalChoicesSubmitted');
+  expect(send).toHaveBeenCalledExactlyOnceWith(content,true);
+  expect(option.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByRole('button',{name:'personalChoicesRetry'})).toBeNull();
 });
 it('reads the complete durable receipt even when the tool preview is truncated',()=>{
   const large:JevPanel={...panel,options:panel.options.map(option=>({...option,details:Array.from({length:4},()=> 'Grounded detail '.repeat(35).trim())}))};

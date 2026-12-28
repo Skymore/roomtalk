@@ -40,7 +40,7 @@ interface UseRoomMessageEventsArgs {
   getCurrentAgentTurns?: () => RoomAgentTurn[];
   updateMessages: (updater: SetStateAction<Message[]>) => void;
   onHistoryEvents?: (events: RoomEvent[]) => void;
-  onCanonicalMessagesApplied?: (messages: Message[], deletedIds?: ReadonlySet<string>) => void;
+  onCanonicalMessagesApplied?: (messages: Message[], deletedIds?: ReadonlySet<string>, events?: RoomEvent[]) => void;
   setAgentTurns: Dispatch<SetStateAction<RoomAgentTurn[]>>;
   setIsLoading: Dispatch<SetStateAction<boolean>>;
   setIsLoadingMore: Dispatch<SetStateAction<boolean>>;
@@ -328,8 +328,8 @@ export const useRoomMessageEvents = ({
 
     const filterMessages = (messages: Message[]) => messages.filter(message => message.roomId === roomId);
     const filterTurns = (turns: RoomAgentTurn[]) => turns.filter(turn => turn.roomId === roomId);
-    const applyCanonicalMessages = (messages: Message[], deletedIds?: ReadonlySet<string>, roomDeleted = false) => {
-      onCanonicalMessagesApplied?.(messages, deletedIds);
+    const applyCanonicalMessages = (messages: Message[], deletedIds?: ReadonlySet<string>, roomDeleted = false, events?: RoomEvent[]) => {
+      onCanonicalMessagesApplied?.(messages, deletedIds, events);
       // React may batch a send with this event before a ref holds the new row.
       updateMessages(previous => roomDeleted ? [] : mergeLocalDeliveries(roomId, messages, previous, deletedIds));
     };
@@ -687,7 +687,7 @@ export const useRoomMessageEvents = ({
         .filter(event => event.type === 'messages.deleted')
         .flatMap(event => event.payload.messageIds || []));
       onHistoryEvents?.(accepted);
-      applyCanonicalMessages(canonicalMessages, deletedIds, reduced.roomDeleted);
+      applyCanonicalMessages(canonicalMessages, deletedIds, reduced.roomDeleted, accepted);
       setAgentTurns(reduced.turns);
       setCursor(nextSeq);
       const toolEvents = accepted.flatMap(event => (

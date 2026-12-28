@@ -74,7 +74,7 @@ test("finds AG-UI function tool calls as rendered by CopilotKit", () => {
   assert.equal(latestJevPanelId(messages, "thread-1"), "panel-1");
   assert.equal(
     displayJevUserMessage(selectionText(panel, "explore"), messages),
-    "Selected: Explore exhibits",
+    "Explore exhibits",
   );
 });
 
@@ -155,10 +155,10 @@ test("the transcript shows the trusted option label instead of the action payloa
     { role: "assistant", toolCalls: [{ id: "tool-1", name: "present_choices" }] },
     { role: "tool", toolCallId: "tool-1", content: JSON.stringify({ panel }) },
   ];
-  assert.equal(displayJevUserMessage(action, history), "Selected: Explore exhibits");
+  assert.equal(displayJevUserMessage(action, history), "Explore exhibits");
   assert.equal(displayJevUserMessage("Hello", history), "Hello");
-  assert.equal(displayJevUserMessage("[OpenMuse choice] {broken", history), "Choice unavailable");
-  assert.equal(displayJevUserMessage(action, []), "Choice unavailable");
+  assert.equal(displayJevUserMessage("[OpenMuse choice] {broken", history), undefined);
+  assert.equal(displayJevUserMessage(action, []), undefined);
 });
 
 test("a legacy choice without a turn still waits for a server continuation", () => {

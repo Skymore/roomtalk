@@ -145,14 +145,14 @@ function panelForAction(messages: readonly unknown[], action: JevAction): JevPan
   return null;
 }
 
-export function displayJevUserMessage(text: string, precedingMessages: readonly unknown[]): string {
+export function displayJevUserMessage(text: string, precedingMessages: readonly unknown[]): string | undefined {
   if (!text.startsWith(jevActionPrefix)) return text;
   const action = actionFromText(text);
-  if (!action) return "Choice unavailable";
+  if (!action) return undefined;
   const option = panelForAction(precedingMessages, action)?.options.find(
     (candidate) => candidate.id === action.optionId,
   );
-  return option ? `Selected: ${option.label}` : "Choice unavailable";
+  return option?.label;
 }
 
 export function confirmedJevSelection(
