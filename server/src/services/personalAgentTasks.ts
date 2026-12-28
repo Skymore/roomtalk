@@ -93,10 +93,10 @@ export class PersonalAgentTaskService {
       || reviews.some(action => !action.data.taskContinuationMessageId && !action.data.taskOutcomeRecorded);
     if(room.personalAgentTaskControl)room.personalAgentTaskStatus=room.personalAgentTaskControl;
     else if(latest?.status==='running')room.personalAgentTaskStatus='running';
+    else if(currentRequests.some(request=>!request.answeredAt))room.personalAgentTaskStatus='waiting_input';
+    else if(validTurn && waitingReview)room.personalAgentTaskStatus='waiting_review';
     else if(queued)room.personalAgentTaskStatus='queued';
     else if(latest?.status==='error' || (latest?.status==='cancelled' && room.personalAgentResumedTurnId!==latest.id))room.personalAgentTaskStatus=latest.status;
-    else if(currentRequests.some(request=>!request.answeredAt))room.personalAgentTaskStatus='waiting_input';
-    else if(waitingReview)room.personalAgentTaskStatus='waiting_review';
     else if(failedReview)room.personalAgentTaskStatus='error';
     else if(pendingOutcome)room.personalAgentTaskStatus='queued';
     else room.personalAgentTaskStatus=latest?.status || (task || room.personalAgentGoalId ? 'queued' : undefined);

@@ -1147,10 +1147,12 @@ class StatefulPostgresPool implements PostgresPool, PostgresClient {
       return { rows: [{ position }] as T[], rowCount: 1 };
     }
 
-    if (compactSql.startsWith('WITH recent_units AS (')) {
+    if (compactSql.startsWith('WITH history AS NOT MATERIALIZED (') && compactSql.includes('recent_units AS (')) {
       const boundary = params[1] === null ? Number.POSITIVE_INFINITY : Number(params[1]);
       const candidates = [...(this.messages.get(String(params[0])) || [])]
         .filter(row => row.position < boundary)
+        .filter(row => !params[3] || (row.status !== 'streaming' &&
+          (!row.code_agent_queued_input || JSON.parse(String(row.code_agent_queued_input)).state === 'started')))
         .sort((a, b) => b.position - a.position);
       const selected = new Set<string>();
       let length = 0;
@@ -1669,6 +1671,22 @@ for (const [storeName, createFixture] of storeFactories) {
       assert.deepEqual(firstPage.messages.map(item => item.id), ['m1']);
       assert.equal(firstPage.hasMore, false);
       assert.equal(firstPage.oldestMessageId, 'm1');
+    });
+
+    it('limits agent history to delivered messages without hiding the queue from chat', async () => {
+      const { store } = createFixture();
+      const base = room();
+      await store.saveRoom(base);
+      const queue = { queuedAt: base.createdAt, updatedAt: base.createdAt,
+        selectedModel: { id: 'test', apiModel: 'test', provider: 'openai' as const, label: 'Test', description: '' } };
+      for (const state of ['started', 'queued', 'starting', 'steering'] as const) {
+        await store.appendMessage(message({ id: state, content: state, codeAgentQueuedInput: { ...queue, state } }));
+      }
+      const chat = await store.readMessagePageByRoom(base.id, { limit: 1 });
+      assert.deepEqual(chat.messages.map(item => item.id), ['steering']);
+      const context = await store.readMessagePageByRoom(base.id, { limit: 1, agentContext: true });
+      assert.deepEqual(context.messages.map(item => item.id), ['started']);
+      assert.equal(context.hasMore, false);
     });
 
     it('counts complete agent turns and standalone messages as pagination units', async () => {

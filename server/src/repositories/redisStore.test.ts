@@ -1240,6 +1240,8 @@ describe('RedisStore', () => {
     assert.deepEqual(await store.findRoomsWithQueuedCodeAgentMessages(), ['room-1']);
     const claimed = await store.claimNextCodeAgentQueuedMessage('room-1', '2026-05-04T00:00:01.000Z');
     assert.equal(claimed?.message.codeAgentQueuedInput?.state, 'starting');
+    assert.equal((await store.readMessagePageByRoom('room-1')).messages[0]?.id, 'queued-1');
+    assert.deepEqual((await store.readMessagePageByRoom('room-1', { agentContext: true })).messages, []);
 
     const requeued = await store.updateCodeAgentQueuedMessage('room-1', 'queued-1', {
       expectedState: 'starting',

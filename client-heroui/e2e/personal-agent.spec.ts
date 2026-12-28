@@ -1585,9 +1585,18 @@ test('resumes an unanswered main chat question from Updates with no task notific
   const needed = await request.patch(`${serverURL}/api/code-agent/room-context/personal-task`, { headers: { authorization }, data: { question } });
   expect(needed.status()).toBe(200);
   const id = (await needed.json()).request.id;
+  const followUp = 'Also find a playground nearby.';
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  await editor.fill(followUp);
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  const remove = page.getByRole('button', { name: 'Remove queued message: ' + followUp, exact: true });
+  await expect(remove).toBeEnabled();
   await expectCompletedTurn(request, clientId, token, roomId);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
+  await expect(remove).toBeEnabled();
+  const readTask = async () => (await request.get(`${root}/tasks/${roomId}`, { headers })).json();
+  expect(await readTask()).toMatchObject({ room: { personalAgentTaskStatus: 'waiting_input' }, turns: [{ id: turnId }] });
   await editor.fill('Keep this draft');
   const bell = page.getByRole('button', { name: 'Updates for you', exact: true });
   await bell.click();
@@ -1613,8 +1622,27 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await page.keyboard.press('Escape');
   await expect(bell).toBeFocused();
   await expect(editor).toHaveText('Keep this draft');
-  const detail = await (await request.get(`${root}/tasks/${roomId}`, { headers })).json();
+  await expect.poll(async () => (await readTask()).turns.map((turn: { status: string }) => turn.status),
+    { timeout: 35000 }).toEqual(['complete', 'complete', 'complete']);
+  const detail = await readTask();
   expect(detail.requests.find((r: {id: string}) => r.id === id).answer.text).toBe('The public library');
+  const prompts = (detail.messages as Message[]).filter(message => message.messageType === 'text');
+  expect(prompts).toMatchObject([
+    { content: 'Plan an afternoon walk.' },
+    { turnId: detail.turns[1].id, codeAgentQueuedInput: { state: 'started', personalAgentContinuation: true } },
+    { turnId: detail.turns[2].id, content: followUp },
+  ]);
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByText(followUp, { exact: true })).toBeVisible();
+  await expect(page.getByText(prompts[1].content, { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Task details', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('summary').filter({ hasText: 'Saved answer' }).click();
+  await expect(dialog.getByText(question, { exact: true })).toBeVisible();
+  await expect(dialog.getByText('The public library', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(editor).toHaveText('Keep this draft');
 });
 
 const seedReview = async (clientId: string, source?: {sourceRoomId: string; sourceTurnId: string}) => {

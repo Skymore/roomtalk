@@ -4,7 +4,7 @@ import { RedisClientType } from 'redis';
 import { Logger } from '../logger';
 import { AICost, CodeAgentQueueState, MediaAsset, Message, MessageMediaAsset, Room, RoomAgentTurn, RoomAICostTotal, RoomMember, RoomMemberRole, RoomOnlineMember, RoomSandboxStatus } from '../types';
 import { getAIStreamOwnerId, InterruptedStreamingMessageRecoveryOptions, stripAIStreamRecoveryMetadata } from '../services/aiStreamRecovery';
-import { orderMessageBatches } from '../services/messageDomain';
+import { isDeliveredAgentMessage, orderMessageBatches } from '../services/messageDomain';
 import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput, AccountMembershipChangeInput, AccountRole, AudioTranscriptionRecord, AudioTranscriptionUpdate, ClientAccount, ClientAuthTokenRecord, CodeAgentQueueMessageUpdate, CodeAgentRoomLease, CreateGoogleAccountInput, CreatePasswordAccountInput, DEFAULT_ROOM_MESSAGE_PAGE_LIMIT, DisconnectGoogleAccountInput, DisconnectGoogleAccountResult, GoogleAccountProfile, GrantAccountRoleInput, MediaHistoryPage, MediaHistoryPageCursor, MediaHistoryPageOptions, MediaMessageAppendResult, OutboxClaimOptions, OutboxClaimToken, OutboxEventRecord, OutboxFailOptions, PendingMediaUpload, PushSubscriptionRecord, RoomAIUsageInput, RoomAIUsageSettlement, RoomMessageCacheStore, MessageContext, MessageHistoryCursor, RoomMessagePageOptions, RoomPaginationBoundaryExpiredError, RoomSandboxReplacement, RoomSettingsUpdate, RoomStore, SavePushSubscriptionInput, SetPasswordAccountCredentialsInput, UpdateAccountMembershipInput } from './store';
 import { AccountEntitlement, FREE_MONTHLY_CREDIT_USD, resolveAssistantRunScheduling, resolveEffectiveMembershipTier } from '../services/accountEntitlements';
 
@@ -2172,7 +2172,7 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
         return { roomId, messages: [], hasMore: false };
       }
 
-      const allMessages = await this.readMessagesByRoom(roomId);
+      let allMessages = await this.readMessagesByRoom(roomId);
       let endIndex = allMessages.length;
       if (options.beforeMessageId) {
         const targetIndex = allMessages.findIndex(message => message.id === options.beforeMessageId);
@@ -2187,6 +2187,10 @@ export class RedisStore implements RoomStore, RoomMessageCacheStore {
             : targetIndex;
       }
 
+      if (options.agentContext) {
+        allMessages = allMessages.slice(0, endIndex).filter(isDeliveredAgentMessage);
+        endIndex = allMessages.length;
+      }
       const selectedUnits = new Set<string>();
       let startIndex = endIndex;
       for (let index = endIndex - 1; index >= 0; index--) {

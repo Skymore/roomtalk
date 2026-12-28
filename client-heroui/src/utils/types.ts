@@ -95,6 +95,7 @@ export type CodeAgentQueueState = 'queued' | 'steering' | 'starting' | 'started'
 
 export interface CodeAgentQueuedInput {
   state: CodeAgentQueueState;
+  personalAgentContinuation?: true;
   queuedAt: string;
   updatedAt: string;
   turnId?: string;

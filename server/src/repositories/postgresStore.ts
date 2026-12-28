@@ -1865,10 +1865,12 @@ export class PostgresStore implements DurableRoomStore {
         CASE WHEN watch.id IS NOT NULL THEN CASE watch.status WHEN 'stopped' THEN 'cancelled' WHEN 'paused' THEN 'paused' ELSE 'scheduled' END
           WHEN room.personal_agent_task_control IS NOT NULL THEN room.personal_agent_task_control
           WHEN turn.status='running' THEN 'running'
+          WHEN (turn.status='complete' OR (turn.status='cancelled' AND room.personal_agent_resumed_turn_id=turn.id)) AND
+            EXISTS(SELECT 1 FROM personal_agent_input_requests input WHERE input.room_id=room.id AND input.turn_id=turn.id AND input.answered_at IS NULL) THEN 'waiting_input'
+          WHEN (turn.status='complete' OR (turn.status='cancelled' AND room.personal_agent_resumed_turn_id=turn.id)) AND
+            EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND action.data->>'status' IN ('awaiting_review','executing')) THEN 'waiting_review'
           WHEN EXISTS(SELECT 1 FROM room_messages WHERE room_id=room.id AND code_agent_queued_input->>'state' IN ('queued','starting')) THEN 'queued'
           WHEN turn.status='error' OR (turn.status='cancelled' AND room.personal_agent_resumed_turn_id IS DISTINCT FROM turn.id) THEN turn.status
-          WHEN EXISTS(SELECT 1 FROM personal_agent_input_requests input WHERE input.room_id=room.id AND input.turn_id=turn.id AND input.answered_at IS NULL) THEN 'waiting_input'
-          WHEN EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND action.data->>'status' IN ('awaiting_review','executing')) THEN 'waiting_review'
           WHEN EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND action.data->>'status' IN ('failed','denied','expired','outcome_unknown')) THEN 'error'
           WHEN EXISTS(SELECT 1 FROM personal_agent_input_requests input WHERE input.room_id=room.id AND input.turn_id=turn.id AND input.continuation_pending) THEN 'queued'
           WHEN EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND NOT(action.data ? 'taskContinuationMessageId') AND NOT(action.data ? 'taskOutcomeRecorded')) THEN 'queued'
@@ -2172,7 +2174,10 @@ export class PostgresStore implements DurableRoomStore {
       parts.push('Continue the saved task using the recorded receipts. Do not execute the reviewed actions again.');
     }
     const position = await client.query<{ position: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS position FROM room_messages WHERE room_id = $1', [roomId]);
-    await client.query(INSERT_MESSAGE_ROW_SQL, messageParams({ ...message, content: parts.join('\n\n') }, Number(position.rows[0].position)));
+    await client.query(INSERT_MESSAGE_ROW_SQL, messageParams({
+      ...message, content: parts.join('\n\n'),
+      codeAgentQueuedInput: { ...message.codeAgentQueuedInput!, personalAgentContinuation: true },
+    }, Number(position.rows[0].position)));
     const updated = await this.updateRoomLastActivityFromMessages(client, roomId, toIsoString(room.created_at));
     if (!updated) throw new Error('Missing locked personal task room');
     return { room: updated };
@@ -2206,9 +2211,11 @@ export class PostgresStore implements DurableRoomStore {
       const pendingOutcome = inputs.rows.some(input => input.continuation_pending)
         || actions.rows.some(item => !item.data.taskContinuationMessageId && !item.data.taskOutcomeRecorded);
       const interrupted = turn?.status === 'cancelled' && row.personal_agent_resumed_turn_id !== turn.id;
+      const canContinue = turn?.status === 'complete' || (turn?.status === 'cancelled' && (!interrupted || action === 'resume'));
       const taskStatus = turn?.status === 'running' ? 'running'
+        : canContinue && waitingInput ? 'waiting_input' : canContinue && waitingReview ? 'waiting_review'
         : queue.rows.length ? 'queued' : turn?.status === 'error' ? 'error'
-        : waitingInput ? 'waiting_input' : waitingReview ? 'waiting_review' : failedReview ? 'error'
+        : failedReview ? 'error'
         : pendingOutcome ? 'queued' : turn?.status || 'queued';
       const status = row.personal_agent_task_control || (interrupted && !queue.rows.length ? 'cancelled' : taskStatus);
       if(action==='cancel' && status==='complete')throw new PersonalAgentTaskControlError('This task is already complete');
@@ -2858,6 +2865,48 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
+  // The caller holds the room lock. Pick one exact ID before taking a message
+  // lock so SKIP LOCKED cannot advance past a claimed or locked continuation.
+  private async nextPersonalAgentInput(client: PostgresClient, room: RoomRow) {
+    const result = await client.query<{ id: string; continuation: boolean }>(`WITH latest AS (
+        SELECT id, status FROM room_agent_turns WHERE room_id = $1 ORDER BY started_at DESC, id DESC LIMIT 1
+      ), resumable AS (
+        SELECT id FROM latest WHERE status = 'complete' OR (status = 'cancelled' AND id = $3)
+      ), work AS (
+        SELECT continuation_message_id AS message_id, answered_at IS NULL OR continuation_pending AS pending
+        FROM personal_agent_input_requests
+        WHERE client_id = $2 AND room_id = $1 AND turn_id = (SELECT id FROM resumable)
+        UNION ALL
+        SELECT data->>'taskContinuationMessageId', data->>'status' IN ('awaiting_review','executing')
+          OR NOT (data ? 'taskContinuationMessageId' OR data ? 'taskOutcomeRecorded')
+        FROM personal_google_records
+        WHERE client_id = $2 AND kind = 'action' AND data->>'sourceRoomId' = $1
+          AND data->>'sourceTurnId' = (SELECT id FROM resumable)
+      )
+      SELECT message.id, EXISTS (SELECT 1 FROM work WHERE message_id = message.id) AS continuation
+      FROM room_messages message
+      WHERE message.room_id = $1 AND (message.code_agent_queued_input->>'state' = 'queued'
+        OR message.code_agent_queued_input->>'state' IN ('starting','steering'))
+        AND NOT EXISTS (SELECT 1 FROM latest WHERE status = 'running')
+        AND NOT EXISTS (SELECT 1 FROM work WHERE pending)
+      ORDER BY continuation DESC, message.position LIMIT 1`,
+    [room.id, room.personal_agent_owner_id, room.personal_agent_resumed_turn_id ?? null]);
+    return result.rows[0];
+  }
+
+  // Look up the durable association, including messages queued before the UI
+  // marker was added. A user's own message may have exactly the same text.
+  private async isPersonalAgentContinuation(client: PostgresClient, room: RoomRow, messageId: string) {
+    if (!room.personal_agent_owner_id) return false;
+    const result = await client.query(`SELECT 1 FROM personal_agent_input_requests
+        WHERE client_id = $1 AND room_id = $2 AND continuation_message_id = $3
+      UNION ALL SELECT 1 FROM personal_google_records
+        WHERE client_id = $1 AND kind = 'action' AND data->>'sourceRoomId' = $2
+          AND data->>'taskContinuationMessageId' = $3 LIMIT 1`,
+    [room.personal_agent_owner_id, room.id, messageId]);
+    return result.rows.length > 0;
+  }
+
   async updateCodeAgentQueuedMessage(
     roomId: string,
     messageId: string,
@@ -2874,6 +2923,9 @@ export class PostgresStore implements DurableRoomStore {
           return null;
         }
 
+        if (update.expectedState === 'queued' && await this.isPersonalAgentContinuation(client, room.rows[0], messageId)) {
+          return null;
+        }
         const updated = await client.query<MessageRow>(
           `UPDATE room_messages
           SET code_agent_queued_input = $5::jsonb,
@@ -3028,14 +3080,18 @@ export class PostgresStore implements DurableRoomStore {
           return null;
         }
 
+        const personal = room.rows[0].personal_agent_owner_id;
+        const next = personal ? await this.nextPersonalAgentInput(client, room.rows[0]) : undefined;
+        if (personal && !next) return null;
         const queued = await client.query<MessageRow>(
           `SELECT ${MESSAGE_COLUMNS}
           FROM room_messages
           WHERE room_id = $1 AND code_agent_queued_input->>'state' = 'queued'
+            AND ($2::text IS NULL OR id = $2)
           ORDER BY position ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED`,
-          [roomId]
+          [roomId, next?.id ?? null]
         );
         if (queued.rows.length === 0) {
           return null;
@@ -3046,6 +3102,7 @@ export class PostgresStore implements DurableRoomStore {
         }
         const claimedInput = {
           ...message.codeAgentQueuedInput,
+          ...(next?.continuation ? { personalAgentContinuation: true as const } : {}),
           state: 'starting' as const,
           updatedAt,
           lastError: undefined,
@@ -3083,6 +3140,7 @@ export class PostgresStore implements DurableRoomStore {
         if (room.rows.length === 0) {
           return null;
         }
+        if (await this.isPersonalAgentContinuation(client, room.rows[0], messageId)) return null;
         const deleted = await client.query<{ id: string }>(
           `DELETE FROM room_messages
           WHERE room_id = $1 AND id = $2 AND code_agent_queued_input->>'state' = $3
@@ -3691,6 +3749,12 @@ export class PostgresStore implements DurableRoomStore {
         );
         if (!room.rows[0]) return { outcome: 'missing_room' as const };
         if (room.rows[0].personal_agent_task_control) return { outcome: 'busy' as const };
+        let continuation = false;
+        if (input.queuedMessageId && room.rows[0].personal_agent_owner_id) {
+          const next = await this.nextPersonalAgentInput(client, room.rows[0]);
+          if (next?.id !== input.queuedMessageId) return { outcome: 'busy' as const };
+          continuation = next.continuation;
+        }
 
         let workspaceParentRevisionId: string | null = null;
         if (input.captureWorkspaceRevision) {
@@ -3749,7 +3813,9 @@ export class PostgresStore implements DurableRoomStore {
               timestamp = $4::timestamptz,
               updated_at = $4::timestamptz,
               turn_id = $5,
-              code_agent_queued_input = NULL
+              code_agent_queued_input = CASE WHEN $6::boolean THEN code_agent_queued_input ||
+                jsonb_build_object('state', 'started', 'turnId', $5::text, 'updatedAt', $4::timestamptz,
+                  'personalAgentContinuation', TRUE) END
             WHERE room_id = $1
               AND id = $2
               AND code_agent_queued_input->>'state' = 'starting'
@@ -3760,6 +3826,7 @@ export class PostgresStore implements DurableRoomStore {
               Number(nextPosition.rows[0]?.position || 0),
               input.now,
               input.turn.id,
+              continuation,
             ],
           );
           if (!materialized.rows[0]) {
@@ -8883,10 +8950,14 @@ export class PostgresStore implements DurableRoomStore {
     // Select whole turns/batches by their most recent message, then keep every
     // intervening position. Compute the bounds and rows in one snapshot.
     const page = await queryable.query<MessageRow & { has_more: boolean }>(
-      `WITH recent_units AS (
-        SELECT MIN(position) AS first_position
-        FROM room_messages
+      `WITH history AS NOT MATERIALIZED (
+        SELECT * FROM room_messages
         WHERE room_id = $1 AND ($2::bigint IS NULL OR position < $2)
+          AND (NOT $4::boolean OR (status IS DISTINCT FROM 'streaming'
+            AND (code_agent_queued_input IS NULL OR code_agent_queued_input->>'state' = 'started')))
+      ), recent_units AS (
+        SELECT MIN(position) AS first_position
+        FROM history
         GROUP BY CASE
           WHEN turn_id IS NOT NULL THEN 'turn:' || turn_id
           WHEN client_batch_id IS NOT NULL THEN 'batch:' || client_id || ':' || client_batch_id
@@ -8898,13 +8969,12 @@ export class PostgresStore implements DurableRoomStore {
         SELECT MIN(first_position) AS first_position FROM recent_units
       )
       SELECT ${MESSAGE_COLUMNS}, EXISTS (
-        SELECT 1 FROM room_messages WHERE room_id = $1 AND position < (SELECT first_position FROM page_start)
+        SELECT 1 FROM history WHERE position < (SELECT first_position FROM page_start)
       ) AS has_more
-      FROM room_messages
-      WHERE room_id = $1 AND position >= (SELECT first_position FROM page_start)
-        AND ($2::bigint IS NULL OR position < $2)
+      FROM history
+      WHERE position >= (SELECT first_position FROM page_start)
       ORDER BY position ASC, timestamp ASC`,
-      [roomId, boundaryPosition ?? null, limit]
+      [roomId, boundaryPosition ?? null, limit, options.agentContext === true]
     );
     const hasMore = Boolean(page.rows[0]?.has_more);
     const messages = orderMessageBatches(await this.attachMediaAssetsWithQueryable(queryable, roomId, page.rows.map(mapMessage)));

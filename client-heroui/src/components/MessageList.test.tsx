@@ -839,6 +839,64 @@ describe('MessageList optimistic messages', () => {
     await waitFor(()=>expect(cancelQueuedCodeAgentInputMock).toHaveBeenCalledWith('room-1','queued-personal'));
   });
 
+  it('keeps manual follow-ups removable without exposing automatic task continuations', async () => {
+    const queued = {state: 'queued', queuedAt: message().timestamp, updatedAt: message().timestamp} as const;
+    const content = 'Reviewed action 123 succeeded.';
+    const messages = [
+      message({id:'manual', position:1, content, codeAgentQueuedInput:queued}),
+      message({id:'receipt', position:2, content, codeAgentQueuedInput:{...queued, personalAgentContinuation:true}}),
+      message({id:'later', position:3, content:'Second follow-up', codeAgentQueuedInput:queued}),
+    ];
+    render(<MessageList roomId="room-1" presentation="personal-agent" roomPermissions={postingPermissions}/>);
+    await resolveNextHistory({roomId:'room-1', messages, snapshotSeq:1, hasMore:false, mode:'replace'});
+    const queue = await screen.findByTestId('code-agent-pending-queue');
+    expect(queue.querySelector('[role="status"]')?.textContent).toBe('personalContinuationQueued');
+    expect(screen.getAllByTestId('personal-pending-message').map(row=>row.textContent)).toEqual([content, 'Second follow-up']);
+    fireEvent.click(screen.getByRole('button',{name:'personalQueueRemove:'+content}));
+    await waitFor(()=>expect(cancelQueuedCodeAgentInputMock).toHaveBeenCalledWith('room-1','manual'));
+  });
+
+  it('reports a starting continuation without exposing its content or a remove button', async () => {
+    const automatic = message({content:'Internal answer fields', codeAgentQueuedInput:{
+      state:'starting', queuedAt:message().timestamp, updatedAt:message().timestamp, personalAgentContinuation:true,
+    }});
+    render(<MessageList roomId="room-1" presentation="personal-agent" roomPermissions={postingPermissions}/>);
+    await resolveNextHistory({roomId:'room-1', messages:[automatic], snapshotSeq:1, hasMore:false, mode:'replace'});
+    const queue = await screen.findByTestId('code-agent-pending-queue');
+    expect(queue.querySelector('[role="status"]')?.textContent).toBe('personalContinuationStarting');
+    expect(queue.textContent).not.toContain(automatic.content);
+    expect(queue.querySelector('button')).toBeNull();
+  });
+
+  it('keeps the conversation, one task link and the reply when a continuation starts', async ({ onTestFinished }) => {
+    const results = vi.spyOn(personalApi, 'readPersonalAgentResults').mockResolvedValue({ results: [], total: 0 });
+    const visits = vi.spyOn(personalApi, 'readPersonalBrowserObservations').mockResolvedValue({ observations: [], total: 0 });
+    onTestFinished(() => { results.mockRestore(); visits.mockRestore(); });
+    const openTask = vi.fn();
+    const messages = [
+      message({id:'history', position:1, content:'Earlier conversation'}),
+      message({id:'attachment', position:2, messageType:'media', content:'trip.pdf'}),
+      message({id:'prior', position:3, turnId:'earlier', content:'Internal instructions', codeAgentQueuedInput:{
+        state:'started', turnId:'earlier', queuedAt:message().timestamp, updatedAt:message().timestamp, personalAgentContinuation:true,
+      }}),
+      message({id:'prior-reply', position:4, turnId:'earlier', messageType:'ai', content:'Earlier response'}),
+      message({id:'continuation', position:5, turnId:'run', content:'Internal instructions', codeAgentQueuedInput:{
+        state:'started', turnId:'run', queuedAt:message().timestamp, updatedAt:message().timestamp, personalAgentContinuation:true,
+      }}),
+      message({id:'reply', position:6, turnId:'run', messageType:'ai', content:'Finished the task'}),
+    ];
+    render(<MessageList roomId="room-1" presentation="personal-agent" onOpenPersonalTask={openTask}/>);
+    await resolveNextHistory({roomId:'room-1', messages, snapshotSeq:2, hasMore:false, mode:'replace'});
+    expect(await screen.findByText('Earlier conversation')).toBeTruthy();
+    expect(screen.getByText('trip.pdf')).toBeTruthy();
+    expect(await screen.findByText('Earlier response')).toBeTruthy();
+    expect(await screen.findByText('Finished the task')).toBeTruthy();
+    expect(screen.queryByText('Internal instructions')).toBeNull();
+    expect(screen.queryByTestId('code-agent-pending-queue')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'personalTaskDetail'}));
+    expect(openTask).toHaveBeenCalledTimes(1);
+  });
+
   it('can mark pending messages as failed', async () => {
     const ref = createRef<MessageListHandle>();
     render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={null} />);

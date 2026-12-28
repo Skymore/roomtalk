@@ -4,6 +4,7 @@ import { Message } from '../types';
 import { CodeAgentRunnerMode } from './codeAgentRunnerProtocol';
 import { normalizeCodeAgentMode } from './codeAgentModes';
 import { canUseCodeAgentRoom } from './codeAgentRoomAccess';
+import { isDeliveredAgentMessage } from './messageDomain';
 
 export const CODE_AGENT_ROOM_CONTEXT_API_PREFIX = '/api/code-agent/room-context';
 export const DEFAULT_ROOM_CONTEXT_TOKEN_TTL_SECONDS = 30 * 60;
@@ -83,7 +84,7 @@ const truncate = (value: string) => value.length > MAX_ROOM_CONTEXT_MESSAGE_CHAR
   : value;
 
 export const projectRoomContextMessage = (message: Message): CodeAgentRoomContextMessage | null => {
-  if (message.status === 'streaming') return null;
+  if (!isDeliveredAgentMessage(message)) return null;
   const projected: CodeAgentRoomContextMessage = {
     id: message.id,
     type: message.messageType,
@@ -176,6 +177,7 @@ export class CodeAgentRoomContextService {
     const page = await this.store.readMessagePageByRoom(claims.roomId, {
       limit: normalizeLimit(input.limit),
       beforeMessageId: input.beforeMessageId,
+      agentContext: true,
     });
     const messages = page.messages.map(projectRoomContextMessage).filter((message): message is CodeAgentRoomContextMessage => Boolean(message));
     return {

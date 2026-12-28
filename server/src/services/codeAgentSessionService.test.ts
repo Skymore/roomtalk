@@ -33,7 +33,8 @@ import {
   InMemoryCodexConnectionStore,
 } from './codexConnection';
 import { getAIStreamFence, getAIStreamOwnerId, stripAIStreamRecoveryMetadata } from './aiStreamRecovery';
-import { CodeAgentCheckpointBoundary, CodeAgentCheckpointRestorePlan, CodeAgentWorkspaceRevisionRecord } from '../repositories/store';
+import { CodeAgentCheckpointBoundary, CodeAgentCheckpointRestorePlan, CodeAgentWorkspaceRevisionRecord, RoomMessagePageOptions } from '../repositories/store';
+import { isDeliveredAgentMessage } from './messageDomain';
 
 type RoomEmit = {
   roomId: string;
@@ -254,7 +255,11 @@ class MemoryCodeAgentStore {
       queued.turnId = input.turn.id;
       queued.timestamp = input.now;
       queued.updatedAt = input.now;
-      queued.codeAgentQueuedInput = undefined;
+      queued.codeAgentQueuedInput = queued.codeAgentQueuedInput?.personalAgentContinuation
+        ? { ...queued.codeAgentQueuedInput, state: 'started', turnId: input.turn.id }
+        : undefined;
+      messages.splice(messages.indexOf(queued), 1);
+      messages.push(queued);
       materializedPrompt = { ...queued };
     }
     const lease = await this.acquireCodeAgentRoomLease(
@@ -736,7 +741,7 @@ class MemoryCodeAgentStore {
 }
 
 class BlockingContextStore extends MemoryCodeAgentStore {
-  contextReadOptions?: { limit?: number; beforeMessageId?: string };
+  contextReadOptions?: RoomMessagePageOptions;
   private releaseContext!: () => void;
   private readonly contextBlocked = new Promise<void>(resolve => {
     this.releaseContext = resolve;
@@ -750,7 +755,7 @@ class BlockingContextStore extends MemoryCodeAgentStore {
     this.releaseContext();
   }
 
-  async readMessagePageByRoom(roomId: string, options: { limit?: number; beforeMessageId?: string } = {}) {
+  async readMessagePageByRoom(roomId: string, options: RoomMessagePageOptions = {}) {
     this.contextReadOptions = options;
     this.markContextRead();
     await this.contextBlocked;
@@ -759,10 +764,11 @@ class BlockingContextStore extends MemoryCodeAgentStore {
       ? Math.max(0, messages.findIndex(message => message.id === options.beforeMessageId))
       : messages.length;
     const limit = options.limit || 80;
+    const available = messages.slice(0, end).filter(message => !options.agentContext || isDeliveredAgentMessage(message));
     return {
       roomId,
-      messages: messages.slice(Math.max(0, end - limit), end),
-      hasMore: end > limit,
+      messages: available.slice(-limit),
+      hasMore: available.length > limit,
     };
   }
 }
@@ -3238,7 +3244,7 @@ describe('CodeAgentSessionService', () => {
     const preparing = [...store.agentTurns.values()][0];
     assert.equal(preparing.phase, 'preparing_context');
     assert.ok(preparing.lastHeartbeatAt);
-    assert.deepEqual(store.contextReadOptions, { beforeMessageId: prompt.id, limit: 100 });
+    assert.deepEqual(store.contextReadOptions, { beforeMessageId: prompt.id, limit: 100, agentContext: true });
 
     store.releaseContextRead();
     assert.deepEqual(await turn, { success: true, messageId: 'ai-1' });
@@ -5640,6 +5646,88 @@ describe('CodeAgentSessionService', () => {
 
     runner.release();
     await active;
+  });
+
+  it('keeps queued follow-ups out of new and reused personal sessions until each prompt starts', async () => {
+    const store = personalTaskStore();
+    const now = userMessage().timestamp;
+    const queued = { state: 'queued' as const, queuedAt: now, updatedAt: now, selectedModel };
+    const summary: Message = {
+      ...userMessage('approved-summary'), id: 'summary',
+      codeAgentQueuedInput: { ...queued, state: 'starting', personalAgentContinuation: true },
+    };
+    store.messages.get('room-1')!.push(
+      { ...userMessage('follow-up-A'), id: 'a', codeAgentQueuedInput: queued },
+      { ...userMessage('follow-up-B'), id: 'b', codeAgentQueuedInput: queued, codeAgentImageMessageIds: ['image'] },
+      summary,
+    );
+    const mediaObjectStorage = new MemoryMediaObjectStorage();
+    await mediaObjectStorage.putMediaObject({ objectKey: 'photo', body: Buffer.from('png'), mimeType: 'image/png', byteSize: 3 });
+    store.mediaAssetsByMessageId.set('image', {
+      id: 'asset', roomId: 'room-1', messageId: 'image', objectKey: 'photo', createdAt: now,
+      kind: 'image', mimeType: 'image/png', byteSize: 3,
+    });
+    const runner = new SequencedBlockingRunner();
+    const { service } = createService({ store, runner, mediaObjectStorage, ids: ['ai-1', 'turn-1', 'ai-2', 'turn-2', 'ai-3', 'turn-3'] });
+    const first = service.startTurn({
+      roomId: 'room-1', clientId: 'client-1', selectedModel, promptMessageId: summary.id,
+      promptMessage: { ...summary, content: 'stale claim before begin' },
+    });
+    for (let i = 0; i < 3; i++) {
+      await runner.waitForRuns(i + 1);
+      runner.release(i);
+    }
+    await first;
+    await runner.waitForCompletions(3);
+
+    assert.deepEqual(runner.requests.map(request => request.sessionId), [null, 'session-1', 'session-2']);
+    assert.deepEqual(runner.requests.map(request => request.prompt.match(/approved-summary|follow-up-[AB]/g)),
+      [['approved-summary'], ['follow-up-A'], ['follow-up-B']]);
+    assert.deepEqual(runner.requests.map(request => request.priorMessages?.filter(item => item.role === 'user').map(item => item.content)), [
+      ['inspect the project'],
+      ['inspect the project', 'approved-summary'],
+      ['inspect the project', 'approved-summary', 'follow-up-A'],
+    ]);
+    assert.deepEqual(runner.requests.map(request => request.images), [undefined, undefined, [{ url: 'https://download.example/photo' }]]);
+  });
+
+  it('reads past pending steering and starting rows when finding the latest saved workspace prompt', async () => {
+    const now = userMessage().timestamp;
+    const store = new BlockingContextStore(room(), [
+      userMessage('accepted steer'),
+      { ...userMessage('claimed'), id: 'claim', codeAgentQueuedInput: { state: 'starting', queuedAt: now, updatedAt: now, selectedModel } },
+      { ...userMessage('pending steer'), id: 'steer', codeAgentQueuedInput: { state: 'steering', queuedAt: now, updatedAt: now, selectedModel } },
+    ]);
+    store.releaseContextRead();
+    const runner = new SequencedBlockingRunner();
+    const { service } = createService({ store, runner });
+    const active = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel, maxContextMessages: 1 });
+    await runner.waitForRuns(1);
+    runner.release(0);
+    assert.equal((await active).success, true);
+    assert.equal(runner.requests[0]?.prompt, 'accepted steer');
+    assert.deepEqual(runner.requests[0].priorMessages, []);
+  });
+
+  it('requeues a busy personal start once and waits for a new wake before trying again', async () => {
+    const store = personalTaskStore();
+    const runner = new SequencedBlockingRunner();
+    const { service } = createService({ store, runner });
+    const begin = store.beginCodeAgentTurn.bind(store);
+    let attempts = 0;
+    store.beginCodeAgentTurn = async input => ++attempts === 1 ? { outcome: 'busy' } : begin(input);
+    await service.queueTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel }, { ...userMessage('later'), id: 'later' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    assert.equal(runner.requests.length, 0);
+    assert.equal(store.messages.get('room-1')!.find(item => item.id === 'later')?.codeAgentQueuedInput?.state, 'queued');
+
+    await service.resumeQueuedTurns();
+    await runner.waitForRuns(1);
+    runner.release(0);
+    await runner.waitForCompletions(1);
+    assert.equal(attempts, 2);
+    assert.match(runner.requests[0].prompt, /later/);
   });
 
   it('persists follow-up input and starts it as the next complete turn', async () => {

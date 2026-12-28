@@ -49,6 +49,8 @@ export interface RoomMessagePageOptions {
   // count as one unit, so a page never splits an agent turn at its boundary.
   limit?: number;
   beforeMessageId?: string;
+  // Select only delivered history before counting page units for a model turn.
+  agentContext?: boolean;
 }
 
 export interface RoomEventPageOptions {

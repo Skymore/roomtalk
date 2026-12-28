@@ -34,7 +34,7 @@ import {
   DEFAULT_HERMES_AGENT_RUNNER_COMMAND,
   DEFAULT_OPENCODE_RUNNER_COMMAND,
 } from './codeAgentRuntimeConfig';
-import { createAIPlaceholderMessage } from './messageDomain';
+import { createAIPlaceholderMessage, isDeliveredAgentMessage } from './messageDomain';
 import { getAIStreamFence, stripAIStreamRecoveryMetadata, withAIStreamRecoveryMetadata } from './aiStreamRecovery';
 import { CodeAgentModelGateway } from './codeAgentModelGateway';
 import type { MediaObjectStorage } from './mediaObjectStorage';
@@ -781,7 +781,7 @@ export class CodeAgentSessionService {
         input.clientId,
         input.maxContextMessages,
         input.promptMessageId,
-        input.promptMessage,
+        started.materializedPrompt ?? input.promptMessage,
         aiMessageId,
       );
       assertTurnWithinDeadline();
@@ -3069,13 +3069,13 @@ export class CodeAgentSessionService {
 
   private async readContextPage(roomId: string, limit: number, beforeMessageId?: string): Promise<Message[]> {
     if (typeof this.store.readMessagePageByRoom === 'function') {
-      return (await this.store.readMessagePageByRoom(roomId, { limit, beforeMessageId })).messages;
+      return (await this.store.readMessagePageByRoom(roomId, { limit, beforeMessageId, agentContext: true })).messages;
     }
     const messages = await this.store.readMessagesByRoom(roomId);
     const end = beforeMessageId
       ? Math.max(0, messages.findIndex(message => message.id === beforeMessageId))
       : messages.length;
-    return messages.slice(Math.max(0, end - limit), end);
+    return messages.slice(0, end).filter(isDeliveredAgentMessage).slice(-limit);
   }
 
   private normalizePromptImageMessageIds(value: string[] | undefined): string[] {

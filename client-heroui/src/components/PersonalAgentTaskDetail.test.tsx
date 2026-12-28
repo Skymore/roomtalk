@@ -41,6 +41,38 @@ afterEach(()=>{cleanup();localStorage.clear();});
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
 
 describe('task history refresh', () => {
+  it('does not present an internal continuation as the user prompt on a partial page', async () => {
+    const data = detail();
+    data.task = undefined;
+    data.hasMore = true;
+    data.requests = [{
+      id:'answered', roomId:'task', turnId:'previous', question:'Which city?', createdAt:now, answeredAt:now,
+      fields:[], answer:{text:'Vancouver', fields:{}},
+    }];
+    data.actions = [{...receipt('succeeded'), sourceTurnId:'previous'}];
+    data.messages.unshift({
+      id:'automatic', roomId:'task', clientId:'owner', turnId:'run', timestamp:now, messageType:'text',
+      content:'Internal continuation summary',
+      codeAgentQueuedInput:{state:'started', turnId:'run', queuedAt:now, updatedAt:now, personalAgentContinuation:true},
+    }, {
+      id:'later', roomId:'task', clientId:'owner', timestamp:now, messageType:'text', content:'Later queued follow-up',
+      codeAgentQueuedInput:{state:'queued', queuedAt:now, updatedAt:now},
+    });
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    await act(async () => { open(); });
+    expect(screen.getByText('Three confirmed ski trip options')).toBeTruthy();
+    expect(screen.queryByText('Internal continuation summary')).toBeNull();
+    expect(screen.queryByText('Later queued follow-up')).toBeNull();
+    expect(screen.getByText('personalTaskMoreHistory')).toBeTruthy();
+    const saved = screen.getByText('Which city?').closest('details')!;
+    expect(saved.open).toBe(false);
+    fireEvent.click(saved.querySelector('summary')!);
+    expect(saved.open).toBe(true);
+    expect(within(saved).getByText('Vancouver')).toBeTruthy();
+    expect(screen.getByText('Email succeeded')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull();
+  });
+
   // The server returns every turn header, but only the requested page of messages.
   function page(first: number, last: number, total = last) {
     const data = detail();

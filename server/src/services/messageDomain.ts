@@ -5,6 +5,9 @@ const MAX_DISPLAY_NAME_LENGTH = 48;
 const MAX_REPLY_PREVIEW_LENGTH = 120;
 const MAX_ROOM_NAME_LENGTH = 20;
 
+export const isDeliveredAgentMessage = (message: Message) =>
+  message.status !== 'streaming' && (!message.codeAgentQueuedInput || message.codeAgentQueuedInput.state === 'started');
+
 export interface AvatarPayload {
   text: string;
   color: string;

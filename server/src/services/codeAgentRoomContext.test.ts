@@ -1,6 +1,7 @@
 import assert from 'assert/strict';
 import { describe, it } from 'node:test';
-import { RoomStore } from '../repositories/store';
+import { RoomMessagePageOptions, RoomStore } from '../repositories/store';
+import { isDeliveredAgentMessage } from './messageDomain';
 import { Message, Room } from '../types';
 import { CodeAgentRoomContextService } from './codeAgentRoomContext';
 
@@ -17,16 +18,16 @@ const messages: Message[] = [
   { id: 'm5', roomId: room.id, clientId: 'client-1', username: 'Owner', content: 'Please check deployment logs', timestamp: '2026-07-10T00:00:05.000Z', messageType: 'text', replyTo: { messageId: 'm1', messageType: 'text', preview: 'Earlier deployment discussion' } },
 ];
 
-const createStore = () => ({
+const createStore = (history = messages) => ({
   async getRoomById(roomId: string) { return roomId === room.id ? room : null; },
   async getRoomMember() { return null; },
-  async readMessagesByRoom(roomId: string) { return roomId === room.id ? messages : []; },
-  async readMessagePageByRoom(roomId: string, input: { limit?: number; beforeMessageId?: string } = {}) {
-    let end = messages.length;
-    if (input.beforeMessageId) end = messages.findIndex(message => message.id === input.beforeMessageId);
+  async readMessagesByRoom(roomId: string) { return roomId === room.id ? history : []; },
+  async readMessagePageByRoom(roomId: string, input: RoomMessagePageOptions = {}) {
+    const before = input.beforeMessageId ? history.findIndex(message => message.id === input.beforeMessageId) : history.length;
+    const available = history.slice(0, before).filter(message => !input.agentContext || isDeliveredAgentMessage(message));
     const limit = input.limit || 20;
-    const start = Math.max(0, end - limit);
-    return { roomId, messages: messages.slice(start, end), hasMore: start > 0, oldestMessageId: messages[start]?.id };
+    const page = available.slice(-limit);
+    return { roomId, messages: page, hasMore: available.length > limit, oldestMessageId: page[0]?.id };
   },
 }) as unknown as RoomStore;
 
@@ -75,6 +76,30 @@ describe('CodeAgentRoomContextService', () => {
     assert.deepEqual(search.messages.map(message => message.id), ['m5', 'm1']);
     assert.equal((await service.message(tokenClaims, 'm2')).message.content, 'I will inspect it.');
     await assert.rejects(() => service.message(tokenClaims, 'missing'), /Message not found/);
+  });
+
+  it('shows queued input to room tools only after delivery, even across a hidden page', async () => {
+    const { timestamp } = messages[0];
+    const rows = (['started', 'queued', 'steering', 'starting'] as const).map(state => ({
+      ...messages[0], id: state, content: 'follow-up ' + state,
+      codeAgentQueuedInput: { state, queuedAt: timestamp, updatedAt: timestamp,
+        selectedModel: { id: 'test', apiModel: 'test', provider: 'openai' as const, label: 'Test', description: '' } },
+    }));
+    const streaming = { ...messages[3], id: 'current' };
+    const service = new CodeAgentRoomContextService(createStore([...messages, ...rows, streaming]), { tokenSecret: 'room-context-secret' });
+    const access = claims(service);
+    const history = await service.history(access, { limit: 1 });
+    assert.deepEqual(history.messages.map(message => message.id), ['started']);
+    assert.equal(history.oldestMessageId, 'started');
+    assert.equal(history.hasMore, true);
+    const delta = await service.delta(access, { sinceMessageId: 'm5' });
+    assert.deepEqual(delta.messages.map(message => message.id), ['started']);
+    const search = await service.search(access, { query: 'follow-up' });
+    assert.deepEqual(search.messages.map(message => message.id), ['started']);
+    assert.equal((await service.message(access, 'started')).message.content, 'follow-up started');
+    for (const id of ['queued', 'steering', 'starting']) {
+      await assert.rejects(service.message(access, id), /Message not found/);
+    }
   });
 
   it('rechecks room access instead of trusting an unexpired token forever', async () => {

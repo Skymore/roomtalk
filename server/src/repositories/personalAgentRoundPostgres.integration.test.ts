@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
+import { createRoomRecord, createUserMessage } from '../services/messageDomain';
 import { PersonalAgentScheduler } from '../services/personalAgentScheduler';
 import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 import type { PersonalGoogleAction, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
@@ -111,6 +112,245 @@ describe('personal agent round continuations', { skip: !url }, () => {
   async function restartAndRace() {
     await Promise.all([scheduler().tick(), scheduler().tick()]);
     await scheduler().tick();
+  }
+
+  async function enqueue(roomId: string, content: string) {
+    const message = scheduler().createQueuedMessage(owner, roomId, content);
+    assert.ok((await store.appendMessageIdempotent(message))?.inserted);
+    return message;
+  }
+
+  function begin(roomId: string, queuedMessageId?: string, turnId: string = randomUUID()) {
+    const now = new Date().toISOString();
+    const placeholder = { id: randomUUID(), roomId, turnId, clientId: 'ai_assistant', timestamp: now, content: '',
+      messageType: 'ai' as const, status: 'streaming' as const, aiStreamOwnerId: 'worker', aiStreamFence: 0 };
+    return store.beginCodeAgentTurn({ roomId, queuedMessageId, ownerId: 'worker', now, leaseTtlMs: 60000, placeholder,
+      turn: { id: turnId, roomId, status: 'running', startedAt: now, updatedAt: now, backend: 'codex-app-server', assistantName: 'Agent' } });
+  }
+
+  async function start(roomId: string, queuedMessageId?: string, turnId?: string) {
+    const started = await begin(roomId, queuedMessageId, turnId);
+    assert.equal(started.outcome, 'started');
+    const { placeholder, lease, materializedPrompt } = started;
+    assert.equal(materializedPrompt?.id, queuedMessageId);
+    const finish = async (outcome: 'complete' | 'cancelled' = 'complete') => {
+      const result = await store.finishCodeAgentTurn({ claim: lease, outcome, completedAt: new Date().toISOString(),
+        finalMessageId: placeholder.id, expectedMessageOwnership: { ownerId: lease.ownerId, fence: 0 },
+        message: { ...placeholder, content: outcome, status: outcome === 'complete' ? 'complete' : 'error' } });
+      assert.equal(result.outcome, 'applied');
+      assert.equal(result.turn.status, outcome);
+      assert.ok(await store.releaseCodeAgentRoomLease(roomId, lease.turnId, lease.ownerId, lease.fence));
+    };
+    return { finish, prompt: materializedPrompt, turnId: lease.turnId };
+  }
+
+  async function assertWaiting(source: Awaited<ReturnType<typeof round>>, status: 'waiting_input' | 'waiting_review') {
+    const { roomId, tasks } = source;
+    assert.equal((await tasks.detail(owner, roomId)).room.personalAgentTaskStatus, status);
+    assert.equal((await store.readPersonalAgentRooms(owner)).find(room => room.id === roomId)?.personalAgentTaskStatus, status);
+    assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+  }
+
+  it('keeps the question reachable, runs the answer first, then runs each manual input in order', async () => {
+    const source = await round(['City?']);
+    const { roomId } = source;
+    const first = await enqueue(roomId, 'First addition'), second = await enqueue(roomId, 'Second addition');
+    await assertWaiting(source, 'waiting_input');
+    const [item] = (await store.readPersonalAgentPending(owner, { limit: 10, offset: 0 })).items;
+    assert.equal(item.id, source.inputIds[0]);
+    assert.equal((await source.tasks.detail(owner, roomId, undefined, item.id)).requests[0].question, 'City?');
+    await source.answer(0, 'Seattle');
+    const summary = (await source.messages()).find(message => message.content.includes('Seattle'))!;
+    for (const expected of [summary, first, second]) {
+      const claim = await store.claimNextCodeAgentQueuedMessage(roomId);
+      assert.equal(claim?.message.id, expected.id);
+      const run = await start(roomId, expected.id);
+      const input = run.prompt?.codeAgentQueuedInput;
+      if (expected === summary) {
+        assert.equal(input?.personalAgentContinuation, true);
+        assert.equal(input.state, 'started');
+        assert.equal(input.turnId, run.turnId);
+      } else assert.equal(input, undefined);
+      await run.finish();
+    }
+    await restartAndRace();
+    assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+  });
+
+  it('pages delivered history before a summary without using pending inputs as boundaries', async () => {
+    const source = await round(['City?']);
+    const { roomId } = source;
+    const saved = async (content: string) => {
+      const message = createUserMessage({ id: randomUUID(), clientId: owner, roomId, content });
+      assert.ok(await store.appendMessage(message));
+      return message.id;
+    };
+    await enqueue(roomId, 'Hidden before history');
+    const oldest = await saved('Older');
+    const middle = await enqueue(roomId, 'Hidden between messages');
+    const recent = await saved('Recent');
+    const a = await enqueue(roomId, 'Addition A'), b = await enqueue(roomId, 'Addition B');
+    await source.answer(0, 'Seattle');
+    const summary = (await store.claimNextCodeAgentQueuedMessage(roomId))!.message;
+    const run = await start(roomId, summary.id);
+    const page = async (limit: number, beforeMessageId?: string, agentContext = true) => {
+      const result = await store.readMessagePageByRoom(roomId, { limit, beforeMessageId, agentContext });
+      assert.ok('oldestMessageId' in result);
+      return [result.messages.map(message => message.id), result.oldestMessageId, result.hasMore];
+    };
+    assert.deepEqual(await page(4, summary.id, false), [[middle.id, recent, a.id, b.id], middle.id, true]);
+    assert.deepEqual(await page(1, summary.id), [[recent], recent, true]);
+    assert.deepEqual(await page(2, summary.id), [[oldest, recent], oldest, false]);
+    assert.deepEqual(await page(1), [[summary.id], summary.id, true]);
+    await run.finish();
+  });
+
+  for (const paused of [false, true]) {
+    it('holds a supplement through early answers and review' + (paused ? ' after interrupted resume' : ''), async () => {
+      const source = await round([], 'task', true);
+      const { roomId, tasks, turn } = source;
+      const run = await start(roomId, undefined, turn.id);
+      const manual = await enqueue(roomId, 'Also check luggage');
+      const { request } = await tasks.request({ clientId: owner, roomId, turnId: turn.id }, { question: 'Seat?' });
+      await tasks.answer(owner, roomId, request.id, { text: 'Window' });
+      const review = await source.review(paused ? 'executing' : 'awaiting_review');
+      if (paused) await tasks.control(owner, roomId, { action: 'pause' });
+      await run.finish(paused ? 'cancelled' : 'complete');
+      if (paused) {
+        assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+        const resumed = await tasks.control(owner, roomId, { action: 'resume' });
+        assert.equal(resumed.room.personalAgentTaskStatus, 'waiting_review');
+      }
+      await assertWaiting(source, 'waiting_review');
+      await succeed(review);
+      assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null, 'still waiting for aggregation');
+      await restartAndRace();
+      const summary = await store.claimNextCodeAgentQueuedMessage(roomId);
+      assert.ok(summary);
+      assert.match(summary.message.content, /Window/);
+      assert.ok(summary.message.content.includes(review.id));
+      await (await start(roomId, summary.message.id)).finish();
+      assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, manual.id);
+    });
+  }
+
+  it('fences a manual input claimed by an older App before aggregation and after restart', async () => {
+    const source = await round(['Date?'], 'main', true);
+    const { roomId } = source;
+    const manual = await enqueue(roomId, 'Preclaimed');
+    await pool.query(`UPDATE room_messages SET code_agent_queued_input=jsonb_set(code_agent_queued_input,'{state}','"starting"'),
+      updated_at=now()-interval '5 minutes' WHERE room_id=$1 AND id=$2`, [roomId, manual.id]);
+    await source.answer(0, 'Tomorrow');
+    await source.complete();
+    assert.equal((await begin(roomId, manual.id)).outcome, 'busy');
+    await restartAndRace();
+    assert.equal((await begin(roomId, manual.id)).outcome, 'busy');
+    assert.equal((await store.readRoomAgentTurns(roomId)).length, 1);
+    assert.equal(await store.hasActiveCodeAgentRoomLease(roomId, new Date().toISOString()), false);
+    assert.equal(await store.recoverStaleCodeAgentQueuedMessages(new Date().toISOString()), 1);
+    const next = await new PostgresStore(pool, logger as any).claimNextCodeAgentQueuedMessage(roomId);
+    assert.match(next!.message.content, /Tomorrow/);
+  });
+
+  it('never skips a locked or already claimed receipt, even across two App connections', async () => {
+    const source = await round();
+    const { roomId } = source;
+    await source.review('succeeded');
+    const manual = await enqueue(roomId, 'Next');
+    assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null, 'unaggregated receipt must go first');
+    await restartAndRace();
+    const [, summary] = await source.messages();
+    const peerUrl = new URL(url!);
+    peerUrl.searchParams.set('options', peerUrl.searchParams.get('options') + ' -clock_timeout=3000');
+    const peerPool = createPostgresPool(peerUrl.href, logger as any);
+    const peer = new PostgresStore(peerPool, { ...logger, error: (message: string) => assert.fail(message) } as any);
+    try {
+      const lock = await pool.connect();
+      try {
+        await lock.query('BEGIN');
+        const locked = await lock.query('SELECT id FROM room_messages WHERE room_id=$1 AND id=$2 FOR UPDATE', [roomId, summary.id]);
+        assert.equal(locked.rowCount, 1);
+        assert.equal(await peer.claimNextCodeAgentQueuedMessage(roomId), null);
+      } finally {
+        await lock.query('ROLLBACK');
+        lock.release();
+      }
+      const claims = await Promise.all([store, peer].map(app => app.claimNextCodeAgentQueuedMessage(roomId)));
+      assert.deepEqual(claims.flatMap(claim => claim ? [claim.message.id] : []), [summary.id]);
+      assert.equal(await peer.claimNextCodeAgentQueuedMessage(roomId), null);
+      await (await start(roomId, summary.id)).finish();
+      assert.equal((await peer.claimNextCodeAgentQueuedMessage(roomId))?.message.id, manual.id);
+    } finally { await peerPool.end?.(); }
+  });
+
+  for (const kind of ['answer', 'receipt'] as const) {
+    it('protects the ' + kind + ' summary while allowing manual edits and cancellation', async () => {
+      const source = await round(kind === 'answer' ? ['Seat?'] : []);
+      const { roomId } = source;
+      const manual = await enqueue(roomId, 'Editable');
+      if (kind === 'answer') await source.answer(0, 'Window');
+      else await source.review('succeeded');
+      await restartAndRace();
+      const [, summary] = await source.messages();
+      const queuedInput = summary.codeAgentQueuedInput!;
+      assert.equal(await store.updateCodeAgentQueuedMessage(roomId, summary.id, {
+        expectedState: 'queued', queuedInput, content: 'Replaced',
+      }), null);
+      assert.equal(await store.updateCodeAgentQueuedMessage(roomId, summary.id, {
+        expectedState: 'queued', queuedInput: { ...queuedInput, state: 'steering' },
+      }), null);
+      assert.equal(await store.deleteCodeAgentQueuedMessage(roomId, summary.id), null);
+      const edited = await store.updateCodeAgentQueuedMessage(roomId, manual.id, {
+        expectedState: 'queued', queuedInput: manual.codeAgentQueuedInput!, content: 'Edited',
+      });
+      assert.equal(edited?.updatedMessage?.content, 'Edited');
+      assert.ok((await store.deleteCodeAgentQueuedMessage(roomId, manual.id))?.deleted);
+      await restartAndRace();
+      const [remaining] = await source.messages();
+      assert.equal(remaining.id, summary.id);
+      assert.equal(remaining.content, summary.content);
+      assert.equal(remaining.codeAgentQueuedInput?.state, 'queued');
+      assert.equal(queuedInput.personalAgentContinuation, true);
+    });
+  }
+
+  it('does not hold later manual work for a deleted or consumed legacy receipt', async () => {
+    const source = await round();
+    const { roomId } = source;
+    const old = await enqueue(roomId, 'Legacy receipt');
+    await source.review('succeeded', { taskContinuationMessageId: old.id });
+    await source.review('succeeded', { taskContinuationMessageId: randomUUID() });
+    await pool.query('UPDATE room_messages SET code_agent_queued_input=NULL WHERE room_id=$1 AND id=$2', [roomId, old.id]);
+    const next = await enqueue(roomId, 'New work');
+    await restartAndRace();
+    assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, next.id);
+    await (await start(roomId, next.id)).finish();
+  });
+
+  it('keeps ordinary workspace queue inputs usable without personal-agent metadata', async () => {
+    const roomId = randomUUID();
+    assert.ok(await store.saveRoom(createRoomRecord({ roomId, name: 'Workspace', creatorId: owner, type: 'codeAgent' })));
+    const first = await enqueue(roomId, 'First'), second = await enqueue(roomId, 'Second');
+    assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, first.id);
+    const run = await start(roomId, first.id);
+    assert.equal(run.prompt?.codeAgentQueuedInput, undefined);
+    await run.finish();
+    assert.ok((await store.deleteCodeAgentQueuedMessage(roomId, second.id))?.deleted);
+  });
+
+  for (const status of ['denied', 'cancelled'] as const) {
+    it('keeps supplements from restarting a ' + status + ' task', async () => {
+      const source = await round([], 'task');
+      const { roomId } = source;
+      const manual = await enqueue(roomId, 'Still queued');
+      await source.review(status === 'denied' ? 'denied' : 'awaiting_review');
+      if (status === 'cancelled') await source.tasks.control(owner, roomId, { action: 'cancel' });
+      assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+      await restartAndRace();
+      assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+      assert.equal((await store.getRoomById(roomId))?.personalAgentTaskControl, status === 'denied' ? 'error' : 'cancelled');
+      assert.deepEqual((await source.messages()).map(message => message.id), [manual.id]);
+    });
   }
 
   for (const status of ['awaiting_review', 'executing'] as const) {
@@ -309,5 +549,24 @@ describe('personal agent round continuations', { skip: !url }, () => {
     await source.review('succeeded');
     await restartAndRace();
     assert.deepEqual((await source.messages()).map(item => item.id), [existing.id]);
+    assert.equal(existing.codeAgentQueuedInput?.personalAgentContinuation, undefined);
+    assert.equal(await store.deleteCodeAgentQueuedMessage(source.roomId, existing.id), null);
+    // A pre-upgrade worker could die between setting steering and contacting the runner.
+    await pool.query(`UPDATE room_messages SET updated_at=now()-interval '5 minutes',
+      code_agent_queued_input=jsonb_set(code_agent_queued_input,'{state}','"steering"')
+      WHERE room_id=$1 AND id=$2`, [source.roomId, existing.id]);
+    await enqueue(source.roomId, 'Later manual request');
+    const restarted = new PostgresStore(pool, logger as any);
+    assert.equal(await restarted.claimNextCodeAgentQueuedMessage(source.roomId), null);
+    assert.equal(await restarted.recoverStaleCodeAgentQueuedMessages(new Date().toISOString()), 1);
+    const claim = await store.claimNextCodeAgentQueuedMessage(source.roomId);
+    const input = claim?.message.codeAgentQueuedInput;
+    assert.equal(input?.personalAgentContinuation, true);
+    // A failed worker handoff must still be able to restore the protected input.
+    const restored = await store.updateCodeAgentQueuedMessage(source.roomId, existing.id, {
+      expectedState: 'starting', queuedInput: { ...input, state: 'queued' },
+    });
+    assert.equal(restored?.updatedMessage?.codeAgentQueuedInput?.personalAgentContinuation, true);
+    assert.equal((await store.claimNextCodeAgentQueuedMessage(source.roomId))?.message.id, existing.id);
   });
 });

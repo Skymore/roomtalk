@@ -9,7 +9,7 @@ import {personalChoiceTranscript} from '../utils/personalChoiceTranscript';
 import {readPersonalDesktopSteps} from '../utils/personalDesktopSteps';
 import React, { useEffect, useState, useRef, useCallback, useImperativeHandle } from 'react';
 import { Icon } from '@iconify/react';
-import { ChartNoAxesCombined, ChevronDown, ChevronRight, NotebookPen, Send } from 'lucide-react';
+import { ChartNoAxesCombined, ChevronDown, ChevronRight, ListChecks, NotebookPen, Send, X } from 'lucide-react';
 import { cancelQueuedCodeAgentInput, clientId, deleteMessage, editMessage, editQueuedCodeAgentInput, getMediaDownloadUrl, getRoomMessagesForExport, getRoomRoleMembers, removeRoomAdmin, removeRoomMember, requestAIResponse, requestEditMessageAndAIResponse, restoreCodeAgentCheckpoint, sendMessage, sendSticker, setMessageReaction, setRoomAdmin, socket, steerQueuedCodeAgentInput, transferRoomOwnership } from '../utils/socket';
 import { MessageItem, MessageUserAction, preloadMarkdownContent } from './MessageItem';
 import { Message, MessageReactionType, Room, RoomAgentTurn, RoomPermissions, RoomRoleMember } from '../utils/types';
@@ -161,6 +161,7 @@ interface MessageListProps {
   onScrollButtonVisibilityChange?: (isVisible: boolean) => void;
   presentation?: 'chat' | 'code-agent' | 'personal-agent';
   onOpenPersonalComputer?:()=>void;
+  onOpenPersonalTask?:()=>void;
   onSendPersonalChoice?:PersonalChoiceSender;
   onOpenPersonalWorkspace?:PersonalWorkspaceOpener;
   onRetryPersonalMessage?:(message:Message)=>void;
@@ -217,6 +218,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   onCodeAgentBackendChange,
   onOpenWorkspaceFile,
   onOpenPersonalComputer,
+  onOpenPersonalTask,
   onSendPersonalChoice,
   onOpenPersonalWorkspace,
   onRetryPersonalMessage,
@@ -380,10 +382,22 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     previousToolResultPairing.current = { resultByCallId, consumed };
     return previousToolResultPairing.current;
   }, [messages]);
-  const displayMessages = React.useMemo(
-    () => presentation === 'personal-agent' ? messages : messages.filter(message => !(message.messageType === 'tool_result' && toolResultPairing.consumed.has(message.id))),
-    [messages, presentation, toolResultPairing.consumed],
-  );
+  const { displayMessages, continuationTurnId, continuationStatus } = React.useMemo(() => {
+    if (presentation !== 'personal-agent') {
+      return { displayMessages: messages.filter(message => !(message.messageType === 'tool_result' && toolResultPairing.consumed.has(message.id))) };
+    }
+    // Keep the original stream for pagination. Only the runner needs the summary text.
+    const displayMessages: Message[] = [];
+    let continuationTurnId: string | undefined;
+    let continuationStatus: string | undefined;
+    for (const message of messages) {
+      const queued = message.codeAgentQueuedInput;
+      if (!queued?.personalAgentContinuation) displayMessages.push(message);
+      else if (queued.state === 'started') continuationTurnId = queued.turnId;
+      else continuationStatus = queued.state === 'starting' ? 'personalContinuationStarting' : 'personalContinuationQueued';
+    }
+    return { displayMessages, continuationTurnId, continuationStatus };
+  }, [messages, presentation, toolResultPairing.consumed]);
   const pendingQueueMessages = React.useMemo(
     () => displayMessages.filter(message => Boolean(message.codeAgentQueuedInput && message.codeAgentQueuedInput.state !== 'started')),
     [displayMessages],
@@ -1294,7 +1308,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
   }, [isLoading, jumpToMessage, page]);
 
-  const personalChoiceMessages=presentation==='personal-agent'?messages:EMPTY_PERSONAL_CHOICE_MESSAGES;
+  const personalChoiceMessages=presentation==='personal-agent'?displayMessages:EMPTY_PERSONAL_CHOICE_MESSAGES;
   const renderMessage = useCallback((message: Message, turnGrouped = false, continuation = false) => presentation === 'personal-agent' ? (
     <PersonalAgentMessage
       key={messageRowKey(message)}
@@ -1505,7 +1519,13 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
                   const first = item.kind === 'message' ? item.message : item.messages[0];
                   if (presentation === 'personal-agent') {
                     return item.kind === 'message' ? renderMessage(item.message) : (
-                      <PersonalAgentTurn key={`turn:${item.turn.id}`} clientId={clientId} transcript={messages} busy={room?.codeAgentStatus==='running'} onChoice={onSendPersonalChoice} onOpenWorkspace={onOpenPersonalWorkspace} canInteract={canUseRetainedRoomAccess} turn={item.turn} messages={item.messages} desktopSteps={desktopSteps.filter(step=>step.turnId===item.turn.id)} liveDesktopStepId={desktopSteps.at(-1)?.id} onOpenComputer={onOpenPersonalComputer} renderMessage={renderMessage} />
+                      <React.Fragment key={`turn:${item.turn.id}`}>
+                        {onOpenPersonalTask && continuationTurnId === item.turn.id &&
+                          <button type="button" className="flex min-h-11 items-center gap-2 text-sm text-secondary" disabled={!canUseRetainedRoomAccess} onClick={onOpenPersonalTask}>
+                            <ListChecks size={16} aria-hidden="true"/>{t('personalTaskDetail')}
+                          </button>}
+                        <PersonalAgentTurn clientId={clientId} transcript={personalChoiceMessages} busy={room?.codeAgentStatus==='running'} onChoice={onSendPersonalChoice} onOpenWorkspace={onOpenPersonalWorkspace} canInteract={canUseRetainedRoomAccess} turn={item.turn} messages={item.messages} desktopSteps={desktopSteps.filter(step=>step.turnId===item.turn.id)} liveDesktopStepId={desktopSteps.at(-1)?.id} onOpenComputer={onOpenPersonalComputer} renderMessage={renderMessage} />
+                      </React.Fragment>
                     );
                   }
                   const showTime = startsTimeGroup(previous, item);
@@ -1544,17 +1564,28 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
             <div ref={messagesEndRef} />
           </div>
         </div>
-        {presentation !== 'chat' && pendingQueueMessages.length > 0 && (
+        {presentation !== 'chat' && (continuationStatus || pendingQueueMessages.length > 0) && (
           <div
             data-testid="code-agent-pending-queue"
             className="z-20 flex max-h-[40%] flex-shrink-0 flex-col gap-2 overflow-y-auto bg-background/95 px-3 pb-2 pt-3 backdrop-blur"
           >
-            {presentation==='personal-agent' && <p className="text-[11px] text-default-500">{t('personalQueueUpNext')}</p>}
+            {presentation === 'personal-agent' && <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-default-500">
+              {pendingQueueMessages.length > 0 && <span>{t('personalQueueUpNext')}</span>}
+              {continuationStatus && <span role="status" className="text-secondary">{t(continuationStatus)}</span>}
+            </div>}
             {pendingQueueMessages.map(message => {
-              if(presentation === 'personal-agent')return <div key={message.id} className="flex items-center gap-2" data-testid="personal-pending-message">
-              <p className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-default-500">{message.content.startsWith(jevActionPrefix) ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages)) : message.content}</p>
-              <button type="button" className="p-2 text-default-500" aria-label={t('personalQueueRemove',{message:message.content})} disabled={!canUseRetainedRoomAccess || roomPermissions?.canPost!==true || message.clientId!==clientId || message.codeAgentQueuedInput?.state!=='queued'} onClick={()=>void handleCancelQueuedMessage(message.id)}><Icon icon="lucide:x" width={16}/></button>
-            </div>;
+              if (presentation === 'personal-agent') {
+                const text = message.content.startsWith(jevActionPrefix)
+                  ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages)) : message.content;
+                return <div key={message.id} className="flex items-center gap-2" data-testid="personal-pending-message">
+                  <p className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-default-500">{text}</p>
+                  <button type="button" className="grid size-11 shrink-0 place-items-center rounded-lg text-default-500 hover:bg-content2 disabled:opacity-50"
+                    aria-label={t('personalQueueRemove',{message:text})} onClick={()=>void handleCancelQueuedMessage(message.id)}
+                    disabled={!canUseRetainedRoomAccess || !roomPermissions?.canPost || message.clientId!==clientId || message.codeAgentQueuedInput?.state!=='queued'}>
+                    <X size={16} aria-hidden="true"/>
+                  </button>
+                </div>;
+              }
               return (
               <MessageItem
                 key={`pending:${message.id}`}

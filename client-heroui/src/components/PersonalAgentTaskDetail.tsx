@@ -40,10 +40,10 @@ import type {RoomAgentTurn} from '../utils/types';
 type Answer = NonNullable<PersonalAgentInputRequest['answer']>;
 interface SubmitInput { (request:PersonalAgentInputRequest,answer:Answer):Promise<void> }
 
-function AnswerSummary({answer, draft = false}: {answer: Answer; draft?: boolean}) {
+function AnswerSummary({answer, draft = false, question}: {answer: Answer; draft?: boolean; question?: string}) {
   const {t}=useTranslation();
   return <div data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'} className="select-text space-y-1 whitespace-pre-wrap rounded-xl bg-content1 p-3 text-sm">
-    <h4 className="font-medium">{t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>
+    <h4 className="font-medium">{question || t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>
     {answer.text && <p>{answer.text}</p>}
     {!!Object.keys(answer.fields).length && <dl>{Object.entries(answer.fields).map(([name,value])=>
       <div key={name} className="mt-1"><dt className="text-xs text-default-500">{name}</dt>
@@ -323,15 +323,21 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
   // leaves the latest page. Only drafts for this open account and task survive.
   const retained = new Map(draftRequests.map(request=>[request.id,request]));
   const requests: PersonalAgentInputRequest[] = [];
+  const savedAnswers: React.ReactNode[] = [];
   for (const request of detail?.requests ?? []) {
     if (active.has(request.id) || retained.has(request.id) || (request.id === requestId && request.answeredAt)) {
       requests.push(request);
       retained.delete(request.id);
+    } else if (!requestId && request.answeredAt && request.answer) {
+      savedAnswers.push(<AnswerSummary key={request.id} question={request.question} answer={request.answer}/>);
     }
   }
   requests.push(...retained.values());
-  const prompt = detail?.task?.prompt || messages.find(message => message.messageType === 'text' &&
-    (!requestId || message.turnId === selected?.turnId))?.content;
+  const prompt = detail?.task?.prompt || messages.find(message => {
+    const queued = message.codeAgentQueuedInput;
+    if (queued?.personalAgentContinuation || (latestTurn && queued && queued.state !== 'started')) return false;
+    return message.messageType === 'text' && (!requestId || message.turnId === selected?.turnId);
+  })?.content;
   const answer: SubmitInput = async (request, value) => {
     try {
       await onSubmit(request, value);
@@ -363,6 +369,10 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
         {currentActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={status==='error' || cancelled}
           onReview={canContinue && !readError && !requestId ? setReview : undefined}/>)}
       </section>}
+      {savedAnswers.length>0 && <details className="space-y-2 [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer py-2 text-sm">{t('personalTaskSavedAnswer')} ({savedAnswers.length})</summary>
+        {savedAnswers}
+      </details>}
       {previousActions.length>0 && <details className="space-y-2">
         <summary className="cursor-pointer py-2 text-sm text-default-500">{t('personalTaskPreviousReceipts')} ({previousActions.length})</summary>
         {previousActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={false}/>)}
