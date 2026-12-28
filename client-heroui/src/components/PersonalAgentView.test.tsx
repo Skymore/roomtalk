@@ -310,6 +310,7 @@ describe('PersonalAgentView', () => {
     await screen.findByText('Muse');fireEvent.click(screen.getByRole('button',{name:'personalAgentConversations'}));
     await screen.findByTestId('personal-agent-chat-card');
     fireEvent.click(within(screen.getByTestId('personal-agent-chat-card')).getByText('personalAgentRenameChat'));
+    expect(within(screen.getByTestId('personal-agent-chat-card')).queryByText('personalAgentArchiveChat')).toBeNull();
     fireEvent.change(screen.getByLabelText('personalAgentConversationName'), { target: { value: 'Summer trip' } });
     fireEvent.click(screen.getByRole('button',{name:'personalAgentSaveName'}));
     await screen.findByText('Summer trip');

@@ -6,8 +6,13 @@ import { createRequire } from 'node:module';
 import { openRoomsPage, resetE2EData, seedClient, serverURL, uniqueName } from './helpers';
 import type { Message, Room } from '../src/utils/types';
 
-test.beforeEach(async ({ request }) => {
+test.beforeEach(async ({ request, page }) => {
   await resetE2EData(request);
+  // Keep the fake CLI login local without suppressing other windows under test.
+  await page.addInitScript(() => {
+    const open = window.open.bind(window);
+    window.open = (url, ...args) => String(url) === 'https://auth.openai.com/codex/device' ? null : open(url, ...args);
+  });
   const stateDir = path.join('/tmp', `roomtalk-codex-ui-e2e-${process.env.E2E_SERVER_PORT || '3332'}`);
   rmSync(stateDir, { recursive: true, force: true });
   mkdirSync(stateDir, { recursive: true });
@@ -54,8 +59,14 @@ const createSideChat=async(page:Page,name:string)=>{
   await openThreads(page);
   const row=page.getByTestId('personal-agent-chat-card').filter({hasText:'Side chat'}).first();
   await openConversationActions(row);
-  await page.getByRole('menuitem',{name:'Rename',exact:true}).click();await page.getByLabel('Conversation name',{exact:true}).fill(name);
-  await page.getByRole('button',{name:'Save name',exact:true}).click();await page.getByTestId('personal-agent-chat-card').filter({hasText:name}).getByRole('button').first().click();
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+  const field = page.getByLabel('Conversation name', { exact: true });
+  await expect(field).toBeFocused();
+  await field.fill(name);
+  await expect(field).toHaveValue(name);
+  await page.getByRole('button', { name: 'Save name', exact: true }).click();
+  await expect(field).toHaveCount(0);
+  await page.getByRole('button', { name: 'Open conversation: ' + name, exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 };
 
@@ -183,7 +194,6 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
 test('accepts an edited sourced suggestion exactly once and preserves dismissed decisions', async ({ page, context, request }, testInfo) => {
   test.setTimeout(90_000);
   const clientId = await seedClient(context, uniqueName('idea-owner'));
-  await page.addInitScript(() => { window.open = () => null; });
   await openRoomsPage(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
   await page.getByLabel('User ID password', { exact: true }).first().fill('Personal-ideas-test-2026');
@@ -243,7 +253,6 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   test.setTimeout(120_000);
   const clientId = await seedClient(context, uniqueName('personal-owner'));
   console.log(`Personal agent UI fixture owner: ${clientId}`);
-  await page.addInitScript(() => { window.open = () => null; });
   await openRoomsPage(page);
 
   // Provision a real password account through RoomTalk's existing settings UI.
@@ -643,7 +652,6 @@ test('inspects and corrects source memory inline, preserves conflicting drafts, 
 test('replays private plan, document and interactive web cards and downloads persisted files', async ({ page, context, request }) => {
   test.setTimeout(120_000);
   const clientId = await seedClient(context, uniqueName('result-owner'));
-  await page.addInitScript(() => { window.open = () => null; });
   await openRoomsPage(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
   await page.getByLabel('User ID password', { exact: true }).first().fill('Personal-result-test-2026');
@@ -749,7 +757,6 @@ test('shares a real browser with user takeover, sourced replay and restored logi
   const url = `http://127.0.0.1:${address.port}/`;
   try {
     const clientId = await seedClient(context, uniqueName('browser-owner'));
-    await page.addInitScript(() => { window.open = () => null; });
     await openRoomsPage(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
     await page.getByLabel('User ID password', { exact: true }).first().fill('Personal-browser-test-2026');
@@ -1160,7 +1167,6 @@ test('resumes a persisted PDF input request and replays a real computed finance 
   form.createCheckBox('Confirmed').addToPage(sheet,{x:40,y:350,width:20,height:20});
   const bytes=Buffer.from(await document.save());
   const clientId=await seedClient(context,uniqueName('task-input-owner'));
-  await page.addInitScript(()=>{window.open=()=>null;});
   await openRoomsPage(page);await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Task-input-ui-2026');await page.getByRole('button',{name:'Set password',exact:true}).click();
   await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
@@ -1482,6 +1488,7 @@ test('opens source mail and memory cards from the personal chat with explicit to
   await page.getByLabel('User ID password',{exact:true}).first().fill('Personal-inline-test-2026');await page.getByRole('button',{name:'Set password',exact:true}).click();await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Connect Codex',exact:true}).click();await expect(page.getByText('Connected',{exact:true}).first()).toBeVisible({timeout:15000});
   const token=(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!;
+  expect(context.pages()).toHaveLength(1);
   await openPersonalAgent(page);await createSideChat(page,'Source inline cards');await page.setViewportSize({width:390,height:844});
   const roomId=await page.evaluate(()=>JSON.parse(localStorage.getItem('roomtalk_current_room')!).id as string);
   await page.getByTestId('message-editor').fill('Read my selected thread and research public sources.');await page.getByRole('button',{name:'Send message',exact:true}).click();
@@ -1550,7 +1557,6 @@ test('opens source mail and memory cards from the personal chat with explicit to
 test('resumes an unanswered main chat question from Updates with no task notification', async ({ page, context, request }) => {
   test.setTimeout(90000);
   const clientId = await seedClient(context, uniqueName('pending-question'));
-  await page.addInitScript(() => { window.open = () => null; });
   await openRoomsPage(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
   await page.getByLabel('User ID password', { exact: true }).first().fill('Pending-question-2026');
@@ -1784,7 +1790,6 @@ test.describe('personal updates across devices', () => {
 
   const prepare = async (page: Page) => {
     const clientId = await seedClient(page.context(), uniqueName('personal-updates'));
-    await page.addInitScript(() => { window.open = () => null; });
     await openRoomsPage(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
     await page.getByLabel('User ID password', { exact: true }).first().fill('Personal-updates-2026');

@@ -86,10 +86,11 @@ export const PersonalAgentChats:React.FC<PersonalAgentChatsProps>=({clientId,roo
             <span className="truncate">{room.name}</span>
             {room.id===selectedRoomId && <Check size={16} aria-hidden="true" className="ml-auto shrink-0 text-secondary"/>}
           </button>
-          <Dropdown placement="bottom-end"><DropdownTrigger><Button isIconOnly variant="light" className="mr-1 h-11 min-w-11" aria-label={`${t('personalAgentChatActions')}: ${room.name}`} isDisabled={busy}><Ellipsis size={18} aria-hidden="true"/></Button></DropdownTrigger><DropdownMenu aria-label={t('personalAgentChatActions')}>
+          {/* Release the menu's focus scope before the rename field takes focus. */}
+          {editing!==room.id && <Dropdown placement="bottom-end"><DropdownTrigger><Button isIconOnly variant="light" className="mr-1 h-11 min-w-11" aria-label={`${t('personalAgentChatActions')}: ${room.name}`} isDisabled={busy}><Ellipsis size={18} aria-hidden="true"/></Button></DropdownTrigger><DropdownMenu aria-label={t('personalAgentChatActions')}>
             <DropdownItem key="rename" startContent={<Pencil size={16} aria-hidden="true"/>} onPress={()=>{setEditing(room.id);setName(room.name);}}>{t('personalAgentRenameChat')}</DropdownItem>
             <DropdownItem key="archive" startContent={archived?<ArchiveRestore size={16} aria-hidden="true"/>:<Archive size={16} aria-hidden="true"/>} onPress={()=>{void mutate(async()=>{const {room:updated}=await updatePersonalAgentThread(clientId,room.id,{archived:!room.personalAgentArchivedAt});onRoomUpdated(updated);showSuccess(t(updated.personalAgentArchivedAt?'personalAgentConversationArchived':'personalAgentConversationRestored'));});}}>{t(archived?'personalAgentRestoreChat':'personalAgentArchiveChat')}</DropdownItem>
-          </DropdownMenu></Dropdown>
+          </DropdownMenu></Dropdown>}
         </div>
         {editing===room.id && <form className="space-y-2 px-3 pb-3" onSubmit={event=>{event.preventDefault();if(!name.trim() || busy)return;void mutate(async()=>{const {room:updated}=await updatePersonalAgentThread(clientId,room.id,{name:name.trim()});onRoomUpdated(updated);showSuccess(t('personalAgentConversationRenamed'));});}}>
           <Input autoFocus variant="flat" labelPlacement="outside" label={t('personalAgentConversationName')} value={name} onValueChange={setName} maxLength={100}/>
