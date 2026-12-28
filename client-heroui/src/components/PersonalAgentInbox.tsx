@@ -30,6 +30,8 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
   const [total, setTotal] = React.useState(0);
   const [items, setItems] = React.useState<PersonalAgentPendingItem[]>([]);
   const [selected, setSelected] = React.useState<PersonalAgentPendingItem>();
+  const dialog = React.useRef<HTMLElement>(null);
+  const trigger = React.useRef<HTMLButtonElement | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const version = React.useRef(0);
@@ -110,6 +112,15 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
     };
   }, [clientId, load, open, revision]);
 
+  React.useEffect(() => {
+    // HeroUI restores the original trigger unless the answered item disappeared.
+    if (!open || selected || !trigger.current || trigger.current.isConnected) return;
+    trigger.current = null;
+    const inbox = dialog.current;
+    if (!inbox || inbox.closest('[aria-hidden="true"]') || document.activeElement !== document.body) return;
+    (inbox.querySelector<HTMLButtonElement>('button[data-item-id]') || inbox).focus();
+  }, [items, selected, open]);
+
   const closeDetail = () => {
     setSelected(undefined);
     void load();
@@ -119,6 +130,7 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
     onChange();
   };
   const close = () => {
+    trigger.current = null;
     setOpen(false);
     setSelected(undefined);
     setItems([]);
@@ -133,7 +145,7 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
       </Button>
       {(unread > 0 || total > 0) && <span aria-hidden="true" className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}
     </div>
-    <Modal isOpen={open} onClose={close} scrollBehavior="inside">
+    <Modal ref={dialog} isOpen={open} onClose={close} scrollBehavior="inside">
       <ModalContent className="personal-agent-theme">
         <ModalHeader>{t('personalUpdates')}</ModalHeader>
         <ModalBody className="gap-5 pb-6">
@@ -147,7 +159,7 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
               const title = item.title.trim() || label;
               return <button key={itemKey(item)} type="button" data-testid="personal-pending-item" data-kind={item.kind} data-item-id={item.id}
                 className="flex w-full items-center gap-2 rounded-2xl bg-content2 p-3 text-left hover:bg-default-200"
-                onClick={() => setSelected(item)}>
+                onClick={event => { trigger.current = event.currentTarget; setSelected(item); }}>
                 <span className="min-w-0 flex-1 space-y-1">
                   {title !== label && <span className="block text-xs text-default-500">{label}</span>}
                   <span className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere]">{title}</span>

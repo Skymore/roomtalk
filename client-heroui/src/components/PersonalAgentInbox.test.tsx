@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PersonalAgentPendingItem, PersonalAgentTaskDetail, PersonalGoogleAction } from '../utils/personalAgent';
 import { PersonalAgentInbox } from './PersonalAgentInbox';
@@ -47,6 +48,18 @@ const mount = () => {
   render(<PersonalAgentInbox clientId="owner" rooms={[]} {...callbacks}/>);
   const bell = screen.getByRole('button',{name:'personalUpdates'});
   return {...callbacks, bell};
+};
+
+const openQuestion = async () => {
+  const view = mount();
+  view.bell.focus();
+  fireEvent.click(view.bell);
+  const trigger = (await screen.findByText(input.title)).closest('button')!;
+  trigger.focus();
+  fireEvent.click(trigger);
+  await screen.findByLabelText('personalTaskAnswer');
+  await waitFor(()=>expect(document.activeElement === screen.getByRole('dialog')).toBe(true));
+  return view;
 };
 
 describe('Personal Agent pending items', () => {
@@ -219,9 +232,10 @@ describe('Personal Agent pending items', () => {
 
   it('keeps the open question when its inbox item disappears, showing an identical answer just once', async () => {
     api.readPersonalAgentPending.mockResolvedValue(list(input));
-    fireEvent.click(mount().bell);
-    fireEvent.click(await screen.findByText(input.title));
-    fireEvent.change(await screen.findByLabelText('personalTaskAnswer'),{target:{value:'South branch'}});
+    await openQuestion();
+    const field=screen.getByLabelText('personalTaskAnswer');
+    field.focus();
+    fireEvent.change(field,{target:{value:'South branch'}});
     const answered=task(true);
     answered.requests[1].answer={text:'South branch',fields:{}};
     api.readPersonalAgentTask.mockResolvedValue(answered);
@@ -232,6 +246,9 @@ describe('Personal Agent pending items', () => {
     expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
     expect(screen.queryByTestId('personal-pending-item')).toBeNull();
     expect(api.answerPersonalAgentTaskInput).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!,{key:'Escape'});
+    await waitFor(()=>expect(screen.getByText('personalNotificationCaughtUp').closest('[role="dialog"]')?.contains(document.activeElement)).toBe(true));
   });
 
   it('renders a newly created review immediately and checks its current decision after a remote update', async()=>{
@@ -251,9 +268,7 @@ describe('Personal Agent pending items', () => {
   it('resolves the selected question in a running main chat and returns to the other question',async()=>{
     const other = {...input,id:'other',title:'Which day?'};
     api.readPersonalAgentPending.mockResolvedValue(list(other,input));
-    const {bell,onChange,onTask} = mount();
-    fireEvent.click(bell);
-    fireEvent.click(await screen.findByText(input.title));
+    const {bell,onChange,onTask} = await openQuestion();
     expect(await screen.findByRole('heading',{name:'Which library should I visit?'})).toBeTruthy();
     expect(api.readPersonalAgentTask).toHaveBeenCalledWith('owner','main',undefined,'question');
     expect(screen.queryByRole('heading',{name:other.title})).toBeNull();
@@ -265,17 +280,22 @@ describe('Personal Agent pending items', () => {
     expect((field as HTMLTextAreaElement).value).toBe('North branch');
     api.readPersonalAgentTask.mockResolvedValue(task(true));
     api.readPersonalAgentPending.mockResolvedValue(list(other));
-    fireEvent.click(screen.getByRole('button',{name:'personalTaskContinue'}));
+    const submit=screen.getByRole('button',{name:'personalTaskContinue'});
+    submit.focus();
+    fireEvent.click(submit);
     await screen.findByText('personalPendingAnswered');
     await waitFor(()=>expect(screen.queryByText('Which library should I visit?')).toBeNull());
     expect(api.answerPersonalAgentTaskInput).toHaveBeenCalledWith('owner','main','question',{text:'North branch',fields:{}});
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onTask).not.toHaveBeenCalled();
     expect(api.markPersonalAgentNotificationRead).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'Close'}));
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!,{key:'Escape'});
     await waitFor(()=>expect(screen.queryByText('personalPendingAnswered')).toBeNull());
-    expect(screen.getByText(other.title)).toBeTruthy();
+    await waitFor(()=>expect(document.activeElement === screen.getByText(other.title).closest('button')).toBe(true));
     expect(screen.queryByText(input.title)).toBeNull();
+    fireEvent.keyDown(document.activeElement!,{key:'Escape'});
+    await waitFor(()=>expect(document.activeElement === bell).toBe(true));
   });
 
   it('keeps an independent review visible without notifications and loads the exact action before deciding',async()=>{
@@ -350,14 +370,15 @@ describe('Personal Agent pending items', () => {
 
   it('disables the open answer while returning online and drops a cancelled question', async () => {
     api.readPersonalAgentPending.mockResolvedValue(list(input));
-    fireEvent.click(mount().bell);
-    fireEvent.click(await screen.findByText(input.title));
+    await openQuestion();
     const button = await screen.findByRole('button',{name:'personalTaskContinue'});
     let finish!: (detail:PersonalAgentTaskDetail)=>void;
     api.readPersonalAgentTask.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
     api.readPersonalAgentPending.mockResolvedValue(list());
+    button.focus();
     fireEvent(document,new Event('visibilitychange'));
     expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(document.activeElement === screen.getByRole('dialog')).toBe(true);
     const cancelled = task();
     cancelled.room.personalAgentTaskStatus = 'cancelled';
     await act(async()=>finish(cancelled));
@@ -423,7 +444,37 @@ describe('Personal Agent pending items', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it.each([false,true])('limits a delayed notification receipt to the current choice (switch=%s)', async switchToQuestion=>{
+  it('returns to the bell after opening the full task from a notification', async()=>{
+    const notice={id:'earlier',roomId:'main',title:'Earlier update',body:'Done',createdAt:time};
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],unread:1,total:1});
+    let reply!: ()=>void;
+    api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{
+      reply=()=>resolve({notification:{...notice,readAt:time}});
+    }));
+    function InboxWithTask(){
+      const [id,setId]=useState<string>();
+      return <>
+        <PersonalAgentInbox clientId="owner" rooms={[task().room]} onChange={vi.fn()} onTask={setId} showError={vi.fn()}/>
+        {id && <PersonalAgentTaskDetailView clientId="owner" roomId={id} isOpen onClose={()=>setId(undefined)} onSubmit={vi.fn()}/>}
+      </>;
+    }
+    render(<InboxWithTask/>);
+    const bell=screen.getByRole('button',{name:'personalUpdates'});
+    bell.focus();
+    fireEvent.click(bell);
+    const trigger=await screen.findByRole('button',{name:'personalUpdateViewTask'});
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(document.activeElement === screen.getByRole('dialog')).toBe(true);
+    await act(async()=>reply());
+    await screen.findByText('Main chat');
+    await waitFor(()=>expect(screen.queryByText(notice.title)).toBeNull());
+    expect(screen.getAllByLabelText('personalTaskAnswer')).toHaveLength(2);
+    fireEvent.keyDown(document.activeElement!,{key:'Escape'});
+    await waitFor(()=>expect(document.activeElement === bell).toBe(true));
+  });
+
+  it.each(['stay','touch','focus','answer','dismiss'])('limits a delayed notification receipt to the current choice (%s)', async choice=>{
     const notice={id:'earlier',roomId:'older-room',title:'Earlier update',body:'Done',createdAt:time};
     let reply!: (value: unknown)=>void;
     api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{reply=resolve;}));
@@ -433,17 +484,25 @@ describe('Personal Agent pending items', () => {
     render(<PersonalAgentInbox clientId="owner" rooms={[{...task().room,id:notice.roomId}]}
       onChange={vi.fn()} onTask={onTask} showError={vi.fn()}/>);
     fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
-    fireEvent.click(await screen.findByRole('button',{name:'personalUpdateViewTask'}));
-    if(switchToQuestion){
+    const trigger=await screen.findByRole('button',{name:'personalUpdateViewTask'});
+    const question=screen.getByTestId('personal-pending-item');
+    // A touch press need not transfer focus to the pressed button.
+    if(choice==='touch')question.focus();
+    else trigger.focus();
+    fireEvent.click(trigger);
+    if(choice==='dismiss')fireEvent.keyDown(document.activeElement!,{key:'Escape'});
+    if(choice==='focus'||choice==='answer')question.focus();
+    if(choice==='answer'){
       fireEvent.click(await screen.findByText(input.title));
       fireEvent.change(await screen.findByLabelText('personalTaskAnswer'),{target:{value:'Unsent city'}});
     }
     await act(async()=>{reply({notification:{...notice,readAt:time}});});
     expect(api.markPersonalAgentNotificationRead).toHaveBeenCalledTimes(1);
-    if(!switchToQuestion)expect(onTask).toHaveBeenCalledWith('older-room');
+    if(choice==='stay'||choice==='touch')expect(onTask).toHaveBeenCalledWith('older-room');
     else {
       expect(onTask).not.toHaveBeenCalled();
-      expect(screen.getByDisplayValue('Unsent city')).toBeTruthy();
+      if(choice==='focus')expect(document.activeElement === question).toBe(true);
+      if(choice==='answer')expect(screen.getByDisplayValue('Unsent city')).toBeTruthy();
     }
   });
 

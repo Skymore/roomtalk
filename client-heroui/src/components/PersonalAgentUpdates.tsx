@@ -88,8 +88,13 @@ export const PersonalAgentUpdates: React.FC<{
     const unsubscribe=subscribePersonalAgentUpdates(clientId,visible);
     return()=>{version.current += 1;window.clearInterval(timer);unsubscribe();};
   },[clientId,enabled,refresh]);
-  const markRead=async(notice:PersonalAgentNotification)=>{
+  const markRead=async(notice:PersonalAgentNotification,button:Element)=>{
     if(pendingRead.current)return false;
+    // Reading disables the button. Keep keyboard navigation and the task's
+    // return target in this dialog, including when a tap didn't focus the button.
+    const dialog=mode==='list' ? button.closest<HTMLElement>('[role="dialog"]') : null;
+    dialog?.focus({preventScroll:true});
+    const focus=document.activeElement;
     if(notice.readAt)return true;
     const pending={id:notice.id,remaining:Math.max(0,unread-1),navigate:true};
     pendingRead.current=pending;
@@ -99,7 +104,9 @@ export const PersonalAgentUpdates: React.FC<{
       setUpdates(previous=>mode==='banner' ? previous.filter(item=>item.id!==notice.id) : previous.map(item=>item.id===notice.id ? saved.notification : item));
       setUnread(pending.remaining);
       onUnreadChange(pending.remaining);
-      return pending.navigate;
+      // HeroUI keeps the closed inbox mounted during its exit animation.
+      return pending.navigate && (!dialog || (dialog.hasAttribute('data-open') &&
+        document.activeElement===focus && !dialog.closest('[aria-hidden="true"]')));
     }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));return false;}finally{pendingRead.current=undefined;if(live.current)setBusy(undefined)}
   };
   if(!enabled||(mode==='banner'&&!updates.length))return null;
@@ -116,7 +123,7 @@ export const PersonalAgentUpdates: React.FC<{
       <div className="flex items-start justify-between gap-3"><h4 className="break-words font-semibold">{notice.title}</h4>{!notice.readAt && <span className="shrink-0 rounded-full bg-content1/60 px-2 py-1 text-xs dark:bg-black/20">{t('personalNotificationNew')}</span>}</div>
       <p className="whitespace-pre-wrap break-words text-sm text-default-500">{notice.body}</p>
       <time className="block text-xs text-default-500">{new Date(notice.createdAt).toLocaleString()}</time>
-      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy || (notice.readAt && !room))} onPress={()=>{void markRead(notice).then(navigate=>{if(navigate && room)onRoomSelect?.(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
+      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy || (notice.readAt && !room))} onPress={event=>{void markRead(notice,event.target).then(navigate=>{if(navigate && room)onRoomSelect?.(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
         {mode==='banner'&&unread>1&&<Button size="sm" variant="light" onPress={onOpenUpdates}>{t('personalUpdateMore',{count:unread-1})}</Button>}
       </div>
     </article>})}

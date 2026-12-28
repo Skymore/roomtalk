@@ -32,6 +32,7 @@ import {
   savePersonalAgentMemory, type PersonalAgentMemory as Memory,
 } from '../utils/personalAgent';
 import { getRoomById } from '../utils/socket';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 import type { Room } from '../utils/types';
 
 interface MemoryProps {
@@ -48,6 +49,41 @@ const firstLine = (content: string) => content.trim().split('\n', 1)[0].slice(0,
 const ownsRoom = (room: Room, clientId: string) => room.personalAgentOwnerId === clientId && room.creatorId === clientId;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+interface MemoryWindow { entries: Memory[]; total: number }
+const emptyWindow: MemoryWindow = {entries:[], total:0};
+type ReadMode = 'initial' | 'refresh' | 'more';
+
+async function readWindow(clientId: string, search: string, memoryId: string | undefined, previous: MemoryWindow,
+  more: boolean, active: () => boolean) {
+  if (memoryId) {
+    const found = await readPersonalAgentMemory(clientId, memoryId);
+    return found ? {entries:[found], total:1} : emptyWindow;
+  }
+  const target = previous.entries.length + (more ? 50 : 0);
+  let entries = more ? [...previous.entries] : [];
+  const seen = new Set(entries.map(item=>item.id));
+  let total = previous.total;
+  let restarted = false;
+  do {
+    const page = await readPersonalAgentMemories(clientId, search, entries.length);
+    if (!active()) return;
+    // Offsets refer to the current ordering. Re-read the prefix if the
+    // boundary shifted instead of silently accepting a gap or a duplicate.
+    if ((!page.memories.length && page.total) ||
+      (entries.length && (page.total !== total || page.memories.some(row => seen.has(row.id))))) {
+      if (restarted) return;
+      restarted = true;
+      entries = [];
+      seen.clear();
+      continue;
+    }
+    entries.push(...page.memories);
+    page.memories.forEach(row => seen.add(row.id));
+    total = page.total;
+    if (!page.memories.length || entries.length >= total || entries.length >= target) return {entries,total};
+  } while (active());
+}
+
 function MemoryText({entry}: {entry: Memory}) {
   return <>
     {entry.title !== firstLine(entry.content) && <h4 className="text-sm font-medium">{entry.title}</h4>}
@@ -55,17 +91,24 @@ function MemoryText({entry}: {entry: Memory}) {
   </>;
 }
 
-function Correction({entry, busy, changed, onSave, onCancel}: {
-  entry: Memory; busy: boolean; changed: boolean; onSave: (text:string) => void; onCancel: () => void;
+type CorrectionDraft = Pick<Memory,'title'|'content'>;
+function Correction({entry, busy, changed, focusTitle, onSave, onCancel}: {
+  entry: Memory; busy: boolean; changed: boolean; focusTitle: boolean;
+  onSave: (draft: CorrectionDraft) => void; onCancel: () => void;
 }) {
   const {t} = useTranslation();
   const [text, setText] = React.useState(entry.content);
+  // Old records carry no title origin. Only treat a matching first line as automatic.
+  const [title, setTitle] = React.useState(entry.title === firstLine(entry.content) ? '' : entry.title);
   return <>
+    <Input variant="bordered" labelPlacement="outside" autoFocus={focusTitle}
+      label={t('personalMemoryTitle')} description={t('personalMemoryTitleHint')}
+      value={title} onValueChange={setTitle} placeholder={firstLine(text)} isReadOnly={busy || changed} maxLength={200}/>
     <Textarea variant="bordered" labelPlacement="outside" label={t('personalAgentMemory')}
       value={text} onValueChange={setText} isReadOnly={busy || changed} maxLength={8000}/>
     <div className="flex flex-wrap gap-2">
       {!changed && <Button size="sm" variant="light" isLoading={busy} isDisabled={!text.trim()}
-        onPress={() => onSave(text.trim())}>{t('personalMemorySaveCorrection')}</Button>}
+        onPress={() => onSave({title: title.trim() || firstLine(text), content:text.trim()})}>{t('personalMemorySaveCorrection')}</Button>}
       <Button size="sm" variant="light" isDisabled={busy} onPress={onCancel}>{t('cancel')}</Button>
     </div>
   </>;
@@ -77,12 +120,16 @@ export const PersonalAgentMemory = (props: MemoryProps) =>
 function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, showError, showSuccess}: MemoryProps) {
   const {t,i18n} = useTranslation();
   const [query, setQuery] = React.useState('');
-  const [entries, setEntries] = React.useState<Memory[]>([]);
-  const [nextOffset, setNextOffset] = React.useState<number>();
+  const [{entries,total}, setWindow] = React.useState(emptyWindow);
+  const sync = React.useRef({page:emptyWindow, paused:false, reading:0, pending:undefined as ReadMode | undefined}).current;
   const [loading, setLoading] = React.useState(true);
-  const [loadError, setLoadError] = React.useState('');
+  const [loadError, setLoadError] = React.useState<{message?:string; denied?:boolean; mode:ReadMode}>();
   const [text, setText] = React.useState('');
   const [editingId, setEditingId] = React.useState<string>();
+  const [keyboardTarget, setKeyboardTarget] = React.useState<string>();
+  const editButton = React.useRef<HTMLButtonElement>(null);
+  const searchInput = React.useRef<HTMLInputElement>(null);
+  const showAllButton = React.useRef<HTMLButtonElement>(null);
   const [conflict, setConflict] = React.useState<{id:string; latest:Memory | null}>();
   const [error, setError] = React.useState<{id:string; message:string}>();
   const [busy, setBusy] = React.useState(false);
@@ -95,46 +142,97 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
   const dates = React.useMemo(() => new Intl.DateTimeFormat(i18n.language, {dateStyle:'medium', timeStyle:'short'}), [i18n.language]);
   const sources = React.useMemo(() => new Map(rooms.filter(room => ownsRoom(room, clientId)).map(room => [room.id, room])), [rooms,clientId]);
 
-  const load = React.useCallback(async (offset = 0) => {
-    const version = ++generation.current;
-    setLoading(true);
-    setLoadError('');
-    if (!offset) setNextOffset(undefined);
-    try {
-      if (memoryId) {
-        const found = await readPersonalAgentMemory(clientId, memoryId);
-        if (current(version)) setEntries(found ? [found] : []);
-      } else {
-        const {memories, total} = await readPersonalAgentMemories(clientId, search, offset);
-        if (!current(version)) return;
-        setEntries(previous => offset
-          ? [...new Map([...previous, ...memories].map(item => [item.id, item])).values()]
-          : memories);
-        // A new item between reads can move a row onto both pages.
-        const end = offset + memories.length;
-        setNextOffset(memories.length && end < total ? end : undefined);
-      }
-    } catch (failure) {
-      if (current(version)) setLoadError(message(failure));
-    } finally {
-      if (current(version)) setLoading(false);
+  const publish = React.useCallback((page: MemoryWindow) => {
+    sync.page = page;
+    setWindow(page);
+  }, [sync]);
+
+  const denied = React.useCallback((failure: unknown) => {
+    if (![401,403,404].includes((failure as {status?:number})?.status ?? 0)) return false;
+    generation.current++;
+    sync.pending = undefined;
+    publish(emptyWindow);
+    setText('');
+    setEditingId(undefined);
+    setConflict(undefined);
+    setOpening(undefined);
+    setError(undefined);
+    setLoadError({denied:true,mode:'initial'});
+    return true;
+  }, [publish,sync]);
+
+  const load = React.useCallback(async (mode:ReadMode = 'initial'):Promise<void> => {
+    if (document.hidden) return;
+    if (mode !== 'refresh') setLoading(true);
+    if (sync.paused || sync.reading) {
+      // A user requesting another page should not lose it to a refresh hint.
+      if (sync.pending !== 'more') sync.pending = mode;
+      return;
     }
-  }, [clientId, current, memoryId, search]);
+    const version = ++generation.current;
+    sync.pending = undefined;
+    sync.reading = version;
+    const active = () => current(version) && !document.hidden;
+    try {
+      const page = await readWindow(clientId,search,memoryId,sync.page,mode==='more',active);
+      if (!active()) return;
+      if (sync.paused) sync.pending = 'refresh';
+      else if (!page) setLoadError({mode});
+      else {publish(page);setLoadError(undefined);}
+    } catch (failure) {
+      if (current(version) && !denied(failure)) setLoadError({message:message(failure),mode});
+    } finally {
+      if (sync.reading === version) {
+        sync.reading = 0;
+        setLoading(false);
+        if (sync.pending && !sync.paused) void load(sync.pending);
+      }
+    }
+  }, [clientId,current,denied,memoryId,publish,search,sync]);
 
   React.useEffect(() => {
-    setEntries([]);
-    setNextOffset(undefined);
+    publish(emptyWindow);
     setError(undefined);
     setOpening(undefined);
     setLoading(true);
-    setLoadError('');
+    setLoadError(undefined);
     const timer = search ? window.setTimeout(() => void load(), 200) : undefined;
     if (!search) void load();
+    const unsubscribe = subscribePersonalAgentUpdates(clientId, () => {
+      window.clearTimeout(timer);
+      return load('refresh');
+    });
     return () => {
       window.clearTimeout(timer);
+      unsubscribe();
+      sync.reading = 0;
+      sync.pending = undefined;
       generation.current += 1;
     };
-  }, [load, search]);
+  }, [clientId,load,publish,search,sync]);
+
+  const editing = Boolean(busy || editingId || conflict);
+  const locked = editing || Boolean(opening);
+  React.useLayoutEffect(() => {
+    sync.paused = locked;
+    if (!locked && sync.pending && !sync.reading) void load(sync.pending);
+  }, [load,locked,sync]);
+
+  React.useLayoutEffect(() => {
+    if (!keyboardTarget || locked || loading || (search && sync.reading)) return;
+    // A correction may stop matching the current filter, or the other device may have removed it.
+    if (document.activeElement === document.body) {
+      (editButton.current ?? searchInput.current ?? showAllButton.current)?.focus();
+    }
+    setKeyboardTarget(undefined);
+  }, [entries, keyboardTarget, loadError, loading, locked, search, sync]);
+
+  const startWrite = () => {
+    // A socket read started before this write cannot replace its response.
+    if (sync.reading) sync.pending = 'refresh';
+    setBusy(true);
+    return ++generation.current;
+  };
 
   const openSource = async (roomId: string) => {
     const version = generation.current;
@@ -153,11 +251,9 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
   };
 
   const replace = (id: string, updated: Memory | null) => {
-    if (updated) setEntries(previous => previous.map(item => item.id === id ? updated : item));
-    else {
-      setEntries(previous => previous.filter(item => item.id !== id));
-      setNextOffset(value => value === undefined ? undefined : Math.max(0, value - 1));
-    }
+    const others = entries.filter(item => item.id !== id);
+    publish(updated ? {entries:[updated,...others],total} : {entries:others,total:total-1});
+    if (search) sync.pending = 'refresh';
   };
 
   const cancel = () => {
@@ -167,29 +263,25 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     setError(undefined);
   };
 
-  const mutate = async (entry: Memory, content?: string) => {
+  const mutate = async (entry: Memory, draft?: CorrectionDraft) => {
     if (busy || conflict) return;
-    const version = generation.current;
-    setBusy(true);
+    const version = startWrite();
     setError(undefined);
     try {
-      if (content === undefined) {
+      if (draft === undefined) {
         await forgetPersonalAgentMemory(clientId,entry);
         if (!current(version)) return;
         replace(entry.id,null);
         showSuccess(t('personalMemoryForgotten'));
       } else {
-        // Older records do not distinguish generated titles from handwritten ones.
-        const title = entry.title === firstLine(entry.content) ? firstLine(content) : entry.title;
-        const {memory} = await savePersonalAgentMemory(clientId,{kind:entry.kind,title,content},entry);
+        const {memory} = await savePersonalAgentMemory(clientId,{kind:entry.kind,...draft},entry);
         if (!current(version)) return;
         replace(entry.id,memory);
         showSuccess(t('personalMemorySaved'));
-        if (search) void load();
       }
       setEditingId(undefined);
     } catch (failure) {
-      if (!current(version)) return;
+      if (!current(version) || denied(failure)) return;
       if (failure instanceof Error && 'status' in failure && failure.status === 409) {
         try {
           const latest = await readPersonalAgentMemory(clientId,entry.id);
@@ -200,7 +292,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
             return;
           }
         } catch (readFailure) {
-          if (current(version)) setError({id:entry.id,message:message(readFailure)});
+          if (current(version) && !denied(readFailure)) setError({id:entry.id,message:message(readFailure)});
           return;
         }
       }
@@ -213,30 +305,26 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
   const remember = async () => {
     const content = text.trim();
     if (busy || !content) return;
-    const version = generation.current;
-    setBusy(true);
+    const version = startWrite();
     try {
       const {memory} = await savePersonalAgentMemory(clientId,{kind:'fact',title:firstLine(content),content});
       if (!current(version)) return;
-      setEntries(previous => [memory,...previous]);
-      setNextOffset(value => value === undefined ? undefined : value + 1);
+      if (search) sync.pending = 'refresh';
+      else publish({entries:[memory,...entries],total:total+1});
       setText('');
-      setQuery('');
       showSuccess(t('personalMemorySaved'));
     } catch (failure) {
-      if (current(version)) showError(message(failure));
+      if (current(version) && !denied(failure)) showError(message(failure));
     } finally {
       setBusy(false);
     }
   };
 
-  const editing = Boolean(busy || editingId || conflict);
-  const locked = editing || Boolean(opening);
   return <section className="space-y-4 rounded-2xl border border-divider bg-content1 p-5 [overflow-wrap:anywhere] sm:p-6" data-testid="personal-memory-library">
     <h3 className="text-base font-semibold">{t('personalAgentMemory')}</h3>
-    {memoryId ? <Button size="sm" variant="flat" isDisabled={editing} onPress={onShowAll}>{t('personalMemoryShowAll')}</Button> : <>
+    {memoryId ? <Button ref={showAllButton} size="sm" variant="flat" isDisabled={editing} onPress={onShowAll}>{t('personalMemoryShowAll')}</Button> : <>
       <p className="text-sm text-default-500">{t('personalMemoryLibraryDescription')}</p>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalMemorySearch')}
+      <Input ref={searchInput} variant="bordered" labelPlacement="outside" label={t('personalMemorySearch')}
         value={query} maxLength={500} isDisabled={editing} onValueChange={setQuery}
         endContent={query && <button type="button" className="px-2" aria-label={t('personalMemoryClearSearch')}
           disabled={editing} onClick={() => setQuery('')}><X size={16} aria-hidden="true"/></button>}/>
@@ -259,7 +347,8 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
           </div>}
           {correcting && <p className="text-xs text-default-500">{t('personalTaskLocalDraft')}</p>}
         </>}
-        {correcting ? <Correction entry={entry} busy={busy} changed={changed} onSave={content => void mutate(entry,content)} onCancel={cancel}/>
+        {correcting ? <Correction entry={entry} busy={busy} changed={changed} focusTitle={keyboardTarget===entry.id}
+          onSave={draft => void mutate(entry,draft)} onCancel={cancel}/>
           : !changed && <MemoryText entry={entry}/>}
         {!changed && <ul className="space-y-1 text-xs text-default-500">
           {provenance.map(({roomId,label,recordedAt},index) => {
@@ -276,8 +365,12 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
         </ul>}
         {!correcting && <div className="flex flex-wrap gap-2">
           {changed ? <Button size="sm" variant="light" isDisabled={busy} onPress={cancel}>{t('cancel')}</Button> : <>
-            <Button size="sm" variant="light" isDisabled={locked || loading}
-              onPress={() => {setError(undefined);setEditingId(entry.id);}}>{t('edit')}</Button>
+            <Button ref={keyboardTarget===entry.id ? editButton : undefined} size="sm" variant="light" isDisabled={locked || loading}
+              onPress={event => {
+                setError(undefined);
+                setKeyboardTarget(event.pointerType === 'keyboard' ? entry.id : undefined);
+                setEditingId(entry.id);
+              }}>{t('edit')}</Button>
             <Button size="sm" variant="light" color="danger" isDisabled={locked || loading} onPress={() => void mutate(entry)}>{t('personalMemoryForget')}</Button>
           </>}
         </div>}
@@ -286,9 +379,9 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     })}
     {loading && <Spinner size="sm" label={t('personalAgentLoading')}/>}
     {loadError ? <div>
-      <p role="alert" className="text-sm text-danger">{loadError}</p>
-      <Button size="sm" variant="light" isDisabled={locked} onPress={() => void load(nextOffset)}>{t('retry')}</Button>
-    </div> : nextOffset !== undefined && <Button variant="light" isDisabled={locked || loading} onPress={() => void load(nextOffset)}>{t('loadMore')}</Button>}
+      <p role="alert" className="text-sm text-danger">{loadError.message || t(loadError.denied ? 'personalPendingUnavailable' : 'personalAgentLoadFailed')}</p>
+      <Button size="sm" variant="light" isDisabled={locked || loading} onPress={() => void load(loadError.mode==='more'?'more':'initial')}>{t('retry')}</Button>
+    </div> : entries.length < total && <Button variant="light" isDisabled={locked || loading} onPress={() => void load('more')}>{t('loadMore')}</Button>}
     {!memoryId && <>
       <Input variant="bordered" labelPlacement="outside" label={t('personalMemoryRememberAboutMe')} value={text}
         onValueChange={setText} isDisabled={busy} placeholder={t('personalMemoryExample')} maxLength={8000}/>

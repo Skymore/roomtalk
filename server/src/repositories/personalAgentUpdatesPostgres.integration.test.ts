@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import express from 'express';
 import { Logger } from '../logger';
+import { registerPersonalAgentContextRoutes } from '../routes/personalAgentContextRoutes';
 import { registerPersonalAgentGoogleContextRoutes } from '../routes/personalAgentGoogleContextRoutes';
 import { registerPersonalAgentRoutes } from '../routes/personalAgentRoutes';
 import { registerPersonalAgentTaskContextRoutes } from '../routes/personalAgentTaskContextRoutes';
@@ -16,6 +17,7 @@ import { PersonalAgentGoogleAuth } from '../services/personalAgentGoogleAuth';
 import { PersonalAgentNotificationService } from '../services/personalAgentNotifications';
 import { PersonalAgentScheduler } from '../services/personalAgentScheduler';
 import { PersonalAgentTaskService } from '../services/personalAgentTasks';
+import type { PersonalAgentMemory } from '../types';
 import { createPostgresPool } from './postgresPool';
 import { PostgresStore } from './postgresStore';
 import { CompositeRoomStore, RealtimeRoomStore } from './store';
@@ -33,9 +35,9 @@ describe('personal agent updates across devices', { skip: !url }, () => {
   const now = new Date().toISOString();
   const notice = (target?: string) => ({ id: 'task:' + randomUUID(), clientId: owner, roomId: target, eventKey: randomUUID(),
     kind: 'task_complete' as const, title: 'Private title', body: 'Private answer', createdAt: now });
-  const request = (path: string, clientId = owner, body?: object) => fetch(origin + '/api/personal-agent/' + path, {
+  const request = (path: string, clientId = owner, body?: object, method = 'POST') => fetch(origin + '/api/personal-agent/' + path, {
     headers: { 'x-client-auth-token': clientId, 'content-type': 'application/json' },
-    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    ...(body ? { method, body: JSON.stringify(body) } : {}),
   });
 
   before(async () => {
@@ -71,6 +73,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     registerPersonalAgentRoutes(app, { store, logger, tasks, google, notifications,
       files: new PersonalAgentFileService(store, {} as MediaObjectStorage, logger),
       getClientId: req => req.header('x-client-auth-token') || null, authorizeClientRequest: async () => true });
+    registerPersonalAgentContextRoutes(app, { store, logger, roomContext: context });
     registerPersonalAgentTaskContextRoutes(app, { store, logger, tasks, roomContext: context });
     registerPersonalAgentGoogleContextRoutes(app, { store, logger, google, roomContext: context });
     server = app.listen(0, '127.0.0.1');
@@ -83,6 +86,96 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     await pool!.query('DELETE FROM rooms WHERE creator_id=ANY($1::text[])', [[owner, other]]);
     await pool!.query('DELETE FROM accounts WHERE id=ANY($1::text[])', [[owner, other]]);
     await pool!.end?.();
+  });
+
+  it('signals only committed memory and profile changes from the UI, never reads or conflicting revisions', async () => {
+    const check = () => assert.deepEqual(signals.splice(0), [[owner]]);
+    const note = { kind: 'fact', title: 'Address', content: 'Private address' };
+    const created = await request('memories', owner, note);
+    assert.equal(created.status, 201);
+    check();
+    const {memory:first} = await created.json() as {memory:PersonalAgentMemory};
+    const path = 'memories/' + first.id;
+    assert.equal((await request('memories?id=' + first.id + '&limit=1')).status, 200);
+    assert.equal((await request('memories', owner, note)).status, 409);
+    assert.equal((await request(path, other, {...note,expectedUpdatedAt:first.updatedAt}, 'PATCH')).status, 409);
+    assert.equal((await request(path, other, {expectedUpdatedAt:first.updatedAt}, 'DELETE')).status, 409);
+    assert.deepEqual(signals, []);
+
+    const writes = await Promise.all(['First change','Second change'].map(content =>
+      request(path, owner, {...note,content,expectedUpdatedAt:first.updatedAt}, 'PATCH')));
+    assert.deepEqual(writes.map(response => response.status).sort(), [200,409]);
+    check();
+    const {memory:current} = await writes.find(response => response.ok)!.json() as {memory:PersonalAgentMemory};
+    const second = await request('memories', owner, {...note,title:'Next address'});
+    assert.equal(second.status, 201);
+    check();
+    const {memory:next} = await second.json() as {memory:PersonalAgentMemory};
+    const merge = (entry: PersonalAgentMemory) => request('memories/merge', owner, {
+      ...note, id:entry.id, entries:[entry,next].map(({id,updatedAt})=>({id,updatedAt})),
+    });
+    assert.equal((await merge(first)).status, 409);
+    assert.deepEqual(signals, []);
+    const combined = await merge(current);
+    assert.equal(combined.status, 200);
+    check();
+    const {memory:merged} = await combined.json() as {memory:PersonalAgentMemory};
+    assert.equal((await store.readPersonalAgentMemories(owner,{id:next.id})).total, 0);
+    const remove = () => request(path, owner, {expectedUpdatedAt:merged.updatedAt}, 'DELETE');
+    assert.equal((await remove()).status, 200);
+    check();
+    assert.equal((await remove()).status, 409);
+    const profile = await store.getPersonalAgentProfile(owner);
+    assert.ok(profile);
+    assert.deepEqual(signals, []);
+    const update = () => request('profile', owner, {instructions:'Private instructions', expectedUpdatedAt:profile.updatedAt}, 'PUT');
+    assert.equal((await update()).status, 200);
+    check();
+    assert.equal((await update()).status, 409);
+    assert.deepEqual(signals, []);
+    assert.deepEqual(pushes, []);
+  });
+
+  it('routes tool memory writes and profile changes to the authenticated turn owner without pushing', async () => {
+    const turnId = randomUUID(), startedAt = new Date().toISOString();
+    await store.upsertRoomAgentTurn({id:turnId, roomId:foreignRoom, status:'running', startedAt,
+      updatedAt:startedAt, backend:'codex-app-server',assistantName:'Agent'});
+    const lease = await store.acquireCodeAgentRoomLease(foreignRoom,turnId,other,startedAt,60000);
+    assert.ok(lease);
+    const token = context.issueTurnToken({clientId:other,roomId:foreignRoom,turnId,mode:'fullAccess'});
+    const tool = (input:object, path='/records') => fetch(origin + '/api/code-agent/room-context/personal-memory' + path, {
+      method:'PATCH', headers:{authorization:'Bearer ' + token,'content-type':'application/json'}, body:JSON.stringify(input),
+    });
+    const check = () => assert.deepEqual(signals.splice(0), [[other]]);
+    const note = {kind:'fact', title:'Workplace', content:'Private fact', action:'save'};
+    const write = async (input:object) => {
+      const response = await tool(input);
+      assert.equal(response.status, 200);
+      check();
+      return (await response.json() as {memory:PersonalAgentMemory}).memory;
+    };
+    try {
+      const first = await write(note);
+      const edited = await write({...note,id:first.id,content:'Corrected',expectedUpdatedAt:first.updatedAt});
+      const next = await write({...note,title:'Related'});
+      const merged = await write({...note,action:'merge',id:edited.id,entries:[edited,next].map(({id,updatedAt})=>({id,updatedAt}))});
+      assert.ok(merged.provenance?.some(source => source.roomId===foreignRoom && source.turnId===turnId));
+      assert.equal((await tool({action:'forget',id:merged.id,expectedUpdatedAt:edited.updatedAt})).status, 409);
+      assert.deepEqual(signals, []);
+      assert.equal((await tool({action:'forget',id:merged.id,expectedUpdatedAt:merged.updatedAt})).status, 200);
+      check();
+      const profile = await store.getPersonalAgentProfile(other);
+      assert.ok(profile);
+      const update = () => tool({memory:'Private about me',expectedUpdatedAt:profile.updatedAt},'');
+      assert.equal((await update()).status, 200);
+      check();
+      assert.equal((await update()).status, 409);
+    } finally {
+      await store.releaseCodeAgentRoomLease(foreignRoom,turnId,other,lease.fence);
+    }
+    assert.equal((await tool(note)).status, 403);
+    assert.deepEqual(signals, []);
+    assert.deepEqual(pushes, []);
   });
 
   it('pages linked files after the first hundred without mixing in the rest of the account', async () => {
@@ -220,6 +313,12 @@ describe('personal agent updates across devices', { skip: !url }, () => {
 
   it('preserves committed writes when the realtime signal fails', async () => {
     const offline = new CompositeRoomStore(database, {} as RealtimeRoomStore, undefined, () => { throw Error('Offline'); });
+    const memory = await offline.savePersonalAgentMemory({id:randomUUID(),clientId:owner,kind:'fact',title:'Offline',
+      content:'Saved without a socket',source:'Test',createdAt:now,updatedAt:now});
+    assert.ok(memory);
+    assert.equal((await store.readPersonalAgentMemories(owner,{id:memory.id})).memories[0].content,memory.content);
+    assert.equal(await offline.deletePersonalAgentMemory(owner,memory.id,memory.updatedAt),true);
+    assert.equal((await store.readPersonalAgentMemories(owner,{id:memory.id})).total,0);
     const saved = await offline.savePersonalAgentGoal({ id: randomUUID(), clientId: owner, title: 'Schedule', prompt: 'Reminder',
       schedule: 'manual', time: '09:00', timezone: 'UTC', enabled: true, createdAt: now, updatedAt: now });
     const stopped = await offline.stopPersonalAgentGoal(owner, saved.id, saved.updatedAt, false);

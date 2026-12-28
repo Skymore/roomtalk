@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalAgentMemory } from './PersonalAgentMemory';
+import { signalPersonalAgentUpdate } from '../utils/personalAgentUpdates';
 import type { PersonalAgentMemory as Memory } from '../utils/personalAgent';
 import type { Room } from '../utils/types';
 
@@ -24,6 +25,14 @@ const params = (index: number) => new URL(request.mock.calls[index][0], 'http://
 const body = (index: number) => JSON.parse(String(request.mock.calls[index][1].body));
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), {target: {value}});
+const wake = () => act(async () => {fireEvent.focus(window);});
+const memory = (id: number) => ({...entry, id:String(id), title:'Travel '+id, content:'Travel '+id});
+const visible = () => screen.getAllByTestId('personal-memory-entry').map(row => row.querySelector('p')?.textContent);
+const delayed = () => {
+  let finish!: (value:Response) => void;
+  const promise = new Promise<Response>(resolve => {finish=resolve;});
+  return {promise, finish};
+};
 const correct = async (content: string) => {
   fireEvent.click(await screen.findByRole('button', {name: 'edit'}));
   fill('personalAgentMemory', content);
@@ -57,15 +66,40 @@ describe('PersonalAgentMemory', () => {
     await waitFor(() => expect(screen.queryByText('我住在上海')).toBeNull());
   });
 
+  it.each([
+    ['Home', 'Home'],
+    ['An updated title', 'An updated title'],
+    ['', 'First line'],
+  ])('can keep, correct or reset a legacy title (%s) without dropping the revision', async (title,expected) => {
+    const legacy = {...entry, title:'Home'};
+    const content = 'First line\nSecond line';
+    request.mockResolvedValueOnce(page([legacy]))
+      .mockResolvedValueOnce(Response.json({memory:{...legacy,title:expected,content}}));
+    render(<PersonalAgentMemory {...props()}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'edit'}));
+    const field = screen.getByLabelText('personalMemoryTitle') as HTMLInputElement;
+    expect(field.value).toBe('Home');
+    expect(field.maxLength).toBe(200);
+    fill('personalMemoryTitle',title);
+    fill('personalAgentMemory',content);
+    click('personalMemorySaveCorrection');
+    await waitFor(()=>expect(screen.queryByLabelText('personalMemoryTitle')).toBeNull());
+    expect(body(1)).toMatchObject({title:expected,content,expectedUpdatedAt:now});
+  });
+
   it('compares a conflicted draft with the latest version without overwriting it', async () => {
     const latest = {...entry, title: '居住地', content: '我住在深圳', updatedAt: '2026-12-28T13:00:00Z'};
     request.mockResolvedValueOnce(page([entry])).mockResolvedValueOnce(Response.json({error:'Conflict'}, {status:409}))
       .mockResolvedValueOnce(page([latest])).mockResolvedValueOnce(Response.json({success:true}));
     render(<PersonalAgentMemory {...props()}/>);
-    await correct('我住在杭州');
+    fireEvent.click(await screen.findByRole('button',{name:'edit'}));
+    fill('personalMemoryTitle','个人地址');
+    fill('personalAgentMemory','我住在杭州');
+    click('personalMemorySaveCorrection');
     await screen.findByText(latest.content);
     expect(screen.getByRole('alert').textContent).toContain('personalEditConflict');
     expect(screen.getByDisplayValue('我住在杭州')).toBeTruthy();
+    expect((screen.getByDisplayValue('个人地址') as HTMLInputElement).readOnly).toBe(true);
     expect(params(2).get('id')).toBe(entry.id);
     expect(request).toHaveBeenCalledTimes(3);
     click('cancel');
@@ -109,14 +143,216 @@ describe('PersonalAgentMemory', () => {
     expect(screen.queryByText('Travel 50')).toBeNull();
   });
 
-  it('stops at the server total even when a new memory shifted the last row onto both pages', async () => {
-    const next = {...entry, id:'next', content:'Another fact'};
-    request.mockResolvedValueOnce(page([entry], 2)).mockResolvedValueOnce(page([entry, next], 3));
+  it.each(['insert','delete','merge','move'])('repairs the loaded prefix after a remote %s moved the next page', async change => {
+    let rows = Array.from({length:51}, (_,i) => memory(i));
+    request.mockImplementation(async url => {
+      const offset = Number(new URL(url,location.href).searchParams.get('offset'));
+      return page(rows.slice(offset,offset+50), rows.length);
+    });
     render(<PersonalAgentMemory {...props()}/>);
-    fireEvent.click(await screen.findByRole('button',{name:'loadMore'}));
-    await screen.findByText(next.content);
-    expect(screen.getAllByTestId('personal-memory-entry')).toHaveLength(2);
-    expect(screen.queryByRole('button',{name:'loadMore'})).toBeNull();
+    const more = await screen.findByText('loadMore');
+    if (change === 'insert') rows.unshift(memory(99));
+    if (change === 'delete') rows.shift();
+    if (change === 'merge') rows.splice(0,2,{...memory(99),sourceRoomId:room.id});
+    if (change === 'move') rows.unshift({...rows.pop()!,content:'Revised'});
+    await act(async()=>{fireEvent.click(more);});
+    expect(visible()).toEqual(rows.map(item=>item.content));
+    if (change === 'merge') expect(screen.getByText(room.name)).toBeTruthy();
+    expect(params(1).get('offset')).toBe('50');
+    expect(screen.queryByText('loadMore')).toBeNull();
+  });
+
+  it('rechecks every loaded page with the active query and keeps a focused draft and pagination', async () => {
+    const rows = Array.from({length:101}, (_,i)=>memory(i));
+    request.mockImplementation(async url => {
+      const search = new URL(url,location.href).searchParams;
+      const offset = Number(search.get('offset'));
+      return search.has('query') ? page(rows.slice(offset,offset+50), rows.length) : page([]);
+    });
+    render(<PersonalAgentMemory {...props()}/>);
+    await screen.findByText('personalMemoryEmpty');
+    fill('personalMemorySearch','Travel');
+    fireEvent.click(await screen.findByText('loadMore'));
+    await screen.findByText('Travel 99');
+    const input = screen.getByLabelText('personalMemoryRememberAboutMe');
+    input.focus();
+    fill('personalMemoryRememberAboutMe','Local draft');
+    rows[51] = {...rows[51], content:'Travel updated'};
+    await wake();
+    expect(visible()).toEqual(rows.slice(0,100).map(row=>row.content));
+    expect(screen.getByDisplayValue('Local draft')).toBe(document.activeElement);
+    fireEvent.click(screen.getByText('loadMore'));
+    await screen.findByText('Travel 100');
+    expect(visible()).toEqual(rows.map(row=>row.content));
+    expect(request.mock.calls.slice(1).map((_call,i)=>[params(i+1).get('query'),params(i+1).get('offset')]))
+      .toEqual(['0','50','0','50','100'].map(offset=>['Travel',offset]));
+  });
+
+  it('coalesces hints, sleeps when hidden and resolves only the exact ID on wake and while a read is slow', async () => {
+    const read=delayed();
+    request.mockResolvedValueOnce(page([entry])).mockReturnValueOnce(read.promise).mockResolvedValueOnce(page([]));
+    render(<PersonalAgentMemory {...props()} memoryId={entry.id}/>);
+    await screen.findByText(entry.content);
+    const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(true);
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    try {
+      signalPersonalAgentUpdate(clientId);
+      await act(async()=>{await vi.advanceTimersByTimeAsync(60000);});
+      expect(request).toHaveBeenCalledTimes(1);
+      hidden.mockReturnValue(false);
+      await wake();
+      for (let i=0;i<3;i++) {
+        signalPersonalAgentUpdate(clientId);
+        signalPersonalAgentUpdate(clientId);
+        await act(async()=>{await vi.advanceTimersByTimeAsync(150);});
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      await act(async()=>read.finish(page([entry])));
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('personalPendingUnavailable')).toBeTruthy();
+      expect([0,1,2].map(index=>params(index).get('id'))).toEqual([entry.id,entry.id,entry.id]);
+    } finally {hidden.mockRestore();vi.useRealTimers();}
+  });
+
+  it('does not let a late read overwrite a newer successful correction', async () => {
+    const old = delayed();
+    const saved = {...entry,content:'Edited here',title:'Edited here',updatedAt:'2026-12-28T13:00:00Z'};
+    request.mockResolvedValueOnce(page([entry])).mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(Response.json({memory:saved})).mockImplementation(async()=>page([saved]));
+    render(<PersonalAgentMemory {...props()}/>);
+    const edit = await screen.findByRole('button',{name:'edit'});
+    edit.focus();
+    await wake();
+    expect(document.activeElement).toBe(edit);
+    expect((edit as HTMLButtonElement).disabled).toBe(false);
+    await correct(saved.content);
+    await screen.findByText(saved.content);
+    await act(async()=>old.finish(page([entry])));
+    expect(screen.getByText(saved.content)).toBeTruthy();
+    expect(body(2).expectedUpdatedAt).toBe(now);
+  });
+
+  it('queues an explicit page request behind a slow refresh and uses the new prefix once', async () => {
+    const old=delayed();
+    const first=Array.from({length:50},(_,i)=>memory(i));
+    const latest=[memory(99),...first.slice(1)];
+    request.mockResolvedValueOnce(page(first,51)).mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(page([memory(50)],51));
+    render(<PersonalAgentMemory {...props()}/>);
+    const more = await screen.findByText('loadMore');
+    await wake();
+    fireEvent.click(more);
+    expect(request).toHaveBeenCalledTimes(2);
+    await act(async()=>old.finish(page(latest,51)));
+    expect(visible()).toEqual([...latest,memory(50)].map(row=>row.content));
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves the current button when an update moves the focused memory', async () => {
+    request.mockResolvedValueOnce(page([entry,memory(1)])).mockResolvedValueOnce(page([memory(1),entry]));
+    render(<PersonalAgentMemory {...props()}/>);
+    const edit=(await screen.findAllByRole('button',{name:'edit'}))[0];
+    edit.focus();
+    await wake();
+    expect(visible()).toEqual([memory(1).content,entry.content]);
+    expect(document.activeElement).toBe(edit);
+  });
+
+  it('does not navigate to a late source after access was revoked during a background check', async () => {
+    const old = delayed();
+    const callbacks=props();
+    let lookup!: (result:Room)=>void;
+    getRoomById.mockReturnValueOnce(new Promise(resolve=>{lookup=resolve;}));
+    request.mockResolvedValueOnce(page([{...entry,sourceRoomId:room.id}])).mockReturnValueOnce(old.promise);
+    render(<PersonalAgentMemory {...callbacks}/>);
+    await screen.findByText(entry.content);
+    await wake();
+    click('personalMemoryOpenSource');
+    await act(async()=>old.finish(new Response('',{status:403})));
+    await act(async()=>lookup(room));
+    expect(callbacks.onRoomSelect).not.toHaveBeenCalled();
+    expect(screen.queryByText(entry.content)).toBeNull();
+  });
+
+  it('allows a source lookup to finish while an incoming update waits', async () => {
+    const callbacks=props();
+    let lookup!: (result:Room)=>void;
+    getRoomById.mockReturnValueOnce(new Promise(resolve=>{lookup=resolve;}));
+    request.mockResolvedValueOnce(page([{...entry,sourceRoomId:room.id}])).mockResolvedValueOnce(page([]));
+    render(<PersonalAgentMemory {...callbacks}/>);
+    await screen.findByText(entry.content);
+    click('personalMemoryOpenSource');
+    await wake();
+    await act(async()=>lookup(room));
+    expect(callbacks.onRoomSelect).toHaveBeenCalledWith(room);
+    expect(screen.queryByText(entry.content)).toBeNull();
+  });
+
+  it('keeps the original version through an update arriving before a conflicting save', async () => {
+    const latest = {...entry,content:'New elsewhere',updatedAt:'2026-12-28T13:01:00Z'};
+    request.mockResolvedValueOnce(page([entry])).mockImplementation(async (_url,options)=> options.method==='PATCH'
+      ? Response.json({error:'Conflict'},{status:409}) : page([latest]));
+    render(<PersonalAgentMemory {...props()}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'edit'}));
+    fill('personalAgentMemory','My draft');
+    await wake();
+    click('personalMemorySaveCorrection');
+    await screen.findByText('personalEditConflict');
+    expect(screen.getByDisplayValue('My draft')).toBeTruthy();
+    expect(screen.getByText(latest.content)).toBeTruthy();
+    expect(body(1).expectedUpdatedAt).toBe(now);
+  });
+
+  it('preserves the edit revision and focus across updates, then refreshes after cancelling', async () => {
+    const latest = {...entry,content:'Saved elsewhere',updatedAt:'2026-12-28T13:00:00Z'};
+    request.mockResolvedValueOnce(page([entry])).mockImplementation(async()=>page([latest]));
+    render(<PersonalAgentMemory {...props()}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'edit'}));
+    const input=screen.getByLabelText('personalAgentMemory');
+    input.focus();
+    fill('personalAgentMemory','Unsent');
+    await wake();
+    expect(screen.getByDisplayValue('Unsent')).toBe(document.activeElement);
+    click('cancel');
+    await screen.findByText(latest.content);
+    expect(request.mock.calls.every(([,options])=>options.method==='GET')).toBe(true);
+  });
+
+  it('defers a hint during a write and rechecks after the new value has committed', async () => {
+    const save = delayed();
+    request.mockResolvedValueOnce(page([entry])).mockReturnValueOnce(save.promise)
+      .mockResolvedValueOnce(page([memory(2),memory(1)]));
+    render(<PersonalAgentMemory {...props()}/>);
+    await screen.findByText(entry.content);
+    fill('personalMemoryRememberAboutMe',memory(1).content);
+    click('personalMemoryRemember');
+    await wake();
+    expect(request).toHaveBeenCalledTimes(2);
+    await act(async()=>save.finish(Response.json({memory:memory(1)})));
+    expect(visible()).toEqual([memory(2).content,memory(1).content]);
+  });
+
+  it('keeps usable records on failure and retries the same lookup', async () => {
+    request.mockResolvedValueOnce(page([entry])).mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce(page([{...entry,content:'Latest'}]));
+    render(<PersonalAgentMemory {...props()} memoryId={entry.id}/>);
+    await screen.findByText(entry.content);
+    await wake();
+    expect(screen.getByText(entry.content)).toBeTruthy();
+    click('retry');
+    await screen.findByText('Latest');
+    expect(params(2).get('id')).toBe(entry.id);
+  });
+
+  it.each([401,403])('clears private content and local input on access loss %i', async status => {
+    request.mockResolvedValueOnce(page([entry])).mockResolvedValueOnce(new Response('', {status}));
+    render(<PersonalAgentMemory {...props()}/>);
+    await screen.findByText(entry.content);
+    fill('personalMemoryRememberAboutMe','Private draft');
+    await wake();
+    expect(screen.queryByText(entry.content)).toBeNull();
+    expect(screen.queryByDisplayValue('Private draft')).toBeNull();
+    expect(screen.getByRole('alert')).toBeTruthy();
   });
 
   it('retains a draft for copying if another device deleted the memory', async () => {

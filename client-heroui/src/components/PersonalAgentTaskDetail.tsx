@@ -51,6 +51,12 @@ function AnswerSummary({answer, draft = false}: {answer: Answer; draft?: boolean
   </div>;
 }
 
+function keepAnswerFocus(form: HTMLFormElement) {
+  if (form.contains(document.activeElement)) {
+    form.closest<HTMLElement>('[role="dialog"]')?.focus({preventScroll:true});
+  }
+}
+
 function InputRequest({request,onSubmit,disabled,available,onDraft}: {
   request: PersonalAgentInputRequest;
   onSubmit: SubmitInput;
@@ -63,6 +69,12 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
   const [confirmed,setConfirmed]=React.useState<Answer>();
   const [busy,setBusy]=React.useState(false);
   const [error,setError]=React.useState('');
+  const form = React.useRef<HTMLFormElement | null>(null);
+  const attachForm = React.useCallback((node: HTMLFormElement | null) => {
+    // A reply on another device may remove the focused form without submitting here.
+    if (!node && form.current) keepAnswerFocus(form.current);
+    form.current = node;
+  }, []);
   const saved=request.answer || confirmed;
   if (request.answeredAt || saved || !available) {
     const different = draft && saved && !samePersonalAgentAnswer(draft,saved);
@@ -85,9 +97,10 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
     setDraft(next);
   };
   const editField=(name:string,value:string|boolean)=>edit({...answer,fields:{...answer.fields,[name]:value}});
-  return <form className="space-y-3 rounded-2xl bg-secondary/10 p-4 [overflow-wrap:anywhere]" onSubmit={event=>{
+  return <form ref={attachForm} className="space-y-3 rounded-2xl bg-secondary/10 p-4 [overflow-wrap:anywhere]" onSubmit={event=>{
     event.preventDefault();
     if(busy || disabled)return;
+    keepAnswerFocus(event.currentTarget);
     if(!draft)edit(answer);
     setBusy(true);setError('');
     void onSubmit(request,answer).then(()=>setConfirmed(answer)).catch(failure=>{
@@ -165,6 +178,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
   const [readError, setReadError] = React.useState('');
   const [checking, setChecking] = React.useState(false);
   const [draftRequests, setDraftRequests] = React.useState<PersonalAgentInputRequest[]>([]);
+  const dialog = React.useRef<HTMLElement>(null);
   const reported = React.useRef(false);
   React.useEffect(() => {
     if (!onLoaded || reported.current || review || checking || readError || document.hidden || detail?.room.id !== roomId ||
@@ -212,6 +226,12 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
       if (!document.hidden && !reading.current) void load();
     };
     const resume = () => {
+      // Revalidation temporarily disables the submit button, even before a
+      // remote answer arrives. Leave text fields and other dialogs alone.
+      const active = document.activeElement;
+      if (active instanceof HTMLButtonElement && active.type === 'submit' && active.form && dialog.current?.contains(active)) {
+        keepAnswerFocus(active.form);
+      }
       setChecking(true);
       return load();
     };
@@ -320,7 +340,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     }
     await load();
   };
-  return <><Modal isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader className="[overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6 [overflow-wrap:anywhere]">
+  return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader className="[overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6 [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     {readError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger">{t(readError)}</p><Button size="sm" onPress={()=>void load()}>{t('retry')}</Button></div>}
     {!detail && !readError && <Spinner size="sm" label={t('personalAgentLoading')}/>}

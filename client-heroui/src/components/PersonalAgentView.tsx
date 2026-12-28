@@ -82,7 +82,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const [isLoading, setIsLoading] = React.useState(true);
   const [requiresSignIn, setRequiresSignIn] = React.useState(false);
   const [isBusy, setIsBusy] = React.useState(false);
-  const [editingProfile,setEditingProfile] = React.useState(false);
+  const [editingProfile,setEditingProfile] = React.useState<false | 'keyboard' | 'pointer'>(false);
+  const editProfileButton = React.useRef<HTMLButtonElement>(null);
+  React.useLayoutEffect(() => {
+    // A completed save can arrive after the user moved on to another control.
+    if (!editingProfile && document.activeElement === document.body) editProfileButton.current?.focus();
+  }, [editingProfile]);
   const [threadsOpen,setThreadsOpen]=React.useState(false);
   const [delegateOpen,setDelegateOpen]=React.useState(false);
   const [taskId,setTaskId]=React.useState<string>();
@@ -248,7 +253,14 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           <div id="personal-personality-memory" className="space-y-5">
             {memoryId && memoryLibrary}
             {!editingProfile ? <section className={`${panelClass} space-y-4 p-5 sm:p-6`} data-testid="personal-agent-profile-summary">
-              <div className="flex items-center justify-between"><h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3><Button size="sm" variant="light" onPress={()=>{profileDirty.current=false;setProfileDraft(snapshot.profile);setEditingProfile(true);}}>{t('edit')}</Button></div>
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3>
+                <Button ref={editProfileButton} size="sm" variant="light" onPress={event=>{
+                  profileDirty.current=false;
+                  setProfileDraft(snapshot.profile);
+                  setEditingProfile(event.pointerType === 'keyboard' ? 'keyboard' : 'pointer');
+                }}>{t('edit')}</Button>
+              </div>
               <ProfileDetails profile={snapshot.profile}/>
             </section> : <form className={`${panelClass} space-y-5 p-5 sm:p-6`} onSubmit={saveProfile}>
               <h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3>
@@ -262,7 +274,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
               </>}
               <fieldset className="min-w-0 space-y-5" disabled={isBusy}>
                 <div className="flex justify-center gap-1 sm:gap-4" role="radiogroup" aria-label={t('personalAgentAvatar')}>{(['sky','sand','lilac'] as const).map(avatar=><button key={avatar} type="button" role="radio" aria-label={t(`personalAvatar_${avatar}`)} aria-checked={profileDraft.avatar===avatar} onClick={()=>editProfile({avatar})} className={`rounded-3xl p-1 sm:p-2 ${profileDraft.avatar===avatar?'ring-2 ring-secondary':''}`}><span className={`flex h-16 w-16 items-center justify-center rounded-full text-4xl ${avatar==='sky'?'bg-[#d9e9f4]':avatar==='sand'?'bg-[#ece4d7]':'bg-[#e7e1f1]'}`}>🦊</span></button>)}</div>
-                <Input variant="bordered" labelPlacement="outside" label={t('personalAgentName')} value={profileDraft.name} maxLength={100} isRequired onValueChange={name=>editProfile({name})}/>
+                <Input autoFocus={editingProfile === 'keyboard'} variant="bordered" labelPlacement="outside" label={t('personalAgentName')} value={profileDraft.name} maxLength={100} isRequired onValueChange={name=>editProfile({name})}/>
                 <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} label={t('personalAgentInstructions')}
                   description={t('personalAgentInstructionsDescription')} value={profileDraft.instructions} maxLength={8000} onValueChange={instructions=>editProfile({instructions})}/>
                 <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} label={t('personalAgentAboutYou')}

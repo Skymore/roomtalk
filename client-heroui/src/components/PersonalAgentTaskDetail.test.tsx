@@ -178,6 +178,7 @@ describe('OpenMuse task detail layout',()=>{
     fireEvent.change(date,{target:{value:'Tomorrow'}});
     expect(screen.getAllByLabelText('personalTaskAnswer')[1]).toBe(date);
     fireEvent.change(city,{target:{value:'Vancouver'}});
+    date.focus();
     api.readPersonalAgentTask.mockResolvedValue({...data,requests:[
       {...data.requests[0],answeredAt:now,answer:{text:'Seattle',fields:{}}}, data.requests[1],
     ]});
@@ -186,6 +187,7 @@ describe('OpenMuse task detail layout',()=>{
     expect(within(screen.getByTestId('personal-answer-draft')).getByText('Vancouver')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toBe('personalTaskAnswerConflict');
     expect((screen.getByLabelText('personalTaskAnswer') as HTMLTextAreaElement).value).toBe('Tomorrow');
+    expect(document.activeElement === date).toBe(true);
     expect(screen.getAllByRole('button',{name:'personalTaskContinue'})).toHaveLength(1);
   });
 
@@ -201,10 +203,15 @@ describe('OpenMuse task detail layout',()=>{
     const field=await screen.findByLabelText('personalTaskAnswer');
     fireEvent.change(field,{target:{value:'Toronto'}});
     const form=field.closest('form')!;
+    within(form).getByRole('button').focus();
     fireEvent.submit(form);
     fireEvent.submit(form);
     expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(document.activeElement === screen.getByRole('dialog')).toBe(true);
+    const close=screen.getByRole('button',{name:'Close'});
+    close.focus();
     await act(async()=>finish());
+    expect(document.activeElement === close).toBe(true);
     expect(within(screen.getByTestId('personal-saved-answer')).getByText('Toronto')).toBeTruthy();
     expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
     expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull();

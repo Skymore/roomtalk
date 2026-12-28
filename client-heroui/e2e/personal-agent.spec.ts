@@ -115,9 +115,11 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     await page.getByRole('button', { name: 'Updates for you', exact: true }).click();
     const update = page.getByTestId('personal-update-card');
     await expect(update).toContainText('Available for $90');
-    await update.getByRole('button', { name: 'View task', exact: true }).click();
+    await update.getByRole('button', { name: 'View task', exact: true }).press('Enter');
     await expect(page.getByRole('dialog').getByText('Tracking', { exact: true })).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Updates for you', exact: true })).toBeFocused();
     await page.getByRole('button', { name: 'Updates for you', exact: true }).click();
     await expect(update.getByText('New', {exact:true})).toHaveCount(0);
     await page.reload(); await page.getByRole('button', { name: 'Updates for you', exact: true }).click();
@@ -449,15 +451,129 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   } finally { await otherContext.close(); }
 });
 
-test('corrects an auto-titled memory, searches it, and clears saved profile context on mobile', async ({page,context,request}) => {
-  const clientId = await seedClient(context,uniqueName('memory-mobile'));
+const signInToMemory = async (page: Page) => {
+  const clientId = await seedClient(page.context(),uniqueName('memory-mobile'));
   await openRoomsPage(page);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Memory-mobile-2026');
   await page.getByRole('button',{name:'Set password',exact:true}).click();
   await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
   await openPersonalAgent(page);
-  const headers = accountHeaders(clientId,(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!);
+  return accountHeaders(clientId,(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!);
+};
+
+test('keeps the loaded memory window in sync when another device deletes, edits, adds or merges notes', async ({page,request}) => {
+  test.setTimeout(60000);
+  const headers = await signInToMemory(page);
+  const endpoint = `${serverURL}/api/personal-agent/memories`;
+  const add = async (content:string) => {
+    const response = await request.post(endpoint,{headers,data:{kind:'fact',title:content,content}});
+    expect(response.status()).toBe(201);
+    return (await response.json()).memory;
+  };
+  type Note = {id:string;content:string;updatedAt:string};
+  const stored = async ():Promise<Note[]> =>
+    (await (await request.get(endpoint,{headers,params:{limit:100}})).json()).memories;
+  for(let i=1;i<=51;i++) await add('Journey '+i);
+  await openMemorySettings(page);
+  const library = page.getByTestId('personal-memory-library');
+  const rows = library.getByTestId('personal-memory-entry');
+  const more = library.getByRole('button',{name:'Load more',exact:true});
+  const compare = async (limit=100) => {
+    const expected = (await stored()).slice(0,limit).map(note=>note.content);
+    await expect(rows.getByText(/^Journey [0-9]+$/)).toHaveText(expected);
+  };
+  await compare(50);
+  const draft = library.getByLabel('Remember something about me',{exact:true});
+  await draft.fill('Unsent note');
+  const [latest,previous] = await stored();
+  const removed = await request.delete(endpoint+'/'+latest.id,{headers,data:{expectedUpdatedAt:latest.updatedAt}});
+  expect(removed.ok()).toBe(true);
+  await compare();
+  await expect(more).toHaveCount(0);
+  await expect(draft).toBeFocused();
+  const changed = await request.patch(endpoint+'/'+previous.id,{headers,data:{
+    expectedUpdatedAt:previous.updatedAt,kind:'fact',title:'Journey 100',content:'Journey 100',
+  }});
+  expect(changed.ok()).toBe(true);
+  await compare();
+  await add('Journey 101');
+  await add('Journey 102');
+  await compare(50);
+  await more.click();
+  await compare();
+  const notes=await stored();
+  const merged=await request.post(endpoint+'/merge',{headers,data:{
+    id:notes[0].id,kind:'fact',title:'Journey 103',content:'Journey 103',
+    entries:[notes[0],notes.at(-1)!].map(({id,updatedAt})=>({id,updatedAt})),
+  }});
+  expect(merged.ok()).toBe(true);
+  await compare();
+  await expect(more).toHaveCount(0);
+  await expect(draft).toHaveValue('Unsent note');
+  const search=library.getByLabel('Search memories',{exact:true});
+  // The shared memory search matches any whitespace-separated term.
+  await search.fill('103');
+  await expect(rows).toHaveCount(1);
+  await add('Journey 1030');
+  await expect(rows.getByText(/^Journey [0-9]+$/)).toHaveText(['Journey 1030','Journey 103']);
+  await expect(search).toHaveValue('103');
+  await expect(search).toBeFocused();
+  const newest=rows.first();
+  const edit=newest.getByRole('button',{name:'Edit',exact:true});
+  await edit.press('Enter');
+  await newest.getByRole('button',{name:'Cancel',exact:true}).press('Enter');
+  await expect(edit).toBeFocused();
+  await edit.press('Enter');
+  await newest.getByLabel('Memory',{exact:true}).fill('Journey 999');
+  await newest.getByRole('button',{name:'Save correction',exact:true}).press('Enter');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('Journey 103');
+  await expect(search).toBeFocused();
+  await expect(draft).toHaveValue('Unsent note');
+});
+
+test('repairs an outdated memory title and keeps an unsaved profile when another device changes it', async ({page,request}) => {
+  const headers = await signInToMemory(page);
+  const endpoint = `${serverURL}/api/personal-agent`;
+  const response=await request.post(endpoint+'/memories',{headers,data:{kind:'fact',title:'I live in Shanghai',content:'I live in Hangzhou'}});
+  expect(response.status()).toBe(201);
+  await page.setViewportSize({width:390,height:844});
+  await openMemorySettings(page);
+  const row=page.getByTestId('personal-memory-entry');
+  await row.getByRole('button',{name:'Edit',exact:true}).press('Enter');
+  const title=row.getByLabel('Title',{exact:true});
+  await expect(title).toHaveValue('I live in Shanghai');
+  await expect(title).toBeFocused();
+  await title.clear();
+  await row.getByRole('button',{name:'Save correction',exact:true}).press('Enter');
+  await expect(row).not.toContainText('Shanghai');
+  await expect(row).toContainText('Hangzhou');
+  await expect(row.getByRole('button',{name:'Edit',exact:true})).toBeFocused();
+  const saved=await (await request.get(endpoint+'/memories',{headers})).json();
+  expect(saved.memories).toMatchObject([{title:'I live in Hangzhou',content:'I live in Hangzhou'}]);
+  const about=page.getByLabel('About you',{exact:true});
+  await about.fill('My draft');
+  const {profile}=await (await request.get(endpoint,{headers})).json();
+  const remote=await request.put(endpoint+'/profile',{headers,data:{memory:'Other device',expectedUpdatedAt:profile.updatedAt}});
+  expect(remote.ok()).toBe(true);
+  await expect(page.getByText('Other device',{exact:true})).toBeVisible();
+  await expect(about).toHaveValue('My draft');
+  await expect(page.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Cancel',exact:true}).press('Enter');
+  const summary=page.getByTestId('personal-agent-profile-summary');
+  await expect(summary).toContainText('Other device');
+  const editProfile=summary.getByRole('button',{name:'Edit',exact:true});
+  await expect(editProfile).toBeFocused();
+  await editProfile.press('Enter');
+  await expect(page.getByLabel('Agent name',{exact:true})).toBeFocused();
+  await page.getByRole('button',{name:'Save',exact:true}).press('Enter');
+  await expect(editProfile).toBeFocused();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test('corrects an auto-titled memory, searches it, and clears saved profile context on mobile', async ({page,request}) => {
+  const headers=await signInToMemory(page);
   await page.setViewportSize({width:390,height:844});
   await openMemorySettings(page);
   const summary = page.getByTestId('personal-agent-profile-summary');
@@ -1400,6 +1516,15 @@ test('opens source mail and memory cards from the personal chat with explicit to
     const entry=page.getByTestId('personal-memory-entry');
     await expect(entry).toHaveCount(1);
     await expect(entry).toContainText('I travel to Kyoto by train.');
+    const headers=accountHeaders(clientId,token);
+    const endpoint=`${serverURL}/api/personal-agent/memories`;
+    const {memories:[note]}=await (await request.get(endpoint,{headers,params:{id:memoryId}})).json();
+    const revision=await request.patch(endpoint+'/'+memoryId,{headers,data:{
+      kind:note.kind,title:note.title,content:'I travel to Nara by train.',expectedUpdatedAt:note.updatedAt,
+    }});
+    expect(revision.ok()).toBe(true);
+    await expect(entry).toContainText('I travel to Nara by train.');
+    await expect(entry).toHaveCount(1);
     await page.screenshot({path:'/tmp/roomtalk-openmuse-source-memory-mobile.png',fullPage:true});
     await entry.getByRole('button',{name:'View conversation',exact:true}).click();
     await expect(page.getByTestId('personal-mail-tool-card')).toContainText('Source email card');
@@ -1451,16 +1576,21 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await expect(page.getByText("You're all caught up", { exact: true })).toHaveCount(0);
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click();
   await bell.click();
-  await item.click();
+  await item.press('Enter');
   await expect(page.getByRole('heading', { name: question, exact: true })).toBeVisible();
   await page.getByLabel('Your answer', { exact: true }).fill('The public library');
-  await page.getByRole('button', { name: 'Continue task', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue task', exact: true }).press('Enter');
   await expect.poll(async () => (await (await request.get(`${root}/pending`, { headers })).json()).total).toBe(0);
   await expect(page.getByRole('heading', { name: question, exact: true })).toHaveCount(0);
-  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click();
+  const insideDialog = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog]') &&
+    !document.activeElement?.closest('[aria-hidden=true]')));
+  await expect.poll(insideDialog).toBe(true);
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(item).toHaveCount(0);
-  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click();
+  await expect.poll(insideDialog).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(bell).toBeFocused();
   await expect(editor).toHaveText('Keep this draft');
   const detail = await (await request.get(`${root}/tasks/${roomId}`, { headers })).json();
   expect(detail.requests.find((r: {id: string}) => r.id === id).answer.text).toBe('The public library');

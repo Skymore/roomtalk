@@ -1079,8 +1079,10 @@ export class CompositeRoomStore implements RoomStore {
     return this.durableStore.ensurePersonalAgentProfile(clientId);
   }
 
-  updatePersonalAgentProfile(clientId: string, updates: Partial<Pick<PersonalAgentProfile, 'name' | 'avatar' | 'instructions' | 'memory' | 'showUpdates' | 'pushEnabled' | 'tone'>>, expectedUpdatedAt?: string) {
-    return this.durableStore.updatePersonalAgentProfile?.(clientId, updates, expectedUpdatedAt) || Promise.resolve(null);
+  async updatePersonalAgentProfile(clientId: string, updates: Partial<Pick<PersonalAgentProfile, 'name' | 'avatar' | 'instructions' | 'memory' | 'showUpdates' | 'pushEnabled' | 'tone'>>, expectedUpdatedAt?: string) {
+    const profile = await this.durableStore.updatePersonalAgentProfile?.(clientId, updates, expectedUpdatedAt);
+    if (profile) this.signalPersonalAgentChange(clientId);
+    return profile ?? null;
   }
 
   createPersonalAgentWatch(watch: PersonalAgentWatch, room: Room, claim?: {roomId: string;turnId: string}) { return this.durableStore.createPersonalAgentWatch!(watch, room, claim); }
@@ -1195,18 +1197,24 @@ export class CompositeRoomStore implements RoomStore {
     return this.durableStore.readPersonalAgentMemories?.(clientId, options) || Promise.resolve({ memories: [], total: 0 });
   }
 
-  savePersonalAgentMemory(memory: PersonalAgentMemory, expectedUpdatedAt?: string) {
+  async savePersonalAgentMemory(memory: PersonalAgentMemory, expectedUpdatedAt?: string) {
     if (!this.durableStore.savePersonalAgentMemory) throw new Error('Personal memory requires PostgreSQL');
-    return this.durableStore.savePersonalAgentMemory(memory, expectedUpdatedAt);
+    const saved = await this.durableStore.savePersonalAgentMemory(memory, expectedUpdatedAt);
+    if (saved) this.signalPersonalAgentChange(memory.clientId);
+    return saved;
   }
 
-  mergePersonalAgentMemories(memory: PersonalAgentMemory, entries: { id: string; updatedAt: string }[]) {
+  async mergePersonalAgentMemories(memory: PersonalAgentMemory, entries: { id: string; updatedAt: string }[]) {
     if (!this.durableStore.mergePersonalAgentMemories) throw new Error('Personal memory requires PostgreSQL');
-    return this.durableStore.mergePersonalAgentMemories(memory, entries);
+    const merged = await this.durableStore.mergePersonalAgentMemories(memory, entries);
+    if (merged) this.signalPersonalAgentChange(memory.clientId);
+    return merged;
   }
 
-  deletePersonalAgentMemory(clientId: string, id: string, expectedUpdatedAt: string) {
-    return this.durableStore.deletePersonalAgentMemory?.(clientId, id, expectedUpdatedAt) || Promise.resolve(false);
+  async deletePersonalAgentMemory(clientId: string, id: string, expectedUpdatedAt: string) {
+    const deleted = await this.durableStore.deletePersonalAgentMemory?.(clientId, id, expectedUpdatedAt);
+    if (deleted) this.signalPersonalAgentChange(clientId);
+    return deleted ?? false;
   }
 
   readPersonalAgentRooms(clientId: string) {
