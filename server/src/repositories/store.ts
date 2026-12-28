@@ -1,5 +1,5 @@
 import type { PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
-import { PersonalAgentInputRequest } from '../types';
+import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
 import { AICost, AIModelOption, AIModelProvider, CodeAgentBackend, CodeAgentQueuedInput, CodeAgentQueueState, MediaAsset, Message, PersonalAgentGoal, PersonalAgentWatch, PersonalAgentWatchOutcome, PersonalAgentNotification, PersonalAgentIdea, PersonalAgentIdeaSource, PersonalAgentIdeaSourceKind, PersonalAgentMemory, PersonalAgentProfile, PersonalAgentBrowserSession, PersonalAgentBrowserObservation, PersonalAgentResult, PersonalAgentFile, Room, RoomAgentTurn, RoomAICostTotal, RoomEvent, RoomEventPage, RoomMember, RoomMemberRole, RoomMessagePage, RoomOnlineMember, RoomPostingSchedule, RoomSandboxStatus, RoomSnapshot } from '../types';
 import { InterruptedStreamingMessageRecoveryOptions } from '../services/aiStreamRecovery';
 import { CodeAgentWorkspaceCheckpointManifest } from '../services/codeAgentSandboxService';
@@ -815,6 +815,8 @@ export interface DurableRoomStore {
   savePersonalGoogleOAuthState?(state: PersonalGoogleOAuthState): Promise<void>;
   takePersonalGoogleOAuthState?(id: string): Promise<PersonalGoogleOAuthState | null>;
   readPersonalGoogleRecords?(clientId: string, kind: PersonalGoogleRecord['kind'], id?: string): Promise<PersonalGoogleRecord[]>;
+  readPersonalAgentPending?(clientId: string, options: { limit: number; offset: number }): Promise<{ items: PersonalAgentPendingItem[]; total: number }>;
+  readPersonalAgentReview?(clientId: string, id: string): Promise<PersonalGoogleRecord | null>;
   savePersonalGoogleRecord?(record: PersonalGoogleRecord, expectedUpdatedAt?: string): Promise<PersonalGoogleRecord | null>;
   claimPersonalGoogleAction?(clientId: string, id: string, expectedUpdatedAt: string, status: string): Promise<PersonalGoogleRecord | null>;
   savePersonalAgentInputRequest?(input: PersonalAgentInputRequest): Promise<PersonalAgentInputRequest | null>;
@@ -1119,6 +1121,8 @@ export class CompositeRoomStore implements RoomStore {
   savePersonalGoogleOAuthState(state: PersonalGoogleOAuthState) { return this.durableStore.savePersonalGoogleOAuthState!(state); }
   takePersonalGoogleOAuthState(id: string) { return this.durableStore.takePersonalGoogleOAuthState!(id); }
   readPersonalGoogleRecords(clientId: string, kind: PersonalGoogleRecord['kind'], id?: string) { return this.durableStore.readPersonalGoogleRecords!(clientId,kind,id); }
+  readPersonalAgentPending(clientId: string, options: { limit: number; offset: number }) { return this.durableStore.readPersonalAgentPending!(clientId,options); }
+  readPersonalAgentReview(clientId: string, id: string) { return this.durableStore.readPersonalAgentReview!(clientId,id); }
   savePersonalGoogleRecord(record: PersonalGoogleRecord, expectedUpdatedAt?: string) { return this.durableStore.savePersonalGoogleRecord!(record,expectedUpdatedAt); }
   claimPersonalGoogleAction(clientId: string, id: string, expectedUpdatedAt: string, status: string) { return this.durableStore.claimPersonalGoogleAction!(clientId,id,expectedUpdatedAt,status); }
   savePersonalAgentInputRequest(input: PersonalAgentInputRequest) { return this.durableStore.savePersonalAgentInputRequest!(input); }

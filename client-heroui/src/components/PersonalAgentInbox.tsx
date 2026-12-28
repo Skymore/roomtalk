@@ -1,0 +1,182 @@
+import React from 'react';
+import { Button, Modal, ModalBody, ModalContent, ModalHeader, Spinner } from '@heroui/react';
+import { Icon } from '@iconify/react';
+import { useTranslation } from 'react-i18next';
+import {
+  answerPersonalAgentTaskInput, readPersonalAgentNotifications, readPersonalAgentPending,
+  type PersonalAgentPendingItem,
+} from '../utils/personalAgent';
+import type { Room } from '../utils/types';
+import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
+import { PersonalAgentTaskDetailView } from './PersonalAgentTaskDetail';
+import { PersonalAgentUpdates } from './PersonalAgentUpdates';
+
+interface InboxProps {
+  clientId: string;
+  rooms: Room[];
+  onTask: (roomId: string) => void;
+  onChange: () => void;
+  showError: (message: string) => void;
+}
+
+const itemKey = (item: PersonalAgentPendingItem) => `${item.kind}:${item.id}`;
+
+export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError}: InboxProps) {
+  const {t} = useTranslation();
+  const [open, setOpen] = React.useState(false);
+  const [unread, setUnread] = React.useState(0);
+  const [total, setTotal] = React.useState(0);
+  const [items, setItems] = React.useState<PersonalAgentPendingItem[]>([]);
+  const [selected, setSelected] = React.useState<PersonalAgentPendingItem>();
+  const [loading, setLoading] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const version = React.useRef(0);
+  const nextOffset = React.useRef(0);
+  const reading = React.useRef(false);
+
+  const load = React.useCallback(async (more = false, background = false) => {
+    const current = ++version.current;
+    reading.current = true;
+    if (!background) {
+      setLoading(true);
+      setFailed(false);
+    }
+    try {
+      // A new question can move the page boundary. Advance by rows read,
+      // independently of how many duplicates were removed from the display.
+      let offset = more ? nextOffset.current : 0;
+      const loaded = nextOffset.current;
+      let page = await readPersonalAgentPending(clientId, offset, open ? 20 : 1);
+      if (version.current !== current) return;
+      // A different device may have handled the entire next page.
+      if (offset && !page.items.length) {
+        offset = 0;
+        page = await readPersonalAgentPending(clientId, offset, 20);
+        if (version.current !== current) return;
+      }
+      const rows = [...page.items];
+      // Refresh from the start without collapsing pages the user already opened.
+      while (!offset && page.items.length && rows.length < loaded && rows.length < page.total) {
+        page = await readPersonalAgentPending(clientId, rows.length, 20);
+        if (version.current !== current) return;
+        rows.push(...page.items);
+      }
+      setFailed(false);
+      setTotal(page.total);
+      if (open) {
+        nextOffset.current = offset + rows.length;
+        setItems(previous => {
+          const unique = new Map((offset ? previous : []).map(item => [itemKey(item), item]));
+          for (const item of rows) unique.set(itemKey(item), item);
+          return [...unique.values()];
+        });
+      }
+    } catch {
+      if (version.current === current) setFailed(true);
+    } finally {
+      if (version.current === current) {
+        reading.current = false;
+        setLoading(false);
+      }
+    }
+  }, [clientId, open]);
+
+  React.useEffect(() => {
+    let badgeVersion = 0;
+    const refresh = () => {
+      if (document.hidden) return;
+      void load(false, true);
+      // While open, only the notification list owns its unread count.
+      if (!open) {
+        const request = ++badgeVersion;
+        void readPersonalAgentNotifications(clientId, true).then(
+          result => { if (request === badgeVersion) setUnread(result.unread); },
+          () => {},
+        );
+      }
+    };
+    refresh();
+    const timer = window.setInterval(() => {
+      if (!reading.current) refresh();
+    }, open ? 15000 : 30000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      version.current += 1;
+      badgeVersion++;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [clientId, load, open]);
+
+  const closeDetail = () => {
+    setSelected(undefined);
+    void load();
+  };
+  const changed = () => {
+    void load();
+    onChange();
+  };
+  const close = () => {
+    setOpen(false);
+    setSelected(undefined);
+    setItems([]);
+    nextOffset.current = 0;
+  };
+
+  return <>
+    <div className="absolute right-0 top-4">
+      <Button isIconOnly size="sm" variant="light" aria-label={t('personalUpdates')} aria-haspopup="dialog"
+        onPress={() => { setLoading(true); setOpen(true); }}>
+        <Icon icon="lucide:bell" className="h-5 w-5"/>
+      </Button>
+      {(unread > 0 || total > 0) && <span aria-hidden="true" className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}
+    </div>
+    <Modal isOpen={open} onClose={close} scrollBehavior="inside">
+      <ModalContent className="personal-agent-theme">
+        <ModalHeader>{t('personalUpdates')}</ModalHeader>
+        <ModalBody className="gap-5 pb-6">
+          {(items.length > 0 || failed || loading) && <section className="space-y-2" aria-label={t('personalPending')}>
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              {t('personalPending')}
+              {items.length > 0 && <span className="rounded-full bg-secondary/10 px-2 py-0.5 text-xs text-secondary">{total}</span>}
+            </h3>
+            {items.map(item => {
+              const label = t(item.kind === 'input' ? 'personalTaskInputNeeded' : 'personalGoogleNeedsReview');
+              const title = item.title.trim() || label;
+              return <button key={itemKey(item)} type="button" data-testid="personal-pending-item" data-kind={item.kind} data-item-id={item.id}
+                className="flex w-full items-center gap-2 rounded-2xl bg-content2 p-3 text-left hover:bg-default-200"
+                onClick={() => setSelected(item)}>
+                <span className="min-w-0 flex-1 space-y-1">
+                  {title !== label && <span className="block text-xs text-default-500">{label}</span>}
+                  <span className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere]">{title}</span>
+                  <time dateTime={item.createdAt} className="block text-xs text-default-500">{new Date(item.createdAt).toLocaleString()}</time>
+                </span>
+                <span className="max-w-[40%] shrink-0 rounded-full bg-secondary/10 px-3 py-2 text-center text-xs font-semibold text-secondary">
+                  {t(item.kind === 'input' ? 'personalPendingAnswer' : 'personalPendingReview')}
+                </span>
+              </button>;
+            })}
+            {loading && !items.length && <Spinner size="sm" label={t('personalAgentLoading')}/>}
+            {failed ? <div className="flex flex-wrap items-center gap-2 text-sm">
+              <p role="alert" className="text-danger">{t('personalPendingLoadFailed')}</p>
+              <Button size="sm" onPress={() => void load()}>{t('retry')}</Button>
+            </div> : items.length > 0 && nextOffset.current < total &&
+              <Button size="sm" variant="light" isLoading={loading} onPress={() => void load(true)}>{t('loadMore')}</Button>}
+          </section>}
+          <PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={open}
+            showEmpty={!loading && !failed && total === 0} onUnreadChange={setUnread}
+            onRoomSelect={room => { close(); onTask(room.id); }} onOpenUpdates={() => {}} showError={showError}/>
+        </ModalBody>
+      </ModalContent>
+    </Modal>
+    {selected?.kind === 'input' && <PersonalAgentTaskDetailView clientId={clientId} roomId={selected.roomId}
+      requestId={selected.id} isOpen onClose={closeDetail} onSubmit={async (request, answer) => {
+        await answerPersonalAgentTaskInput(clientId, selected.roomId, request.id, answer);
+        changed();
+      }}/>}
+    {selected?.kind === 'review' && <PersonalAgentGoogleReview clientId={clientId} actionId={selected.id}
+      onClose={closeDetail} onDone={changed}/>}
+  </>;
+}

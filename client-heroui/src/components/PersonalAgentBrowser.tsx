@@ -7,85 +7,139 @@ import { actInPersonalBrowser, takePersonalBrowserControl, releasePersonalBrowse
   type PersonalBrowserControl, type PersonalBrowserFrame, type PersonalBrowserObservation } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
 
-export const PersonalAgentBrowserControl: React.FC<{ clientId: string; roomId: string; initialUrl?:string; isOpen: boolean; onClose: () => void }> = ({ clientId, roomId, initialUrl, isOpen, onClose }) => {
+interface BrowserControlProps { clientId: string; roomId: string; initialUrl?: string; isOpen: boolean; onClose: () => void }
+
+export function PersonalAgentBrowserControl(props: BrowserControlProps) {
+  if (!props.isOpen) return null;
+  return <BrowserControl key={JSON.stringify([props.clientId, props.roomId])} {...props} />;
+}
+
+function BrowserControl({ clientId, roomId, initialUrl, onClose }: BrowserControlProps) {
   const { t } = useTranslation();
   const [frame, setFrame] = React.useState<PersonalBrowserFrame>();
   const [error, setError] = React.useState('');
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
+  const [attempt, setAttempt] = React.useState(0);
   const [address, setAddress] = React.useState('');
   const [text, setText] = React.useState('');
   const [savedDownloads,setSavedDownloads] = React.useState<string[]>([]);
   const [zoomed, setZoomed] = React.useState(false);
   const control = React.useRef<PersonalBrowserControl | undefined>(undefined);
-  const busy = React.useRef(false);
+  const timer = React.useRef<number>();
   const inFlight = React.useRef<Promise<PersonalBrowserFrame> | undefined>(undefined);
-  const live = React.useRef(false);
+  const closing = React.useRef(false);
   const addressEdited = React.useRef(false);
   const generation = React.useRef(0);
+  const stopPolling = React.useCallback(() => {
+    generation.current++;
+    window.clearInterval(timer.current);
+    inFlight.current = undefined;
+  }, []);
   const update = React.useCallback(async (action: Record<string, unknown>, background = false) => {
-    if (!live.current || !control.current) return false;
-    if (busy.current) {
+    const held = control.current;
+    if (!held || document.hidden || closing.current) return false;
+    const currentGeneration = generation.current;
+    const previous = inFlight.current;
+    if (previous) {
       if (background) return false;
       setLoading(true);
-      try { await inFlight.current; } catch { /* The next user action can retry the browser. */ }
-      if (!live.current || !control.current) return false;
+      try { await previous; } catch {
+        if (generation.current === currentGeneration) setLoading(false);
+        return false;
+      }
+      // A user action queued behind a poll belongs to the screen it came from.
+      if (generation.current !== currentGeneration || inFlight.current) return false;
     }
-    const currentGeneration = generation.current;
-    busy.current = true;
     if (!background) setLoading(true);
     try {
-      const pending = actInPersonalBrowser(clientId, roomId, control.current, action);
+      const pending = actInPersonalBrowser(clientId, roomId, held, action);
       inFlight.current = pending;
       const observed = await pending;
-      if (!live.current || generation.current !== currentGeneration) return false;
+      if (generation.current !== currentGeneration) return false;
       setFrame(observed); setError('');
       if (action.action === 'import_pdf' && observed.file) setSavedDownloads(previous=>[...previous,String(action.id)]);
       if (!addressEdited.current) setAddress(observed.session.url === 'about:blank' ? '' : observed.session.url);
       return true;
     } catch (failure) {
-      if (live.current && generation.current === currentGeneration) setError(failure instanceof Error ? failure.message : String(failure));
+      if (generation.current !== currentGeneration) return false;
+      const status = failure instanceof Error && 'status' in failure ? failure.status : undefined;
+      setFrame(undefined);
+      setError(status === 409 ? '' : failure instanceof Error ? failure.message : String(failure));
+      if (status === 409 || status === 401 || status === 403 || status === 404) {
+        stopPolling();
+        control.current = undefined;
+        setLoading(false);
+      }
       return false;
-    } finally { if (generation.current === currentGeneration) { busy.current = false; inFlight.current = undefined; if (live.current && !background) setLoading(false); } }
-  }, [clientId, roomId]);
+    } finally {
+      if (generation.current === currentGeneration) {
+        inFlight.current = undefined;
+        if (!background) setLoading(false);
+      }
+    }
+  }, [clientId, roomId, stopPolling]);
   React.useEffect(() => {
-    if (!isOpen) return;
     let active = true;
-    const effectGeneration = generation.current + 1; generation.current = effectGeneration; busy.current = false; live.current = true; setFrame(undefined); setSavedDownloads([]); setError(''); setLoading(true); setAddress(''); setText(''); setZoomed(false); addressEdited.current = false;
+    const start = (url?: string) => {
+      if (document.hidden) return;
+      void update(url ? { action: 'open', url } : { action: 'read' });
+      timer.current = window.setInterval(() => void update({ action: 'read' }, true), 2500);
+    };
+    const onVisibilityChange = () => {
+      if (closing.current || !control.current) return;
+      stopPolling();
+      setFrame(undefined);
+      start();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    setLoading(true);
+    setError('');
     void takePersonalBrowserControl(clientId, roomId).then(async saved => {
       if (!active) { await releasePersonalBrowserControl(clientId, roomId, saved.control); return; }
       control.current = saved.control;
-      await update(initialUrl ? {action:'open',url:initialUrl} : { action: 'read' });
-    }).catch(failure => { if (active) setError(failure instanceof Error ? failure.message : String(failure)); })
-      .finally(() => { if (active) setLoading(false); });
-    const timer = window.setInterval(() => { if (!document.hidden) void update({ action: 'read' }, true); }, 2500);
+      start(attempt === 0 ? initialUrl : undefined);
+    }).catch(failure => {
+      if (!active) return;
+      setError(failure instanceof Error ? failure.message : String(failure));
+      setLoading(false);
+    });
     return () => {
-      active = false; generation.current = effectGeneration + 1; busy.current = false; live.current = false; window.clearInterval(timer);
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stopPolling();
       const held = control.current; control.current = undefined;
       if (held) void releasePersonalBrowserControl(clientId, roomId, held).catch(() => {});
     };
-  }, [clientId, roomId, isOpen, update, initialUrl]);
+  }, [clientId, roomId, update, initialUrl, attempt, stopPolling]);
   const close = async () => {
-    if (loading) return;
-    try { await inFlight.current; } catch { /* Release still works after a failed preview. */ }
+    if (loading || closing.current) return;
     const held = control.current;
     if (!held) { onClose(); return; }
-    live.current = false; generation.current++; setLoading(true);
+    closing.current = true;
+    setLoading(true);
+    const pending = inFlight.current;
+    stopPolling();
+    try { await pending; } catch { /* Release still works after a failed preview. */ }
+    if (control.current !== held) return;
     try {
       await releasePersonalBrowserControl(clientId, roomId, held);
+      if (control.current !== held) return;
       control.current = undefined; onClose();
     } catch (failure) {
+      closing.current = false;
+      setFrame(undefined);
       setError(failure instanceof Error ? failure.message : String(failure));
       setLoading(false);
     }
   };
   const available = Boolean(frame?.screenshot) && !loading;
-  return <Modal isOpen={isOpen} onClose={() => void close()} size="5xl" scrollBehavior="inside" classNames={{ base: 'bg-content1', wrapper: 'px-2 sm:px-4' }}>
+  return <Modal isOpen onClose={() => void close()} size="5xl" scrollBehavior="inside" classNames={{ base: 'bg-content1', wrapper: 'px-2 sm:px-4' }}>
     <ModalContent className="personal-agent-theme"><ModalHeader className="flex items-center gap-2"><Icon icon="lucide:globe" />{t('personalBrowser')}<span className="ml-2 min-w-0 truncate text-xs font-normal text-default-500">{frame?.session.title}</span></ModalHeader>
       <ModalBody className="gap-3 pb-5">
-        <p className="text-xs text-default-500">{t('personalBrowserControlHint')}</p>
-        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); addressEdited.current = false; void update({ action: 'open', url: /^https?:\/\//i.test(address) ? address : `https://${address}` }); }}>
-          <Input variant="bordered" labelPlacement="outside" aria-label={t('personalBrowserAddress')} placeholder="https://" value={address} onValueChange={value => { addressEdited.current = true; setAddress(value); }} isDisabled={!control.current || loading} />
-          <Button type="submit" isDisabled={!control.current || !address.trim() || loading}>{t('personalResultOpen')}</Button>
+        {frame?.screenshot && <p className="text-xs text-default-500">{t('personalBrowserControlHint')}</p>}
+        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); if (!available) return; addressEdited.current = false; void update({ action: 'open', url: /^https?:\/\//i.test(address) ? address : `https://${address}` }); }}>
+          <Input variant="bordered" labelPlacement="outside" aria-label={t('personalBrowserAddress')} placeholder="https://" value={address} onValueChange={value => { addressEdited.current = true; setAddress(value); }} isDisabled={!available} />
+          <Button type="submit" isDisabled={!available || !address.trim()}>{t('personalResultOpen')}</Button>
         </form>
         {error && <p role="alert" className="rounded-xl bg-danger-50 px-3 py-2 text-sm text-danger">{error}</p>}
         <div className="max-h-[50vh] overflow-auto rounded-xl border border-default-200 bg-default-50" data-testid="personal-browser-screen">
@@ -95,10 +149,13 @@ export const PersonalAgentBrowserControl: React.FC<{ clientId: string; roomId: s
               const rect = event.currentTarget.getBoundingClientRect();
               const width = frame.viewport?.width || 1280, height = frame.viewport?.height || 800;
               void update({ action: 'click', x: Math.min(width - 1, Math.max(0, Math.floor((event.clientX - rect.left) * width / rect.width))), y: Math.min(height - 1, Math.max(0, Math.floor((event.clientY - rect.top) * height / rect.height))) });
-            }} /> : <p className="p-8 text-center text-sm text-default-500" role="status">{loading ? t('personalAgentLoading') : t('personalBrowserReconnect')}</p>}
+            }} /> : <div className="space-y-3 p-6 text-center text-sm text-default-500">
+              <p role="status">{t(loading ? 'personalAgentLoading' : control.current || error ? 'personalBrowserSessionReconnect' : 'personalBrowserControlLost')}</p>
+              {!control.current && !loading && <Button color="secondary" onPress={() => setAttempt(value => value + 1)}>{t('personalBrowserTakeControl')}</Button>}
+            </div>}
         </div>
-        {Boolean(frame?.downloads?.length) && <section className="space-y-2 rounded-xl border border-default-200 p-3"><h3 className="text-sm font-medium">{t('personalBrowserDownloads')}</h3>{frame?.downloads?.map(file => <div key={file.id} className="flex items-center justify-between gap-2"><span className="min-w-0 break-all text-xs">{file.name}</span><Button size="sm" variant="flat" isDisabled={loading || savedDownloads.includes(file.id)} onPress={()=>void update({action:'import_pdf',id:file.id})}>{t(savedDownloads.includes(file.id) ? 'personalBrowserPdfSaved' : 'personalBrowserImportPdf')}</Button></div>)}</section>}
-        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); const value = text; void update({ action: 'text', text: value }).then(success => { if (success) setText(current => current === value ? '' : current); }); }}>
+        {Boolean(frame?.downloads?.length) && <section className="space-y-2 rounded-xl border border-default-200 p-3"><h3 className="text-sm font-medium">{t('personalBrowserDownloads')}</h3>{frame?.downloads?.map(file => <div key={file.id} className="flex items-center justify-between gap-2"><span className="min-w-0 break-all text-xs">{file.name}</span><Button size="sm" variant="flat" isDisabled={!available || savedDownloads.includes(file.id)} onPress={()=>void update({action:'import_pdf',id:file.id})}>{t(savedDownloads.includes(file.id) ? 'personalBrowserPdfSaved' : 'personalBrowserImportPdf')}</Button></div>)}</section>}
+        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); if (!available) return; const value = text; void update({ action: 'text', text: value }).then(success => { if (success) setText(current => current === value ? '' : current); }); }}>
           <Input variant="bordered" labelPlacement="outside" aria-label={t('personalBrowserText')} placeholder={t('personalBrowserText')} value={text} onValueChange={setText} isDisabled={!available} autoComplete="off" />
           <Button type="submit" isDisabled={!available || !text}>{t('sendMessage')}</Button>
         </form>
@@ -113,7 +170,7 @@ export const PersonalAgentBrowserControl: React.FC<{ clientId: string; roomId: s
       </ModalBody>
     </ModalContent>
   </Modal>;
-};
+}
 
 export const PersonalAgentBrowserVisits: React.FC<{ clientId: string; turn: RoomAgentTurn; canInteract: boolean }> = ({ clientId, turn, canInteract }) => {
   const { t } = useTranslation();

@@ -543,6 +543,14 @@ export interface RoomMemberEvent {
   timestamp: string;
 }
 
+export interface PersonalAgentPendingItem {
+  kind: 'input' | 'review';
+  id: string;
+  roomId?: string;
+  title: string;
+  createdAt: string;
+}
+
 export interface PersonalAgentInputRequest {
   id: string; clientId: string; roomId: string; turnId: string;
   question: string; fields: {name:string; type:'text'|'checkbox'}[]; fileId?: string;

@@ -3,7 +3,7 @@ import { supportsChatImages } from '../services/aiModels';
 import type { ChatPromptRun, MessageUpdateAndTruncateResult } from './store';
 import {PersonalAgentTaskControlError} from './store';
 import type { PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
-import { PersonalAgentInputRequest } from '../types';
+import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
 import { customAlphabet } from 'nanoid';
 import { createHash } from 'node:crypto';
 import { Logger } from '../logger';
@@ -30,6 +30,29 @@ import {
 } from '../services/accountEntitlements';
 
 const nanoid = customAlphabet('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', 10);
+
+// The list and a subsequently opened review must agree, even after a pause,
+// account switch or expiry. A standalone action has no source turn.
+const ACTIVE_PERSONAL_REVIEW = `
+  (action.data->>'expiresAt')::timestamptz > statement_timestamp()
+  AND EXISTS (
+    SELECT 1 FROM personal_google_credentials credential
+    WHERE credential.client_id = action.client_id AND credential.connection_id = action.connection_id
+  )
+  AND (
+    (action.data->>'sourceRoomId' IS NULL AND action.data->>'sourceTurnId' IS NULL)
+    OR EXISTS (
+      SELECT 1 FROM rooms room
+      JOIN LATERAL (
+        SELECT id, status FROM room_agent_turns WHERE room_id = room.id ORDER BY started_at DESC, id DESC LIMIT 1
+      ) latest ON TRUE
+      WHERE room.id = action.data->>'sourceRoomId'
+        AND room.personal_agent_owner_id = action.client_id AND room.creator_id = action.client_id
+        AND room.personal_agent_task_control IS NULL
+        AND latest.id = action.data->>'sourceTurnId'
+        AND (latest.status IN ('running', 'complete') OR (latest.status = 'cancelled' AND room.personal_agent_resumed_turn_id = latest.id))
+    )
+  )`;
 
 const checksumStatements = (statements: string[]) => createHash('sha256')
   .update(statements.join('\u0000'))
@@ -1551,6 +1574,44 @@ export class PostgresStore implements DurableRoomStore {
       AND ($3::text IS NULL OR id=$3) ORDER BY updated_at DESC,id LIMIT 500`,[clientId,kind,id ?? null]);
     return rows.rows.map(row => this.mapPersonalGoogleRecord(row));
   }
+  async readPersonalAgentReview(clientId: string, id: string): Promise<PersonalGoogleRecord | null> {
+    const result = await this.pool.query(`SELECT action.* FROM personal_google_records action
+      WHERE action.client_id = $1 AND action.kind = 'action' AND action.id = $2
+        AND (action.data->>'status' <> 'awaiting_review' OR (${ACTIVE_PERSONAL_REVIEW}))`, [clientId, id]);
+    return result.rows[0] ? this.mapPersonalGoogleRecord(result.rows[0]) : null;
+  }
+
+  async readPersonalAgentPending(clientId: string, options: { limit: number; offset: number }) {
+    // Count and page one snapshot, including when the last item on a page
+    // was handled on another device. Never select the draft or input fields.
+    const result = await this.pool.query(`WITH pending AS (
+        SELECT 'input' AS kind, input.id, input.room_id, left(input.question, 120) AS title, input.created_at
+        FROM personal_agent_input_requests input
+        JOIN rooms room ON room.id = input.room_id
+        JOIN LATERAL (
+          SELECT id, status FROM room_agent_turns WHERE room_id = room.id ORDER BY started_at DESC, id DESC LIMIT 1
+        ) latest ON TRUE
+        WHERE input.client_id = $1 AND input.answered_at IS NULL
+          AND room.personal_agent_owner_id = $1 AND room.creator_id = $1 AND room.personal_agent_task_control IS NULL
+          AND (latest.status <> 'cancelled' OR room.personal_agent_resumed_turn_id = latest.id)
+        UNION ALL
+        SELECT 'review', action.id, action.data->>'sourceRoomId', left(action.data->>'title', 120),
+          (action.data->>'createdAt')::timestamptz
+        FROM personal_google_records action
+        WHERE action.client_id = $1 AND action.kind = 'action' AND action.data->>'status' = 'awaiting_review'
+          AND ${ACTIVE_PERSONAL_REVIEW}
+      )
+      SELECT totals.total, page.* FROM (SELECT count(*) AS total FROM pending) totals
+      LEFT JOIN (SELECT * FROM pending ORDER BY created_at DESC, kind, id LIMIT $2 OFFSET $3) page ON TRUE
+      ORDER BY page.created_at DESC, page.kind, page.id`, [clientId, options.limit, options.offset]);
+    const items: PersonalAgentPendingItem[] = result.rows.filter(row => row.id != null).map(row => ({
+      kind: row.kind, id: row.id, ...(row.room_id ? { roomId: row.room_id } : {}),
+      title: (row.title || '').split(/[\r\n]/, 1)[0].replace(/https?:\/\/\S+/gi, '').trim(),
+      createdAt: toIsoString(row.created_at),
+    }));
+    return { items, total: Number(result.rows[0].total) };
+  }
+
   async savePersonalGoogleRecord(value: PersonalGoogleRecord, expectedUpdatedAt?: string): Promise<PersonalGoogleRecord | null> {
     const rows = expectedUpdatedAt
       ? await this.pool.query(`UPDATE personal_google_records SET data=$4::jsonb,connection_id=$5,updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',personal_google_records.updated_at)+INTERVAL '1 millisecond')

@@ -36,6 +36,67 @@ test('an empty side chat has no task to control',{skip:!url},async t=>{
   }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}
 });
 
+test('pending questions include the main chat, side chats, delegated work and goals regardless of read state', { skip: !url }, async () => {
+  const pool = createPostgresPool(url!, logger as any);
+  const store = new PostgresStore(pool, logger as any);
+  const owner = 'pending-' + randomUUID(), now = new Date().toISOString();
+  try {
+    await store.initializeSchema();
+    await store.createPasswordAccountForClient({ clientId: owner, accountId: owner, now });
+    const { mainRoomId } = await store.ensurePersonalAgentProfile(owner);
+    const side = await store.createPersonalAgentThread(owner, 'Side chat');
+    const scheduler = new PersonalAgentScheduler(store as any, { resumeQueuedTurns: async () => {} }, logger as any, {
+      selectedModel: { id: 'gpt-5', apiModel: 'gpt-5', provider: 'openai', label: 'GPT', description: '' },
+    });
+    const { room: delegated } = await scheduler.delegate(owner, { kind: 'plan', prompt: 'Plan a trip', input: {} });
+    const goal = await store.savePersonalAgentGoal({ id: randomUUID(), clientId: owner, title: 'Review', prompt: 'Review the plan',
+      schedule: 'manual', time: '09:00', timezone: 'UTC', enabled: true, createdAt: now, updatedAt: now });
+    const { room: scheduled } = await scheduler.startGoal(goal);
+    const ids = [mainRoomId, side.id, delegated.id, scheduled.id];
+    for (const [index, roomId] of ids.entries()) {
+      const turnId = randomUUID();
+      await store.upsertRoomAgentTurn({ id: turnId, roomId, status: 'complete', startedAt: now,
+        backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now });
+      await pool.query(`INSERT INTO personal_agent_input_requests (id, client_id, room_id, turn_id, question, fields, created_at)
+        SELECT $1 || '-' || lpad(n::text, 3, '0'), $2, $1, $3, repeat('问', 140), '[{"name":"private","type":"text"}]'::jsonb,
+          $4::timestamptz + $5::int * interval '1 second'
+        FROM generate_series(1, $6::int) n`, [roomId, owner, turnId, now, index, index ? 1 : 101]);
+    }
+    const pending = (offset = 0) => store.readPersonalAgentPending(owner, { offset, limit: 2 });
+    await pool.query('UPDATE personal_agent_input_requests SET question = $2 WHERE room_id = $1',
+      [side.id, 'Which address? https://example.com/private\nPrivate details']);
+    const noticeId = randomUUID();
+    await store.savePersonalAgentNotification({ id: noticeId, clientId: owner, eventKey: noticeId, roomId: delegated.id,
+      kind: 'task_input', title: 'Task', body: 'Please answer', createdAt: now });
+    await store.markPersonalAgentNotificationRead(owner, noticeId);
+    const first = await pending();
+    assert.equal(first.total, 104);
+    assert.deepEqual(first.items.map(item => item.roomId), [scheduled.id, delegated.id]);
+    const second = await pending(2);
+    assert.deepEqual(second.items[1], { kind: 'input', id: mainRoomId + '-001', roomId: mainRoomId, title: '问'.repeat(120), createdAt: now });
+    assert.equal(second.items[0].roomId, side.id);
+    assert.equal(second.items[0].title, 'Which address?');
+    assert.deepEqual(await pending(104), { items: [], total: 104 });
+    const service = new PersonalAgentTaskService(store as any);
+    const id = second.items[1].id;
+    assert.equal((await service.detail(owner, mainRoomId)).requests.some(item => item.id === id), false);
+    const selected = await service.detail(owner, mainRoomId, undefined, id);
+    assert.equal(selected.requests.filter(item => item.id === id).length, 1);
+    await assert.rejects(service.detail(owner, side.id, undefined, id), { statusCode: 404 });
+    await assert.rejects(service.detail('other', mainRoomId, undefined, id), { statusCode: 404 });
+    await store.answerPersonalAgentInputRequest(owner, id, { text: 'Answered', fields: {} });
+    assert.equal((await pending()).total, 103);
+    await pool.query("UPDATE rooms SET personal_agent_task_control = 'paused' WHERE id = $1", [mainRoomId]);
+    await pool.query("UPDATE rooms SET personal_agent_task_control = 'cancelled' WHERE id = $1", [delegated.id]);
+    await pool.query("UPDATE room_agent_turns SET status = 'cancelled' WHERE room_id = $1", [scheduled.id]);
+    assert.deepEqual((await pending()).items.map(item => item.roomId), [side.id]);
+  } finally {
+    await pool.query('DELETE FROM rooms WHERE creator_id = $1', [owner]);
+    await pool.query('DELETE FROM accounts WHERE id = $1', [owner]);
+    await pool.end?.();
+  }
+});
+
 test('a task can ask for input after 100 answered questions',{skip:!url},async t=>{
   const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`long-input-${randomUUID()}`;
   try{

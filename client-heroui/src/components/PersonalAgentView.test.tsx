@@ -6,6 +6,7 @@ import { PersonalAgentView } from './PersonalAgentView';
 import type { PersonalAgentSnapshot } from '../utils/personalAgent';
 
 const api = vi.hoisted(() => ({
+  readPersonalAgentPending: vi.fn(),
   personalGoogleRequest:vi.fn(),readPersonalAgentNotifications: vi.fn(), markPersonalAgentNotificationRead: vi.fn(), readPersonalAgentWatches: vi.fn(), createPersonalAgentWatch: vi.fn(), controlPersonalAgentWatch: vi.fn(), removePersonalAgentWatch: vi.fn(),
   readPersonalAgentIdeas: vi.fn(), refreshPersonalAgentIdeas: vi.fn(), acceptPersonalAgentIdea: vi.fn(), dismissPersonalAgentIdea: vi.fn(),
   generatePersonalAgentChatTitle: vi.fn(), delegatePersonalAgentTask: vi.fn(), getPersonalAgent: vi.fn(), getCodexConnectionStatus: vi.fn(), createPersonalAgentThread: vi.fn(), updatePersonalAgentThread: vi.fn(),
@@ -50,6 +51,7 @@ describe('PersonalAgentView', () => {
     vi.clearAllMocks();
     localStorage.clear();
     api.personalGoogleRequest.mockResolvedValue({actions:[]});
+    api.readPersonalAgentPending.mockResolvedValue({items:[],total:0});
     api.getPersonalAgent.mockResolvedValue(snapshot);
     api.readPersonalAgentNotifications.mockResolvedValue({ notifications: [], total: 0, unread: 0 });
     api.readPersonalAgentWatches.mockResolvedValue({ watches: [], total: 0 });
@@ -116,6 +118,29 @@ describe('PersonalAgentView', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'personalUpdateRead' }));
     await screen.findByRole('button', { name: 'personalNotificationRead' });
     await act(async () => finish({ unread: 1 }));
+    expect(bell.nextElementSibling).toBeNull();
+  });
+
+  it('clears the inbox when switching accounts, even with an older request still in flight', async () => {
+    const item = {kind:'input',id:'question',roomId:'main-1',title:'Private question',createdAt:snapshot.profile.createdAt};
+    api.readPersonalAgentPending.mockResolvedValue({items:[item],total:1});
+    const view = render(<PersonalAgentView {...props()} />);
+    fireEvent.click(await screen.findByRole('button',{name:'personalUpdates'}));
+    await screen.findByText(item.title);
+    let finish!: (result: unknown) => void;
+    api.readPersonalAgentPending.mockReturnValueOnce(new Promise(resolve => {finish=resolve;}))
+      .mockResolvedValue({items:[],total:0});
+    fireEvent.focus(window);
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[],profile:{...snapshot.profile,clientId:'client-2',name:'Another agent'}});
+    view.rerender(<PersonalAgentView {...props()} clientId="client-2" />);
+    expect(screen.queryByText(item.title)).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await screen.findByText('Another agent');
+    const bell = screen.getByRole('button',{name:'personalUpdates'});
+    fireEvent.click(bell);
+    await screen.findByText('personalNotificationCaughtUp');
+    await act(async()=>finish({items:[item],total:1}));
+    expect(screen.queryByText(item.title)).toBeNull();
     expect(bell.nextElementSibling).toBeNull();
   });
 
@@ -368,7 +393,7 @@ describe('PersonalAgentView', () => {
     const pending = new Promise(() => {});
     api.getCodexConnectionStatus.mockReturnValueOnce(pending);
     api.readPersonalAgentNotifications.mockReturnValueOnce(pending);
-    api.personalGoogleRequest.mockReturnValueOnce(pending);
+    api.readPersonalAgentPending.mockReturnValueOnce(pending);
     const callbacks = props();
     render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('Muse');

@@ -4,6 +4,7 @@ import { AddressInfo } from 'node:net';
 import express from 'express';
 import { registerPersonalAgentRoutes, PersonalAgentRouteOptions } from './personalAgentRoutes';
 import { PersonalAgentIdeaService } from '../services/personalAgentIdeas';
+import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalGoogleError } from '../services/personalAgentGoogleAuth';
 import { getRoomActor, authorizeRoomAction } from '../socket/roomAuthorization';
 import { PersonalAgentGoal, PersonalAgentIdea, PersonalAgentProfile, Room } from '../types';
@@ -21,7 +22,7 @@ const profile: PersonalAgentProfile = {
 const closes: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(closes.splice(0).map(close => close())); });
 
-async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
+async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas' | 'tasks'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
   const profiles = new Map([['owner', { ...profile }], ['other', { ...profile, clientId: 'other', mainRoomId: 'other-main' }]]);
   const goals = new Map<string, PersonalAgentGoal>();
   const rooms = new Map<string, Room>([[privateRoom.id, { ...privateRoom }]]);
@@ -71,6 +72,47 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('authenticates pending reads and validates the page before querying the owner', async () => {
+    const calls: unknown[] = [];
+    const { request, base } = await startServer({}, {
+      readPersonalAgentPending: async (owner, page) => {
+        calls.push([owner, page]);
+        return { items: [], total: 0 };
+      },
+    });
+    const path = '/api/personal-agent/pending?clientId=owner';
+    assert.equal((await fetch(base + path)).status, 401);
+    assert.equal((await request(path, 'other')).status, 401);
+    assert.equal((await request('/api/personal-agent/pending?clientId=guest', 'guest')).status, 401);
+    for (const invalid of ['limit=0', 'limit=51', 'limit=1.5', 'limit=2&limit=3', 'offset=-1', 'offset=0.5', 'offset=bad']) {
+      assert.equal((await request(path + '&' + invalid)).status, 400, invalid);
+    }
+    const page = await request(path);
+    assert.match(page.headers.get('cache-control') || '', /no-store/);
+    assert.deepEqual(await page.json(), { items: [], total: 0 });
+    assert.equal((await request('/api/personal-agent/pending?clientId=other&offset=10&limit=50', 'other')).status, 200);
+    assert.deepEqual(calls, [['owner', { limit: 20, offset: 0 }], ['other', { limit: 50, offset: 10 }]]);
+  });
+
+  it('returns the exact review version and passes the selected question through to its room', async () => {
+    const action = { id: 'pending', status: 'awaiting_review', data: { body: 'review text' } };
+    const google = new PersonalAgentGoogleService({
+      readPersonalAgentReview: async (who: string, id: string) => who === 'owner' && id === action.id
+        ? { clientId: who, kind: 'action', id, data: action, updatedAt: now } : null,
+    } as any, {} as any, {} as any);
+    const { request } = await startServer({ google, tasks: {
+      detail: async (...args: unknown[]) => ({ args }),
+    } as any });
+    const path = '/api/personal-agent/actions/';
+    assert.equal((await request(path + 'pending?clientId=other', 'other')).status, 404);
+    assert.equal((await request(path + 'missing?clientId=owner')).status, 404);
+    const response = await request(path + 'pending?clientId=owner');
+    assert.match(response.headers.get('cache-control') || '', /no-store/);
+    assert.deepEqual(await response.json(), { action: { ...action, updatedAt: now } });
+    const selected = await request('/api/personal-agent/tasks/main?clientId=owner&beforeMessageId=cursor&requestId=input');
+    assert.deepEqual(await selected.json(), { args: ['owner', 'main', 'cursor', 'input'] });
+  });
+
   it('reuses the snapshot and skips mail and task reads for disconnected accounts', async () => {
     const reads = { rooms: 0, goals: 0, mail: 0, tasks: 0 };
     const chats: Room[] = Array.from({ length: 100 }, (_, i) => ({

@@ -134,12 +134,21 @@ export class PersonalAgentGoogleService {
     }
     return {actions:actions.map(item=>({...item.data as unknown as PersonalGoogleAction,updatedAt:item.updatedAt}))};
   }
+  async action(clientId: string, id: string) {
+    const item = await this.store.readPersonalAgentReview!(clientId, id);
+    if (!item) throw new PersonalGoogleError('Action not found', 404);
+    return { action: { ...item.data as unknown as PersonalGoogleAction, id: item.id, updatedAt: item.updatedAt } };
+  }
   private async assertSourceTask(clientId:string,action:PersonalGoogleAction){
     if(!action.sourceRoomId)return;
     const room=await this.store.getRoomById(action.sourceRoomId);
     const turns=await this.store.readRoomAgentTurns!(action.sourceRoomId);
     const latest=turns[turns.length-1];
-    if(room?.personalAgentTaskControl || room?.personalAgentOwnerId!==clientId || (latest?.id!==action.sourceTurnId && room.personalAgentResumedTurnId!==action.sourceTurnId) || (!['running','complete'].includes(latest?.status || '') && room.personalAgentResumedTurnId!==latest?.id))throw new PersonalGoogleError('Resume the task before approving this action. Cancelled tasks cannot execute.',409);
+    const resumed = latest?.status === 'cancelled' && room?.personalAgentResumedTurnId === latest.id;
+    if (room?.personalAgentOwnerId !== clientId || room.creatorId !== clientId || room.personalAgentTaskControl
+      || !latest || latest.id !== action.sourceTurnId || (!resumed && !['running', 'complete'].includes(latest.status))) {
+      throw new PersonalGoogleError('Resume the task before approving this action. Cancelled tasks cannot execute.', 409);
+    }
   }
   async decide(clientId: string, id: string, expectedUpdatedAt: string, decision: 'approve' | 'deny') {
     const stored = (await this.records(clientId,'action',id))[0];

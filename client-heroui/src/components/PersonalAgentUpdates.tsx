@@ -24,7 +24,7 @@ SOFTWARE.
 Ported from OpenMuse NotificationsSheet in agent-ui.tsx (73a7149).
 */
 import React from 'react';
-import { Button } from '@heroui/react';
+import { Button, Spinner } from '@heroui/react';
 import { Icon } from '@iconify/react';
 import { useTranslation } from 'react-i18next';
 import { readPersonalAgentNotifications, markPersonalAgentNotificationRead, type PersonalAgentNotification } from '../utils/personalAgent';
@@ -32,25 +32,30 @@ import type { Room } from '../utils/types';
 
 export const PersonalAgentUpdates: React.FC<{
   clientId: string; rooms: Room[]; mode: 'banner'|'list'; enabled: boolean;
+  showEmpty?: boolean;
   onUnreadChange: (count: number) => void;
   onRoomSelect: (room: Room)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
-}> = ({clientId,rooms,mode,enabled,onUnreadChange,onRoomSelect,onOpenUpdates,showError})=>{
+}> = ({clientId,rooms,mode,enabled,showEmpty=true,onUnreadChange,onRoomSelect,onOpenUpdates,showError})=>{
   const {t}=useTranslation();
   const [updates,setUpdates]=React.useState<PersonalAgentNotification[]>([]),[total,setTotal]=React.useState(0),[unread,setUnread]=React.useState(0);
   const [busy,setBusy]=React.useState<string>();
-  const [loading,setLoading]=React.useState(false);
+  const [loading,setLoading]=React.useState(true);
+  const [failed,setFailed]=React.useState(false);
   const receipts=React.useRef(new Map<string,PersonalAgentNotification>());
-  const live=React.useRef(true),pending=React.useRef(false),loaded=React.useRef(50);loaded.current=Math.max(50,updates.length);
-  React.useEffect(()=>{live.current=true;return()=>{live.current=false}},[]);
+  const live=React.useRef(true),version=React.useRef(0),loaded=React.useRef(50);loaded.current=Math.max(50,updates.length);
+  React.useEffect(()=>{live.current=true;return()=>{live.current=false;version.current += 1;}},[]);
   const refresh=React.useCallback(async(offset=0,background=false)=>{
-    if(!enabled||pending.current)return;pending.current=true;if(!background)setLoading(true);
+    if(!enabled)return;
+    const current=++version.current;
+    if(!background)setLoading(true);
     try {
       const readCount = receipts.current.size;
       const found=await readPersonalAgentNotifications(clientId,mode==='banner',offset);
-      if(background&&mode==='list')while(found.notifications.length<loaded.current&&found.notifications.length<found.total){
+      if(background&&mode==='list')while(current===version.current&&found.notifications.length<loaded.current&&found.notifications.length<found.total){
         const next=await readPersonalAgentNotifications(clientId,false,found.notifications.length);if(!next.notifications.length)break;found.notifications.push(...next.notifications);found.total=next.total;
       }
-      if(!live.current)return;
+      if(current!==version.current)return;
+      setFailed(false);
       found.notifications=found.notifications.map(notice=>receipts.current.get(notice.id)||notice).filter(notice=>mode!=='banner'||!notice.readAt);
       setUpdates(previous=>offset ? [...previous,...found.notifications.filter(notice=>!previous.some(item=>item.id===notice.id))] : found.notifications);
       setTotal(found.total);
@@ -59,10 +64,18 @@ export const PersonalAgentUpdates: React.FC<{
         setUnread(found.unread);
         onUnreadChange(found.unread);
       }
-    }catch(error){if(live.current&&!background)showError(error instanceof Error ? error.message : String(error));}
-    finally{pending.current=false;if(live.current&&!background)setLoading(false)}
-  },[clientId,mode,enabled,showError,onUnreadChange]);
-  React.useEffect(()=>{void refresh();if(!enabled)return;const timer=window.setInterval(()=>{if(!document.hidden)void refresh(0,true)},15000);return()=>window.clearInterval(timer)},[enabled,refresh]);
+    }catch{if(current===version.current)setFailed(true);}
+    finally{if(current===version.current)setLoading(false)}
+  },[clientId,mode,enabled,onUnreadChange]);
+  React.useEffect(()=>{
+    if(!enabled)return;
+    void refresh();
+    const visible=()=>{if(!document.hidden)void refresh(0,true);};
+    const timer=window.setInterval(visible,15000);
+    window.addEventListener('focus',visible);
+    document.addEventListener('visibilitychange',visible);
+    return()=>{version.current += 1;window.clearInterval(timer);window.removeEventListener('focus',visible);document.removeEventListener('visibilitychange',visible);};
+  },[enabled,refresh]);
   const markRead=async(notice:PersonalAgentNotification)=>{
     if(busy)return false;
     if(notice.readAt)return true;
@@ -79,7 +92,11 @@ export const PersonalAgentUpdates: React.FC<{
   if(!enabled||(mode==='banner'&&!updates.length))return null;
   const visible=mode==='banner' ? updates.slice(0,1) : updates;
   return <section className="space-y-3" aria-label={t('personalUpdates')}>
-    {mode==='list'&&!loading&&!updates.length&&<div className="space-y-2 py-8 text-center"><Icon icon="lucide:bell" className="mx-auto h-6 w-6 text-default-400"/><p className="font-medium">{t('personalNotificationCaughtUp')}</p><p className="text-sm text-default-500">{t('personalNotificationEmptyHint')}</p></div>}
+    {mode==='list'&&<h3 className="text-sm font-semibold">{t('notifications')}{unread>0 && <span className="ml-2 rounded-full bg-secondary/10 px-2 py-0.5 text-xs text-secondary">{t('personalNotificationsUnread',{count:unread})}</span>}</h3>}
+    {loading&&!updates.length&&<Spinner size="sm" label={t('personalAgentLoading')}/>}
+    {failed&&<div className="flex flex-wrap items-center gap-2 text-sm"><p role="alert" className="text-danger">{t('personalNotificationsLoadFailed')}</p><Button size="sm" isLoading={loading} onPress={()=>void refresh()}>{t('retry')}</Button></div>}
+    {mode==='list'&&showEmpty&&!loading&&!failed&&!updates.length&&<div className="space-y-2 py-8 text-center"><Icon icon="lucide:bell" className="mx-auto h-6 w-6 text-default-400"/><p className="font-medium">{t('personalNotificationCaughtUp')}</p><p className="text-sm text-default-500">{t('personalNotificationEmptyHint')}</p></div>}
+    {mode==='list'&&!showEmpty&&!loading&&!failed&&!updates.length&&<p className="text-sm text-default-500">{t('personalNotificationsEmpty')}</p>}
     {visible.map(notice=>{
       const room=rooms.find(value=>value.id===notice.roomId);
       return <article key={notice.id} className={`space-y-2 rounded-[22px] p-5 ${notice.readAt?'bg-content2':'bg-secondary/15'}`} data-testid="personal-update-card">

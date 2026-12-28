@@ -9,19 +9,19 @@ import { PersonalAgentCalendar } from './PersonalAgentCalendar';
 import { PersonalAgentFiles } from './PersonalAgentFiles';
 import React from 'react';
 import { PersonalAgentTracking } from './PersonalAgentTracking';
-import { PersonalAgentUpdates } from './PersonalAgentUpdates';
+import { PersonalAgentInbox } from './PersonalAgentInbox';
 import { PersonalAgentIdeas } from './PersonalAgentIdeas';
 import { PersonalAgentMemory } from './PersonalAgentMemory';
 import { PersonalAgentGoals } from './PersonalAgentGoals';
 import { PersonalAgentChats } from './PersonalAgentChats';
-import { Button, Checkbox, Input, Spinner,Modal,ModalContent,ModalHeader,ModalBody } from '@heroui/react';
+import { Button, Checkbox, Input, Spinner } from '@heroui/react';
 import { Icon } from '@iconify/react';
 import { useTranslation } from 'react-i18next';
 import { getCodexConnectionStatus, type CodexConnectionStatus } from '../utils/codexConnection';
 import { pickNewerRoom, sortRoomsByLastActivityDesc } from '../utils/roomState';
 import {
-  getPersonalAgent,readPersonalAgentNotifications,personalGoogleRequest, updatePersonalAgentProfile,answerPersonalAgentTaskInput,
-  type PersonalAgentProfile, type PersonalAgentSnapshot,type PersonalGoogleAction,type PersonalMail,
+  getPersonalAgent, updatePersonalAgentProfile,answerPersonalAgentTaskInput,
+  type PersonalAgentProfile, type PersonalAgentSnapshot,type PersonalMail,
 } from '../utils/personalAgent';
 import type { Room } from '../utils/types';
 
@@ -53,7 +53,10 @@ const panelClass = 'rounded-2xl border border-divider bg-content1';
 const mutedClass = 'text-default-500';
 
 
-export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
+export const PersonalAgentView: React.FC<PersonalAgentViewProps> = props =>
+  <AgentAccount key={props.clientId} {...props} />;
+
+const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   conversation, selectedRoomId, conversationSelection, clientId, roomUpdates, onRoomSelect, onMainRoomSelect, onOpenConnections, onBack, showSuccess, showError,
 }) => {
   const { t } = useTranslation();
@@ -67,14 +70,6 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
   const [threadsOpen,setThreadsOpen]=React.useState(false);
   const [delegateOpen,setDelegateOpen]=React.useState(false);
   const [taskId,setTaskId]=React.useState<string>();
-  const [pendingNotifications,setPendingNotifications]=React.useState(0);
-  const notificationVersion = React.useRef(0);
-  const updateUnread = React.useCallback((count: number) => {
-    notificationVersion.current += 1;
-    setPendingNotifications(count);
-  }, []);
-  const [pendingReviews,setPendingReviews]=React.useState(0);
-  const [notificationsOpen,setNotificationsOpen]=React.useState(false);
   const [computerOpen,setComputerOpen]=React.useState(false);
   const [computerTab,setComputerTab]=React.useState<'Desktop'>();
   const [initialMail,setInitialMail]=React.useState<PersonalMail>();
@@ -94,15 +89,6 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
     void getCodexConnectionStatus(clientId).then(
       status => { if (isCurrent()) setConnection(status); },
       () => { if (isCurrent()) setConnection(null); },
-    );
-    const badgeVersion = notificationVersion.current;
-    void readPersonalAgentNotifications(clientId, true).then(
-      result => { if (isCurrent() && badgeVersion === notificationVersion.current) setPendingNotifications(result.unread); },
-      () => {},
-    );
-    void personalGoogleRequest<{ actions: PersonalGoogleAction[] }>(clientId, '/actions').then(
-      result => { if (isCurrent()) setPendingReviews(result.actions.filter(action => action.status === 'awaiting_review').length); },
-      () => {},
     );
     try {
       const agent = await getPersonalAgent(clientId);
@@ -179,7 +165,7 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
             <span className="text-base font-semibold tracking-[-0.4px]">{snapshot.profile.name}</span><span className="max-w-full truncate text-[11px] text-default-500">{agentStatus}</span>
           </button>
           {tab==='chats' && <div className="mt-1 text-center"><Button size="sm" variant="flat" className="h-6 rounded-full text-xs" onPress={()=>{setComputerTab(undefined);setComputerOpen(true);}} startContent={<Icon icon="lucide:monitor"/>}>{t('personalAgentComputer')}</Button></div>}
-          <div className="absolute right-0 top-4"><Button isIconOnly size="sm" variant="light" aria-label={t('personalUpdates')} onPress={()=>setNotificationsOpen(true)}><Icon icon="lucide:bell" className="h-5 w-5"/></Button>{pendingNotifications+pendingReviews>0 && <span aria-hidden="true" className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}</div>
+          <PersonalAgentInbox clientId={clientId} rooms={rooms} onTask={setTaskId} onChange={refresh} showError={showError}/>
         </header>
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
         {(['files','memory','tracking','mail','calendar'] as AgentTab[]).includes(tab) && <Button size="sm" variant="light" className="mb-[18px]" onPress={()=>setTab('apps')} startContent={<Icon icon="lucide:arrow-left" />}>{t('personalAgentBackToApps')}</Button>}
@@ -246,7 +232,6 @@ export const PersonalAgentView: React.FC<PersonalAgentViewProps> = ({
         <PersonalAgentComputer clientId={clientId} mainRoomId={selectedRoomId || snapshot.profile.mainRoomId} available={isConnected} initialTab={computerTab} isOpen={computerOpen} onClose={()=>setComputerOpen(false)} onFiles={file=>{setFileId(file?.id);setTab('files');}}/>
         <PersonalAgentDelegate clientId={clientId} isOpen={delegateOpen} onClose={()=>setDelegateOpen(false)} onTask={room=>{setSnapshot(previous=>previous?{...previous,rooms:[...previous.rooms,room]}:previous);setTaskId(room.id);}}/>
         {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} isOpen onClose={()=>{setTaskId(undefined);void refresh();}} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}
-        <Modal isOpen={notificationsOpen && !taskId} onClose={()=>setNotificationsOpen(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t('personalUpdates')}</ModalHeader><ModalBody className="pb-6"><p className="text-sm text-default-500">{t('personalTaskNotificationsHint')}</p><PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={notificationsOpen} onUnreadChange={updateUnread} onRoomSelect={room=>{setNotificationsOpen(false);setTaskId(room.id);}} onOpenUpdates={()=>{}} showError={showError}/></ModalBody></ModalContent></Modal>
         <nav className="shrink-0 pb-[7px] pt-[10px] sm:pb-[22px]" aria-label={t('personalAgentSections')}>
           <div className="mx-auto flex w-full max-w-[370px] rounded-[40px] border border-divider bg-content1 p-[5px] shadow-sm">{tabs.map(item => {
             const active=tab===item.key || (item.key==='apps' && ['files','memory','tracking','mail','calendar'].includes(tab));

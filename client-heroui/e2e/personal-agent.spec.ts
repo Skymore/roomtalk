@@ -1309,3 +1309,116 @@ test('opens source mail and memory cards from the personal chat with explicit to
     await page.screenshot({path:'/tmp/roomtalk-openmuse-source-memory-mobile.png',fullPage:true});
   }finally{await pool.end();}
 });
+
+test('resumes an unanswered main chat question from Updates with no task notification', async ({ page, context, request }) => {
+  test.setTimeout(90000);
+  const clientId = await seedClient(context, uniqueName('pending-question'));
+  await page.addInitScript(() => { window.open = () => null; });
+  await openRoomsPage(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByLabel('User ID password', { exact: true }).first().fill('Pending-question-2026');
+  await page.getByRole('button', { name: 'Set password', exact: true }).click();
+  await expect(page.getByText('User ID password saved.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Connect Codex', exact: true }).click();
+  await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+  const token = (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!;
+  const headers = accountHeaders(clientId, token);
+  await openPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const roomId = (await (await request.get(root, { headers })).json()).profile.mainRoomId;
+  const editor = page.getByTestId('message-editor');
+  await editor.fill('Plan an afternoon walk.');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  let turnId = '';
+  await expect.poll(async () => {
+    const messages = await (await request.get(`${serverURL}/api/rooms/${roomId}/messages?clientId=${clientId}`, { headers })).json() as Message[];
+    turnId = messages.find(message => message.turnId)?.turnId || '';
+    return Boolean(turnId);
+  }).toBe(true);
+  const claims = { v: 1, jti: randomUUID(), roomId, clientId, turnId, mode: 'fullAccess', exp: Math.floor(Date.now() / 1000) + 60 };
+  const payload = Buffer.from(JSON.stringify(claims, Object.keys(claims).sort())).toString('base64url');
+  const authorization = `Bearer ${payload}.${createHmac('sha256', 'e2e-personal-result-context-secret').update(payload).digest('base64url')}`;
+  const question = 'Where should the walk start?';
+  const needed = await request.patch(`${serverURL}/api/code-agent/room-context/personal-task`, { headers: { authorization }, data: { question } });
+  expect(needed.status()).toBe(200);
+  const id = (await needed.json()).request.id;
+  await expectCompletedTurn(request, clientId, token, roomId);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await editor.fill('Keep this draft');
+  const bell = page.getByRole('button', { name: 'Updates for you', exact: true });
+  await bell.click();
+  const item = page.getByTestId('personal-pending-item').filter({ hasText: question });
+  await expect(item).toHaveAttribute('data-item-id', id);
+  await expect(item).toHaveAttribute('data-kind', 'input');
+  await expect(page.getByText("You're all caught up", { exact: true })).toHaveCount(0);
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click();
+  await bell.click();
+  await item.click();
+  await expect(page.getByRole('heading', { name: question, exact: true })).toBeVisible();
+  await page.getByLabel('Your answer', { exact: true }).fill('The public library');
+  await page.getByRole('button', { name: 'Continue task', exact: true }).click();
+  await expect.poll(async () => (await (await request.get(`${root}/pending`, { headers })).json()).total).toBe(0);
+  await expect(page.getByRole('heading', { name: question, exact: true })).toHaveCount(0);
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(item).toHaveCount(0);
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click();
+  await expect(editor).toHaveText('Keep this draft');
+  const detail = await (await request.get(`${root}/tasks/${roomId}`, { headers })).json();
+  expect(detail.requests.find((r: {id: string}) => r.id === id).answer.text).toBe('The public library');
+});
+
+test('reviews a standalone email from Updates without an implicit decision', async ({ page, context, request }) => {
+  test.setTimeout(90000);
+  const clientId = await seedClient(context, uniqueName('pending-review'));
+  await openRoomsPage(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByLabel('User ID password', { exact: true }).first().fill('Pending-review-2026');
+  await page.getByRole('button', { name: 'Set password', exact: true }).click();
+  await expect(page.getByText('User ID password saved.', { exact: true })).toBeVisible();
+  const headers = accountHeaders(clientId, (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!);
+  await openPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
+  const { createPostgresPool } = requireServer('./dist/src/repositories/postgresPool.js');
+  const { PostgresStore } = requireServer('./dist/src/repositories/postgresStore.js');
+  const logger = {debug(){},info(){},warn(){},error(){}};
+  const pool = createPostgresPool(process.env.E2E_DATABASE_URL!, logger);
+  const store = new PostgresStore(pool, logger);
+  const generation = randomUUID(), connectionId = randomUUID(), id = randomUUID();
+  const title = 'Review lunch invitation';
+  const now = new Date().toISOString();
+  try {
+    await store.rotatePersonalGoogleCredential(clientId, generation, false);
+    expect(await store.savePersonalGoogleCredential({clientId, generation, connectionId}, generation)).toBe(true);
+    await store.savePersonalGoogleRecord({
+      clientId, kind: 'action', id, connectionId, updatedAt: now,
+      data: {
+        id, account: 'test@example.com', kind: 'email.send', title, connectionId, status: 'awaiting_review',
+        data: {to: ['review@example.com'], subject: 'Lunch proposal', body: 'Private lunch details', attachmentIds: []},
+        createdAt: now, expiresAt: new Date(Date.now() + 1800000).toISOString(),
+      },
+    });
+  } finally { await pool.end(); }
+  const list = await (await request.get(`${root}/pending`, {headers})).json();
+  expect(list).toMatchObject({total: 1, items: [{id, kind: 'review', title}]});
+  expect(JSON.stringify(list)).not.toMatch(/example\.com|Private lunch details/);
+  await page.setViewportSize({width: 320, height: 640});
+  await page.getByRole('button', { name: 'Updates for you', exact: true }).click();
+  const item = page.getByTestId('personal-pending-item');
+  await expect(item).toHaveAttribute('data-item-id', id);
+  await expect(item).toHaveAttribute('data-kind', 'review');
+  await expect(item).toContainText(title);
+  await item.click();
+  await expect(page.getByText('Private lunch details', {exact: true})).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const status = async () => (await (await request.get(`${root}/actions/${id}`, {headers})).json()).action.status;
+  expect(await status()).toBe('awaiting_review');
+  await page.getByRole('button', {name: 'Decline', exact: true}).click();
+  await expect(page.getByText('Declined; no changes made', {exact: true})).toBeVisible();
+  expect(await status()).toBe('denied');
+  await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).last().click();
+  await expect(page.getByText("You're all caught up", {exact: true})).toBeVisible();
+  await expect(item).toHaveCount(0);
+});

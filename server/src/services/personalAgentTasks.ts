@@ -37,17 +37,24 @@ export class PersonalAgentTaskService {
     }
     return this.continuation.delegate(clientId,value);
   }
-  async detail(clientId:string,roomId:string,beforeMessageId?:unknown){
+  async detail(clientId:string,roomId:string,beforeMessageId?:unknown,requestId?:unknown){
     if(beforeMessageId!==undefined && (typeof beforeMessageId!=='string' || !beforeMessageId || beforeMessageId.length>100))throw new RangeError('Invalid task history page');
+    if(requestId!==undefined && (typeof requestId!=='string' || !requestId || requestId.length>100))throw new RangeError('Invalid input request id');
     const room=await this.room(clientId,roomId);
     const watch=(await this.store.readPersonalAgentWatches!(clientId,{roomId,limit:1})).watches[0];
     if(watch){
+      if(requestId)throw new PersonalAgentTaskError('Input request not found',404);
       room.personalAgentTaskKind='monitor';
       room.personalAgentTaskStatus=watch.status==='active'?'scheduled':watch.status==='paused'?'paused':'cancelled';
       room.personalAgentTaskSummary=watch.error || watch.lastText?.slice(0,1000);
       return {room,task:{kind:'monitor' as const,prompt:`Watch ${watch.url}. ${watch.condition==='change'?'Notify me when it changes.':watch.condition==='contains'?`Notify me when it contains “${watch.value}”.`:`Notify me when the price is below $${watch.value}.`}`},watch:personalWatchMetadata(watch),turns:[],messages:[],requests:[],actions:[],files:[],browsers:[],hasMore:false};
     }
     const [turns,page,requests,task,actions,files,observations]=await Promise.all([this.store.readRoomAgentTurns!(roomId),this.store.readMessagePageByRoom(roomId,{limit:100,...(beforeMessageId?{beforeMessageId:beforeMessageId as string}:{})}),this.store.readPersonalAgentInputRequests!(clientId,roomId),this.store.readPersonalAgentTask?.(clientId,roomId),this.store.readPersonalGoogleRecords!(clientId,'action'),this.store.readPersonalAgentFiles!(clientId,{roomId,limit:100}),this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,limit:100})]);
+    if(requestId && !requests.some(request=>request.id===requestId)){
+      const selected=await this.store.readPersonalAgentInputRequest!(clientId,roomId,requestId);
+      if(!selected)throw new PersonalAgentTaskError('Input request not found',404);
+      requests.unshift(selected);
+    }
     const sessionIds=[...new Set(observations.observations.flatMap(visit=>visit.sessionId?[visit.sessionId]:[]))];
     const sessions=await Promise.all(sessionIds.map(id=>this.store.getPersonalAgentBrowserSession!(clientId,id)));
     const browsers=sessions.flatMap(session=>session?[personalBrowserMetadata(session)]:[]);

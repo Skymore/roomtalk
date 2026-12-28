@@ -25,33 +25,106 @@ Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 */
 // ReviewDetail port; original MIT notice is retained in personalAgentDateTime.ts.
 import React from 'react';
-import { Button,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader } from '@heroui/react';
+import { Button,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
-import { PersonalGoogleAction,personalGoogleRequest,PersonalAgentFile,readPersonalAgentFiles } from '../utils/personalAgent';
+import { PersonalGoogleAction,personalGoogleRequest,PersonalAgentFile,readPersonalAgentFiles,readPersonalAgentAction } from '../utils/personalAgent';
 
-export const PersonalAgentGoogleReview: React.FC<{
-  clientId:string;action:PersonalGoogleAction;onClose:()=>void;onDone:()=>void;onEdit?:(action:PersonalGoogleAction)=>void;
-}> = ({clientId,action:initial,onClose,onDone,onEdit}) => {
+type ReviewProps = {
+  clientId:string;onClose:()=>void;onDone:()=>void;onEdit?:(action:PersonalGoogleAction)=>void;
+} & ({action:PersonalGoogleAction;actionId?:never} | {actionId:string;action?:never});
+
+export const PersonalAgentGoogleReview: React.FC<ReviewProps> = props =>
+  <ReviewDetail key={JSON.stringify([props.clientId,props.actionId || props.action?.id])} {...props}/>;
+
+function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: ReviewProps) {
   const {t} = useTranslation();
   const [action,setAction] = React.useState(initial),[busy,setBusy] = React.useState(false),[error,setError] = React.useState('');
   const [files,setFiles] = React.useState<PersonalAgentFile[]>([]);
-  React.useEffect(()=>{void readPersonalAgentFiles(clientId).then(result=>setFiles(result.files)).catch(error=>setError(error.message));},[clientId]);
+  const [readError,setReadError] = React.useState('');
+  const [checking,setChecking] = React.useState(false);
+  const version = React.useRef(0);
+  const deciding = React.useRef(false);
+  const load = React.useCallback(async (foreground = false) => {
+    if (!actionId || deciding.current || document.hidden) return;
+    const request = ++version.current;
+    setReadError('');
+    if (foreground) setChecking(true);
+    try {
+      const {action} = await readPersonalAgentAction(clientId,actionId);
+      if (version.current !== request) return;
+      if (action.status === 'awaiting_review' && Date.parse(action.expiresAt) <= Date.now()) {
+        setAction(undefined);
+        setReadError('personalPendingUnavailable');
+        return;
+      }
+      setAction(action);
+    } catch (failure) {
+      if (version.current !== request) return;
+      setAction(undefined);
+      setReadError([401,403,404].includes((failure as {status:number}).status) ? 'personalPendingUnavailable' : 'personalPendingLoadFailed');
+    } finally {
+      if (version.current === request) setChecking(false);
+    }
+  }, [actionId,clientId]);
+  const terminal = !!action && !['awaiting_review','executing'].includes(action.status);
+  React.useEffect(() => {
+    if (!actionId || terminal) return;
+    void load();
+    const refresh = () => { void load(true); };
+    const timer = window.setInterval(() => void load(),15000);
+    window.addEventListener('focus',refresh);
+    document.addEventListener('visibilitychange',refresh);
+    return () => {
+      version.current += 1;
+      window.clearInterval(timer);
+      window.removeEventListener('focus',refresh);
+      document.removeEventListener('visibilitychange',refresh);
+    };
+  }, [actionId,load,terminal]);
+  React.useEffect(() => {
+    if (!actionId || action?.status !== 'awaiting_review') return;
+    const expire = () => {
+      if (deciding.current) return;
+      version.current += 1;
+      setAction(undefined);
+      setReadError('personalPendingUnavailable');
+    };
+    const timer = window.setTimeout(expire, Date.parse(action.expiresAt) - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [actionId,action?.expiresAt,action?.status]);
+  const hasFiles = Array.isArray(action?.data.attachmentIds) && action.data.attachmentIds.length > 0;
+  React.useEffect(()=>{
+    if(hasFiles)void readPersonalAgentFiles(clientId).then(result=>setFiles(result.files)).catch(error=>setError(error.message));
+  },[clientId,hasFiles]);
+  if (!action) return <Modal isOpen onClose={onClose} scrollBehavior="inside"><ModalContent className="personal-agent-theme">
+    <ModalHeader>{t('personalPendingReview')}</ModalHeader>
+    <ModalBody className="pb-6">{readError ? <>
+      <p role="alert" className="text-sm text-danger">{t(readError)}</p>
+      <Button size="sm" onPress={()=>void load()}>{t('retry')}</Button>
+    </> : <Spinner size="sm" label={t('personalAgentLoading')}/>}</ModalBody>
+  </ModalContent></Modal>;
   const decide = async (decision:'approve'|'deny',edit = false) => {
+    if (deciding.current || checking) return;
+    deciding.current = true;
+    version.current += 1;
     setBusy(true);setError('');
     try {
       const result = await personalGoogleRequest<{action:PersonalGoogleAction}>(clientId,`/actions/${encodeURIComponent(action.id)}/decide`,'POST',{expectedUpdatedAt:action.updatedAt,decision});
       setAction(result.action);onDone();
       if (edit && result.action.status === 'denied') onEdit?.(action);
-    } catch(error) {setError(error instanceof Error ? error.message : String(error));}
-    finally {setBusy(false);}
+    } catch(error) {
+      setError(error instanceof Error ? error.message : String(error));
+      deciding.current = false;
+      if(actionId)await load();
+    } finally {deciding.current = false;setBusy(false);}
   };
   const pending = action.status === 'awaiting_review', data = action.data;
   const labels = action.kind === 'email.send'
     ? [['personalGoogleTo',data.to],['personalGoogleCc',data.cc],['personalGoogleBcc',data.bcc],['personalGoogleSubject',data.subject],['personalGoogleMessage',data.body]]
     : [['personalGoogleTitle',data.title],['personalGoogleStart',data.start],['personalGoogleEnd',data.end],['personalGoogleTimeZone',data.timeZone],['personalGoogleLocation',data.location],['personalGoogleDescriptionField',data.description],['personalGoogleAttendees',data.attendees]];
   return <Modal isOpen onClose={onClose} scrollBehavior="inside" size="2xl"><ModalContent className="personal-agent-theme">
-    <ModalHeader>{pending ? t('personalGoogleLastLook') : action.title}</ModalHeader>
-    <ModalBody className="space-y-4">
+    <ModalHeader className="[overflow-wrap:anywhere]">{pending ? t('personalGoogleLastLook') : action.title}</ModalHeader>
+    <ModalBody className="space-y-4 [overflow-wrap:anywhere]">
       <p className="text-sm text-default-500">{t('personalGoogleReviewDescription')}</p>
       <p className="text-xs text-default-500">{t('personalGoogleAccount')}: {action.account}</p>
       <dl className="space-y-3 rounded-3xl border border-default-200 p-5">{labels.map(([label,value])=><div key={String(label)}><dt className="text-xs text-default-500">{t(String(label))}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{Array.isArray(value) ? value.join(', ') : String(value ?? '')}</dd></div>)}</dl>
@@ -61,10 +134,10 @@ export const PersonalAgentGoogleReview: React.FC<{
       {(error || action.error) && <p className="whitespace-pre-wrap text-sm text-danger" role="alert">{error || action.error}</p>}
       {!pending && <p className="text-sm text-default-500">{t(`personalGoogleAction_${action.status}`)}</p>}
     </ModalBody>
-    <ModalFooter>{pending ? <>
+    <ModalFooter className="flex-wrap">{pending ? <>
       {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={busy} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
-      <Button variant="light" isDisabled={busy} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
-      <Button color="secondary" isLoading={busy} onPress={()=>void decide('approve')}>{t(action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}</Button>
+      <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
+      <Button color="secondary" isDisabled={checking} isLoading={busy} onPress={()=>void decide('approve')}>{t(action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}</Button>
     </> : <Button onPress={onClose}>{t('close')}</Button>}</ModalFooter>
   </ModalContent></Modal>;
-};
+}

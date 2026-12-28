@@ -148,6 +148,17 @@ describe('OpenMuse task detail layout',()=>{
     expect(screen.getByRole('button',{name:'personalTaskContinue'})).toBeTruthy();
     expect(within(screen.getByTestId('personal-task-timeline')).getByText('Which departure city should I use?')).toBeTruthy();
   });
+  it('loads only results from the selected question’s turn when opened from a long chat',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.turns=Array.from({length:150},(_,index)=>({...data.turns[0],id:String(index)}));
+    data.requests=[{id:'question',roomId:'task',turnId:'12',question:'Airport?',fields:[],createdAt:now}];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
+    await screen.findByText('Airport?');
+    expect(screen.getAllByTestId('saved-result')).toHaveLength(1);
+    expect(screen.getByTestId('personal-task-timeline').querySelectorAll('article')).toHaveLength(150);
+  });
   it('keeps source excerpts to the original 500 character evidence limit',async()=>{
     const data=detail();data.messages[2].content=JSON.stringify({...searchResult,results:[{...searchResult.results[0],excerpts:['A'.repeat(300),'B'.repeat(900)]}]});
     api.readPersonalAgentTask.mockResolvedValue(data);open();

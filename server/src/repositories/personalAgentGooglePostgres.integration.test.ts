@@ -126,4 +126,75 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     assert.equal(requests.filter(request=>request.method === 'POST' && new URL(request.url).pathname.endsWith('/events')).length,count);
     onRequest=defaultRequest;
   });
+  it('finds an independent review beyond 500 newer records without fetching Google or marking it read', async () => {
+    await connect();
+    const sent = requests.length;
+    const label = '行'.repeat(200);
+    const { action } = await service.propose(owner, { kind: 'email.send', data: {
+      to: ['recipient@example.com'], subject: label, body: 'Private draft', attachmentIds: [],
+    } });
+    await pool.query(`INSERT INTO personal_google_records (client_id, kind, id, data, updated_at)
+      SELECT $1, 'action', 'old-' || n, '{"status":"succeeded"}'::jsonb, clock_timestamp() + interval '1 second'
+      FROM generate_series(1, 501) n`, [owner]);
+    assert.equal((await store.readPersonalGoogleRecords(owner, 'action')).some(item => item.id === action.id), false);
+    const pending = (who = owner) => store.readPersonalAgentPending(who, { limit: 20, offset: 0 });
+    assert.equal((await store.readPersonalAgentNotifications(owner)).total, 0);
+    assert.deepEqual(await pending(), { items: [{
+      kind: 'review', id: action.id, title: action.title.slice(0, 120), createdAt: action.createdAt,
+    }], total: 1 });
+    assert.deepEqual(await pending(other), { items: [], total: 0 });
+    const { action: exact } = await service.action(owner, action.id);
+    assert.equal(exact.updatedAt, action.updatedAt);
+    assert.equal(exact.id, action.id);
+    assert.deepEqual(exact.data, action.data);
+    await assert.rejects(service.action(other, action.id), { status: 404 });
+    const denied = await service.decide(owner, action.id, action.updatedAt, 'deny');
+    assert.deepEqual(await pending(), { items: [], total: 0 });
+    assert.deepEqual(await service.action(owner, action.id), denied);
+    assert.equal(requests.length, sent);
+  });
+
+  it('rechecks expiry, connection, room, active turn and explicit resume before displaying a review', async () => {
+    await connect();
+    const room = await store.createPersonalAgentThread(owner, 'Review source');
+    const now = new Date().toISOString();
+    const turn = { id: randomUUID(), roomId: room.id, status: 'complete' as const, startedAt: now,
+      backend: 'codex-app-server' as const, assistantName: 'Agent', updatedAt: now };
+    await store.upsertRoomAgentTurn(turn);
+    const propose = async (roomId = room.id) => (await service.propose(owner, {
+      kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Review', body: 'Private' },
+    }, { roomId, turnId: turn.id })).action;
+    const review = await propose(), expired = await propose(), executing = await propose();
+    const foreign = await propose((await store.getPersonalAgentProfile(other))!.mainRoomId);
+    await pool.query(`UPDATE personal_google_records SET data = data || '{"expiresAt":"2000-01-01T00:00:00Z"}'::jsonb
+      WHERE client_id = $1 AND kind = 'action' AND id = $2`, [owner, expired.id]);
+    await store.claimPersonalGoogleAction(owner, executing.id, executing.updatedAt, 'executing');
+    const pending = async () => (await store.readPersonalAgentPending(owner, { limit: 20, offset: 0 })).items.map(item => item.id);
+    assert.deepEqual(await pending(), [review.id]);
+    await assert.rejects(service.action(owner, expired.id), { status: 404 });
+    await assert.rejects(service.action(owner, foreign.id), { status: 404 });
+    await pool.query("UPDATE rooms SET personal_agent_task_control = 'paused' WHERE id = $1", [room.id]);
+    assert.deepEqual(await pending(), []);
+    await assert.rejects(service.action(owner, review.id), { status: 404 });
+    await pool.query('UPDATE rooms SET personal_agent_task_control = NULL WHERE id = $1', [room.id]);
+    await store.upsertRoomAgentTurn({ ...turn, status: 'cancelled' });
+    assert.deepEqual(await pending(), []);
+    await pool.query('UPDATE rooms SET personal_agent_resumed_turn_id = $2 WHERE id = $1', [room.id, turn.id]);
+    assert.deepEqual(await pending(), [review.id]);
+    const sibling = await propose();
+    assert.equal((await service.decide(owner, sibling.id, sibling.updatedAt, 'approve')).action.status, 'succeeded');
+    assert.deepEqual(await pending(), [review.id]);
+    const sent = requests.length;
+    // The resume marker remains on the room when a newer turn starts.
+    await store.upsertRoomAgentTurn({ ...turn, id: randomUUID(), startedAt: new Date(Date.now() + 1000).toISOString() });
+    await assert.rejects(service.decide(owner, review.id, review.updatedAt, 'approve'), { status: 409 });
+    assert.equal(requests.length, sent);
+    assert.deepEqual(await pending(), []);
+    await assert.rejects(service.action(owner, review.id), { status: 404 });
+    const standalone = await service.propose(owner, { kind: 'email.send', data: { to: ['a@example.com'], subject: 'Switch', body: 'Private' } });
+    assert.deepEqual(await pending(), [standalone.action.id]);
+    await connect();
+    assert.deepEqual(await pending(), []);
+    await assert.rejects(service.action(owner, standalone.action.id), { status: 404 });
+  });
 });

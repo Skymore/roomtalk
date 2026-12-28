@@ -19,7 +19,13 @@ export function registerPersonalAgentComputerContextRoutes(app:Express,options:{
       if(!room || room.personalAgentOwnerId!==claims.clientId || room.creatorId!==claims.clientId || !await options.store.hasActiveCodeAgentRoomLease!(claims.roomId,new Date().toISOString(),claims.turnId))
         throw new CodeAgentRoomContextError('Personal computer requires an active owner turn',403,'personal_computer_access_denied');
       if(write && room.personalAgentTaskControl)throw new CodeAgentRoomContextError('This task is paused or cancelled',409,'personal_task_paused');
-      if(!write)return res.json(await options.computer.read(claims.clientId,req.query));
+      if(!write){
+        // The interactive desktop URL grants control outside the turn. Only the signed-in user route may issue it.
+        const operation=req.query.operation ?? 'status';
+        if(typeof operation!=='string' || !['status','list','read','screenshot'].includes(operation))
+          throw new CodeAgentRoomContextError('This computer operation is unavailable to agent tools',403,'personal_computer_access_denied');
+        return res.json(await options.computer.read(claims.clientId,req.query));
+      }
       if(!codeAgentModeAllowsWriteTools(claims.mode))throw new CodeAgentRoomContextError('This mode cannot control the personal computer',403,'personal_computer_read_only');
       return res.json(await options.computer.write(claims.clientId,req.body || {},{scope:claims.turnId,signal:abort.signal,claim:{roomId:claims.roomId,turnId:claims.turnId}}));
     }catch(error){

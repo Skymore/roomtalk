@@ -1,6 +1,6 @@
 import { Blob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PersonalAgentBrowserControl, PersonalAgentBrowserVisits } from './PersonalAgentBrowser';
 import type { RoomAgentTurn } from '../utils/types';
 const api = vi.hoisted(() => ({ actInPersonalBrowser: vi.fn(), takePersonalBrowserControl: vi.fn(), releasePersonalBrowserControl: vi.fn(),
@@ -14,7 +14,7 @@ const held = { id: 'control', fence: 7 };
 const turn: RoomAgentTurn = { id: 'turn', roomId: 'room', status: 'complete', startedAt: '2026-10-06T10:00:00Z', updatedAt: '2026-10-06T10:01:00Z', backend: 'codex-app-server', assistantName: 'Codex' };
 const visit = { id: 'visit', roomId: 'room', turnId: 'turn', url: 'https://example.org/original', title: 'Original source', createdAt: turn.startedAt };
 const frame = { session: { id: 'session', roomId: 'room', url: 'https://example.org/current', title: 'Current page', updatedAt: turn.updatedAt }, screenshot: 'actual-jpeg-bytes', viewport: { width: 1280, height: 800 }, closed: false };
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 const setupControl = () => { api.takePersonalBrowserControl.mockResolvedValue({ control: held }); api.releasePersonalBrowserControl.mockResolvedValue({ released: true }); api.actInPersonalBrowser.mockResolvedValue(frame); };
 describe('personal browser view', () => {
   it('hydrates the original source image on replay and labels live takeover with the current page', async () => {
@@ -56,5 +56,87 @@ describe('personal browser view', () => {
     const view = render(<PersonalAgentBrowserControl clientId="owner" roomId="room" isOpen onClose={() => {}} />);
     view.unmount(); grant(); await waitFor(() => expect(api.releasePersonalBrowserControl).toHaveBeenCalledWith('owner', 'room', held));
     expect(api.actInPersonalBrowser).not.toHaveBeenCalled();
+  });
+  it('stops on lost control and reads a fresh screen before enabling input without replaying a submission or navigation', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    setupControl();
+    await act(async () => { render(<PersonalAgentBrowserControl clientId="owner" roomId="room" initialUrl={visit.url} isOpen onClose={() => {}} />); });
+    const enter = () => screen.getByRole('button', { name: 'Enter' });
+    api.actInPersonalBrowser.mockRejectedValueOnce(Object.assign(new Error('Expired'), { status: 409 }));
+    await act(async () => { fireEvent.click(enter()); });
+    expect(screen.queryByAltText('personalBrowserLivePage')).toBeNull();
+    expect(enter()).toHaveProperty('disabled', true);
+    await act(async () => { vi.advanceTimersByTime(10000); });
+    expect(api.actInPersonalBrowser).toHaveBeenCalledTimes(2);
+
+    const newControl = { id: 'new', fence: 8 };
+    api.takePersonalBrowserControl.mockResolvedValueOnce({ control: newControl });
+    let showPage!: () => void;
+    api.actInPersonalBrowser.mockReturnValueOnce(new Promise(resolve => { showPage = () => resolve(frame); }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'personalBrowserTakeControl' })); });
+    expect(api.actInPersonalBrowser).toHaveBeenLastCalledWith('owner', 'room', newControl, { action: 'read' });
+    expect(enter()).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('personalBrowserAddress')).toHaveProperty('disabled', true);
+    await act(async () => { showPage(); });
+    expect(enter()).toHaveProperty('disabled', false);
+    expect(api.actInPersonalBrowser.mock.calls.map(call => call[3].action)).toEqual(['open', 'key', 'read']);
+  });
+  it('freezes when hidden and drops a delayed poll and its queued input after resuming with an expired lease', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    setupControl();
+    await act(async () => { render(<PersonalAgentBrowserControl clientId="owner" roomId="room" isOpen onClose={() => {}} />); });
+    let finishPoll!: () => void;
+    api.actInPersonalBrowser.mockReturnValueOnce(new Promise(resolve => { finishPoll = () => resolve(frame); }));
+    await act(async () => { vi.advanceTimersByTime(2500); });
+    fireEvent.click(screen.getByRole('button', { name: 'Enter' }));
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.queryByAltText('personalBrowserLivePage')).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(100000); });
+    expect(api.actInPersonalBrowser).toHaveBeenCalledTimes(2);
+
+    hidden.mockReturnValue(false);
+    api.actInPersonalBrowser.mockRejectedValueOnce(Object.assign(new Error('Expired'), { status: 409 }));
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(api.actInPersonalBrowser).toHaveBeenCalledTimes(3);
+    await act(async () => { finishPoll(); });
+    expect(screen.queryByAltText('personalBrowserLivePage')).toBeNull();
+    expect(screen.getByRole('button', { name: 'personalBrowserTakeControl' })).toBeTruthy();
+    expect(api.actInPersonalBrowser.mock.calls.map(call => call[3].action)).toEqual(['read', 'read', 'read']);
+  });
+  it('keeps the same lease on a temporary network error and retries only the screen read', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    setupControl();
+    await act(async () => { render(<PersonalAgentBrowserControl clientId="owner" roomId="room" isOpen onClose={() => {}} />); });
+    api.actInPersonalBrowser.mockRejectedValueOnce(new TypeError('Network unavailable'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Enter' })); });
+    expect(screen.getByText('Network unavailable')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'personalBrowserTakeControl' })).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(2500); });
+    expect(screen.getByAltText('personalBrowserLivePage')).toBeTruthy();
+    expect(api.takePersonalBrowserControl).toHaveBeenCalledOnce();
+    expect(api.actInPersonalBrowser.mock.calls.map(call => call[3].action)).toEqual(['read', 'key', 'read']);
+  });
+  it('does not carry a delayed response or an unsent action across accounts', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    setupControl();
+    const dialog = (owner: string) => <PersonalAgentBrowserControl clientId={owner} roomId="room" isOpen onClose={() => {}} />;
+    const view = render(dialog('owner'));
+    await screen.findByText('Current page');
+    let finishPoll!: () => void;
+    api.actInPersonalBrowser.mockReturnValueOnce(new Promise(resolve => { finishPoll = () => resolve(frame); }));
+    await act(async () => { vi.advanceTimersByTime(2500); });
+    const input = screen.getByLabelText('personalBrowserText');
+    fireEvent.change(input, { target: { value: 'Unsent' } });
+    fireEvent.submit(input.closest('form')!);
+    api.takePersonalBrowserControl.mockRejectedValueOnce(Object.assign(new Error('Not found'), { status: 404 }));
+    await act(async () => { view.rerender(dialog('other')); });
+    await act(async () => { finishPoll(); });
+    expect(api.releasePersonalBrowserControl).toHaveBeenCalledWith('owner', 'room', held);
+    expect(api.actInPersonalBrowser).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Not found')).toBeTruthy();
+    expect(screen.getByLabelText('personalBrowserText')).toHaveProperty('value', '');
+    expect(screen.queryByAltText('personalBrowserLivePage')).toBeNull();
   });
 });

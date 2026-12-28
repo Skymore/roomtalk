@@ -112,7 +112,20 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   app.get('/api/personal-agent/drafts',withProfile(async (_req,res,profile)=>res.json(await google().drafts(profile.clientId))));
   app.post('/api/personal-agent/drafts',withProfile(async (req,res,profile)=>res.status(201).json(await google().saveDraft(profile.clientId,req.body))));
   app.get('/api/personal-agent/activity',withProfile(async(_req,res,profile)=>res.json(await google().activity(profile.clientId))));
+  app.get('/api/personal-agent/pending', withProfile(async (req, res, profile) => {
+    const { limit = '20', offset = '0' } = req.query;
+    if (typeof limit !== 'string' || !/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 50
+      || typeof offset !== 'string' || !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset))) {
+      throw new RangeError('Invalid pending page');
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json(await store.readPersonalAgentPending!(profile.clientId, { limit: Number(limit), offset: Number(offset) }));
+  }));
   app.get('/api/personal-agent/actions',withProfile(async (_req,res,profile)=>res.json(await google().actions(profile.clientId))));
+  app.get('/api/personal-agent/actions/:id', withProfile(async (req, res, profile) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json(await google().action(profile.clientId, req.params.id));
+  }));
   app.post('/api/personal-agent/actions',withProfile(async (req,res,profile)=>res.status(201).json(await google().propose(profile.clientId,req.body))));
   app.post('/api/personal-agent/actions/:id/decide',withProfile(async (req,res,profile)=>{
     const input = z.object({expectedUpdatedAt:z.string(),decision:z.enum(['approve','deny'])}).parse(req.body);
@@ -138,7 +151,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
 
   app.get('/api/personal-agent/tasks/:roomId',withProfile(async(req,res,profile)=>{
     if(!options.tasks)return res.status(503).json({error:'Tasks are unavailable'});
-    return res.json(await options.tasks.detail(profile.clientId,req.params.roomId,req.query.beforeMessageId));
+    return res.json(await options.tasks.detail(profile.clientId,req.params.roomId,req.query.beforeMessageId,req.query.requestId));
   }));
   app.post('/api/personal-agent/tasks/:roomId/control',withProfile(async(req,res,profile)=>{
     if(!options.tasks)return res.status(503).json({error:'Tasks are unavailable'});
