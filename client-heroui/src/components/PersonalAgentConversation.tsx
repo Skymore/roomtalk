@@ -142,16 +142,16 @@ export const PersonalAgentConversation: React.FC<{
     } catch (error) { if (mounted.current) showError(error instanceof Error ? error.message : t('personalAgentLoadFailed')); }
   };
   return <section className="flex h-full min-h-0 w-full flex-col bg-background" data-testid="personal-agent-conversation">
-    {room.personalAgentThreadKind!=='main' && <header className="relative shrink-0 px-4 py-1"><p className="text-center text-xs text-default-500">{room.name}</p><Button isIconOnly size="sm" variant="light" className="absolute right-0 top-0" aria-label={t('personalTaskDetail')} onPress={()=>setTaskOpen(true)}><ListChecks/></Button></header>}
+    {room.personalAgentThreadKind!=='main' && <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-divider"><p className="min-w-0 flex-1 truncate text-sm font-medium">{room.name}</p><Button isIconOnly size="sm" variant="light" className="size-11" aria-label={t('personalTaskDetail')} onPress={()=>setTaskOpen(true)}><ListChecks/></Button></header>}
     <div className="relative flex min-h-0 flex-1 flex-col pt-4">
       <MessageList key={room.id} ref={list} roomId={room.id} room={room} currentRoom={room} presentation="personal-agent" onSendPersonalChoice={sendChoice} onSendPersonalPrompt={canSend && !sending && !running ? content=>void sendChoice(content).catch(error=>showError(error.message)) : undefined} onOpenPersonalWorkspace={props.onOpenWorkspace} onRetryPersonalMessage={message=>void retry(message)} onOpenPersonalComputer={()=>props.onComputer('Desktop')}
         roomPermissions={props.roomPermissions} isRoomSessionReady={props.isRoomSessionReady} canUseRetainedRoomAccess={props.canUseRetainedRoomAccess}
         ensureRoomSessionReady={ensureRoomSessionReady} messageSyncRequestId={props.messageSyncRequestId} onRoomUpdated={props.onRoomUpdated}
         onRoomDeleted={props.onRoomDeleted} onRoomAccessDenied={props.onRoomAccessDenied} onOpenWorkspaceFile={path => void openFile(path)} />
     </div>
-    <div className="mx-auto w-full max-w-3xl shrink-0 pt-3">
+    <div className="mx-auto w-full max-w-3xl shrink-0 pb-1.5 pt-2">
       {attachments.length > 0 && <div className="mb-2 flex flex-wrap gap-2">{attachments.map(item => <span key={item.id} className="flex items-center gap-1 rounded-full bg-default-100 px-3 py-1 text-xs">{item.mediaAsset?.filename || t('attachment')}<button type="button" aria-label={t('remove')} onClick={() => setAttachments(previous => previous.filter(entry => entry.id !== item.id))}><X size={16} /></button></span>)}</div>}
-      <div className="flex items-end gap-2 rounded-3xl border border-default-200 bg-content1 p-2 shadow-sm">
+      <div className="flex items-end gap-2 rounded-xl border border-default-300 bg-content1 p-1.5 focus-within:border-secondary">
         <input ref={fileInput} type="file" multiple className="hidden" onChange={event => { void upload(Array.from(event.target.files || [])); event.target.value = ''; }} />
         <Button isIconOnly variant="light" radius="full" aria-label={t('personalAgentAttach')} isDisabled={!canSend || sending} onPress={() => fileInput.current?.click()}><Plus className="h-5 w-5" /></Button>
         <div ref={editor} contentEditable={canSend} role="textbox" aria-label={t('personalAgentMessageInput')} aria-multiline="true" data-testid="message-editor" data-placeholder={t('personalAgentMessagePlaceholder')}

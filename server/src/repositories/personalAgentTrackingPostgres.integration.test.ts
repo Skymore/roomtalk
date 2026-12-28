@@ -49,6 +49,20 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
         control, checkedAt: new Date().toISOString(), ...(text !== undefined ? { observation: { url: watch.url, title: 'Actual page', ...matchPersonalWatch(watch, text) } } : { error }) });
     } finally { await store.releaseCodeAgentRoomLease(watch.roomId, `browser-control:${control.id}`, 'tracking-test', control.fence); }
   };
+  // Commit another operation after the first snapshot, before the control write.
+  const afterWatchRead = (interleave: () => Promise<unknown>) => {
+    const reader = new PostgresStore(pool, logger as any);
+    const read = reader.readPersonalAgentWatches.bind(reader);
+    reader.readPersonalAgentWatches = async (...args) => {
+      const snapshot = await read(...args);
+      reader.readPersonalAgentWatches = read;
+      await interleave();
+      return snapshot;
+    };
+    return reader;
+  };
+  const trackingAfterRead = (interleave: () => Promise<unknown>) =>
+    new PersonalAgentTrackingService(afterWatchRead(interleave) as any, {} as any, { async destroy() {} }, logger as any);
 
   it('deduplicates concurrent creation without orphan rooms and keeps watches private', async () => {
     const body = { title: 'One page', url: `https://example.org/${randomUUID()}`, condition: 'contains', value: 'Available' };
@@ -98,6 +112,71 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
       const retained = (await restart.readPersonalAgentNotification(owner, read.id))!;
       assert.equal(retained.watchId, undefined); assert.equal(retained.source?.url, watch.url);
     } finally { await store.releaseCodeAgentRoomLease(watch.roomId, `browser-control:${control.id}`, 'tracking-test', control.fence); }
+  });
+
+  it('pauses immediately after resume even when a check commits first, without losing its result', async () => {
+    const watch = await create();
+    await tracking.control(owner, watch.id, { action: 'pause' });
+    await tracking.control(owner, watch.id, { action: 'resume' });
+    const resumed = await fresh(watch.id);
+    const concurrent = trackingAfterRead(() => finish(resumed, 'Confirmed stock'));
+    const { watch: paused } = await concurrent.control(owner, watch.id, { action: 'pause' });
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.nextCheckAt, undefined);
+    assert.equal(paused.checks, resumed.checks + 1);
+    assert.equal(paused.lastExcerpt, 'Confirmed stock');
+    assert.equal((await fresh(watch.id)).epoch, resumed.epoch + 1);
+    assert.equal(await finish(resumed, 'Stale stock'), null);
+  });
+
+  it('keeps explicit watch versions strict across checks and rejects another account', async () => {
+    const watch = await create();
+    const concurrent = trackingAfterRead(() => finish(watch, 'Latest page'));
+    await assert.rejects(concurrent.control(owner, watch.id, {
+      action: 'pause', expectedUpdatedAt: watch.updatedAt,
+    }), { statusCode: 409 });
+    const checked = await fresh(watch.id);
+    assert.equal(checked.status, 'active');
+    assert.equal(checked.checks, 1);
+    await assert.rejects(tracking.control(other, watch.id, { action: 'stop' }), { statusCode: 404 });
+    assert.equal(await store.controlPersonalAgentWatch(other, watch.id, 'stop', checked), null);
+    assert.equal((await tracking.control(owner, watch.id, {
+      action: 'pause', expectedUpdatedAt: checked.updatedAt,
+    })).watch.status, 'paused');
+  });
+
+  it('rejects a task panel control when another device pauses and resumes after the task read', async () => {
+    const watch = await create();
+    const reader = afterWatchRead(async () => {
+      await tracking.control(owner, watch.id, { action: 'pause' });
+      await tracking.control(owner, watch.id, { action: 'resume' });
+    });
+    const tasks = new PersonalAgentTaskService(reader as any, {
+      create: () => assert.fail('A monitor never queues model work'),
+      wake: async () => assert.fail('A monitor never wakes model work'),
+      tracking,
+    });
+    await assert.rejects(tasks.control(owner, watch.roomId, { action: 'cancel' }), { statusCode: 409 });
+    const resumed = await fresh(watch.id);
+    assert.equal(resumed.status, 'active');
+    assert.equal(resumed.epoch, watch.epoch + 2);
+    await assert.rejects(tasks.control(owner, watch.roomId, {
+      action: 'pause', expectedUpdatedAt: watch.updatedAt,
+    }), { statusCode: 409 });
+  });
+
+  it('does not let a stale check request restart an automatically paused or stopped watch', async () => {
+    let watch = await create();
+    for (let i = 0; i < 4; i++) watch = (await finish(watch, undefined, 'Unavailable'))!.watch;
+    const concurrent = trackingAfterRead(() => finish(watch, undefined, 'Unavailable'));
+    await assert.rejects(concurrent.control(owner, watch.id, { action: 'check' }), { statusCode: 409 });
+    const paused = await fresh(watch.id);
+    assert.equal(paused.epoch, watch.epoch);
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.failures, 5);
+    const stopping = trackingAfterRead(() => tracking.control(owner, watch.id, { action: 'stop' }));
+    await assert.rejects(stopping.control(owner, watch.id, { action: 'resume' }), { statusCode: 409 });
+    assert.equal((await fresh(watch.id)).status, 'stopped');
   });
 
   it('alerts only on a contains/price transition and resets after the condition stops matching', async () => {

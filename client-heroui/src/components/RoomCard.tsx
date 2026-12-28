@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Button,
-  Card,
   Dropdown,
   DropdownItem,
   DropdownMenu,
@@ -45,31 +44,34 @@ export const RoomCard: React.FC<RoomCardProps> = ({
   const isCodeAgent = codeAgentBackend !== null;
 
   return (
-    <Card
+    <li
       data-testid="room-card"
       data-room-id={room.id}
-      className="cursor-pointer rounded-lg border border-[#dedbd0] bg-[#faf9f5] p-4 shadow-[0_0_0_1px_rgba(194,192,182,0.4)] transition-all duration-200 hover:bg-[#f0eee6] active:bg-[#e8e6dc] dark:border-[#30302e] dark:bg-[#1d1d1b] dark:hover:bg-[#30302e]"
+      className="rounded-lg transition-colors hover:bg-[#f0eee6] dark:hover:bg-[#30302e]"
     >
-      <div className="flex items-start">
+      <div className="flex items-center gap-2">
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-start text-left outline-none"
+          className="flex min-w-0 flex-1 items-start gap-3 rounded-md px-2 py-3 text-left focus-visible:ring-2 focus-visible:ring-focus"
           onClick={() => onSelect(room)}
         >
-          <div
-            className="mr-3 rounded-xl bg-[#e8e6dc] p-2.5 text-[#c96442] dark:bg-[#30302e] dark:text-[#d97757]"
-            title={isCodeAgent ? t('codeAgentRoomType') : undefined}
-          >
+          <span className="mt-0.5 shrink-0 text-[#5e5d59] dark:text-[#b0aea5]" title={isCodeAgent ? t('codeAgentRoomType') : undefined}>
             <Icon icon={isCodeAgent ? 'lucide:terminal' : 'lucide:message-circle'} className="h-5 w-5" aria-hidden="true" />
-          </div>
+          </span>
           <div className="min-w-0 flex-1">
-            <div className="mb-1 flex min-w-0 items-center">
-              <h3 className="min-w-0 flex-1 truncate font-medium text-[#141413] dark:text-[#faf9f5]">{room.name}</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="min-w-0 font-medium text-[#141413] [overflow-wrap:anywhere] dark:text-[#faf9f5]">{room.name}</h3>
+              {room.hasPassword && (
+                <span className="shrink-0 text-default-500" title={t('passwordProtected')}>
+                  <Icon icon="lucide:lock" className="h-4 w-4" aria-hidden="true" />
+                  <span className="sr-only">{t('passwordProtected')}</span>
+                </span>
+              )}
             </div>
             {room.description && (
-              <p className="mb-2 line-clamp-2 text-xs text-[#5e5d59] dark:text-[#b0aea5]">{room.description}</p>
+              <p className="mt-1 line-clamp-2 text-sm [overflow-wrap:anywhere] text-[#5e5d59] dark:text-[#b0aea5]">{room.description}</p>
             )}
-            <div className="mt-2 flex min-w-0 items-center gap-2">
+            <div className="mt-1 flex min-w-0 items-center gap-2">
               <p
                 className="flex min-w-0 items-center gap-1 text-xs text-[#5e5d59] dark:text-[#b0aea5]"
                 title={room.id}
@@ -83,14 +85,14 @@ export const RoomCard: React.FC<RoomCardProps> = ({
               </p>
 
               {activityAt && (
-                <span className="ml-2 hidden whitespace-nowrap text-xs text-[#5e5d59] dark:text-[#b0aea5] md:inline-block">
+                <span className="ml-auto hidden whitespace-nowrap text-xs text-[#5e5d59] dark:text-[#b0aea5] md:inline-block">
                   {formatDate(activityAt, i18n.language)}
                 </span>
               )}
             </div>
           </div>
         </button>
-        <div className="ml-1 flex flex-shrink-0 items-center">
+        <div className="flex shrink-0 items-center">
           <Dropdown placement="bottom-end">
             <DropdownTrigger>
               <Button
@@ -143,6 +145,6 @@ export const RoomCard: React.FC<RoomCardProps> = ({
           </Dropdown>
         </div>
       </div>
-    </Card>
+    </li>
   );
 };

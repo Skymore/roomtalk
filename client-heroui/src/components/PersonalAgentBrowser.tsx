@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button, Input, Modal, ModalBody, ModalContent, ModalHeader } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { ArrowDown, ArrowUp, Globe, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { actInPersonalBrowser, takePersonalBrowserControl, releasePersonalBrowserControl,
   readPersonalBrowserObservations, readPersonalBrowserImage,
@@ -134,15 +134,14 @@ function BrowserControl({ clientId, roomId, initialUrl, onClose }: BrowserContro
   };
   const available = Boolean(frame?.screenshot) && !loading;
   return <Modal isOpen onClose={() => void close()} size="5xl" scrollBehavior="inside" classNames={{ base: 'bg-content1', wrapper: 'px-2 sm:px-4' }}>
-    <ModalContent className="personal-agent-theme"><ModalHeader className="flex items-center gap-2"><Icon icon="lucide:globe" />{t('personalBrowser')}<span className="ml-2 min-w-0 truncate text-xs font-normal text-default-500">{frame?.session.title}</span></ModalHeader>
-      <ModalBody className="gap-3 pb-5">
-        {frame?.screenshot && <p className="text-xs text-default-500">{t('personalBrowserControlHint')}</p>}
-        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); if (!available) return; addressEdited.current = false; void update({ action: 'open', url: /^https?:\/\//i.test(address) ? address : `https://${address}` }); }}>
+    <ModalContent className="personal-agent-theme rounded-xl shadow-none"><ModalHeader className="flex items-center gap-2 pr-12"><Globe size={16} aria-hidden="true" className="shrink-0"/>{t('personalBrowser')}<span className="ml-2 min-w-0 truncate text-xs font-normal text-default-500">{frame?.session.title}</span></ModalHeader>
+      <ModalBody className="gap-3 pb-5 [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:min-w-11 [&_button]:rounded-lg">
+        <form className="flex items-center gap-2 [&>div]:min-w-0" onSubmit={event => { event.preventDefault(); if (!available) return; addressEdited.current = false; void update({ action: 'open', url: /^https?:\/\//i.test(address) ? address : `https://${address}` }); }}>
           <Input variant="bordered" labelPlacement="outside" aria-label={t('personalBrowserAddress')} placeholder="https://" value={address} onValueChange={value => { addressEdited.current = true; setAddress(value); }} isDisabled={!available} />
           <Button type="submit" isDisabled={!available || !address.trim()}>{t('personalResultOpen')}</Button>
         </form>
         {error && <p role="alert" className="rounded-xl bg-danger-50 px-3 py-2 text-sm text-danger">{error}</p>}
-        <div className="max-h-[50vh] overflow-auto rounded-xl border border-default-200 bg-default-50" data-testid="personal-browser-screen">
+        <div className="max-h-[50vh] overflow-auto rounded-lg bg-default-50" data-testid="personal-browser-screen">
           {frame?.screenshot ? <img src={`data:image/jpeg;base64,${frame.screenshot}`} alt={t('personalBrowserLivePage')} style={{ width: zoomed ? '200%' : '100%', maxWidth: 'none' }} className={`block h-auto ${loading ? 'opacity-60' : 'cursor-crosshair'}`} draggable={false}
             onClick={event => {
               if (!available) return;
@@ -154,16 +153,17 @@ function BrowserControl({ clientId, roomId, initialUrl, onClose }: BrowserContro
               {!control.current && !loading && <Button color="secondary" onPress={() => setAttempt(value => value + 1)}>{t('personalBrowserTakeControl')}</Button>}
             </div>}
         </div>
-        {Boolean(frame?.downloads?.length) && <section className="space-y-2 rounded-xl border border-default-200 p-3"><h3 className="text-sm font-medium">{t('personalBrowserDownloads')}</h3>{frame?.downloads?.map(file => <div key={file.id} className="flex items-center justify-between gap-2"><span className="min-w-0 break-all text-xs">{file.name}</span><Button size="sm" variant="flat" isDisabled={!available || savedDownloads.includes(file.id)} onPress={()=>void update({action:'import_pdf',id:file.id})}>{t(savedDownloads.includes(file.id) ? 'personalBrowserPdfSaved' : 'personalBrowserImportPdf')}</Button></div>)}</section>}
-        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); if (!available) return; const value = text; void update({ action: 'text', text: value }).then(success => { if (success) setText(current => current === value ? '' : current); }); }}>
+        {Boolean(frame?.downloads?.length) && <section className="divide-y divide-divider text-sm"><h3 className="text-sm font-medium">{t('personalBrowserDownloads')}</h3>{frame?.downloads?.map(file => <div key={file.id} className="flex flex-wrap items-center justify-between gap-2 py-1"><span className="min-w-0 break-all text-xs">{file.name}</span><Button size="sm" variant="flat" isDisabled={!available || savedDownloads.includes(file.id)} onPress={()=>void update({action:'import_pdf',id:file.id})}>{t(savedDownloads.includes(file.id) ? 'personalBrowserPdfSaved' : 'personalBrowserImportPdf')}</Button></div>)}</section>}
+        {frame?.screenshot && <p className="text-xs text-default-600">{t('personalBrowserControlHint')}</p>}
+        <form className="flex items-center gap-2 [&>div]:min-w-0" onSubmit={event => { event.preventDefault(); if (!available) return; const value = text; void update({ action: 'text', text: value }).then(success => { if (success) setText(current => current === value ? '' : current); }); }}>
           <Input variant="bordered" labelPlacement="outside" aria-label={t('personalBrowserText')} placeholder={t('personalBrowserText')} value={text} onValueChange={setText} isDisabled={!available} autoComplete="off" />
-          <Button type="submit" isDisabled={!available || !text}>{t('sendMessage')}</Button>
+          <Button type="submit" isDisabled={!available || !text}>{t('personalBrowserInsertText')}</Button>
         </form>
-        <div className="flex flex-wrap gap-2 [&_button]:min-h-11">
-          {['Enter', 'Tab', 'Backspace'].map(key => <Button key={key} size="sm" variant="flat" isDisabled={!available} onPress={() => void update({ action: 'key', key })}>{key === 'Backspace' ? '⌫' : key}</Button>)}
-          <Button size="sm" variant="flat" isDisabled={!available} aria-label={t('personalBrowserScrollUp')} onPress={() => void update({ action: 'scroll', deltaY: -600 })}><Icon icon="lucide:arrow-up" /></Button>
-          <Button size="sm" variant="flat" isDisabled={!available} aria-label={t('personalBrowserScrollDown')} onPress={() => void update({ action: 'scroll', deltaY: 600 })}><Icon icon="lucide:arrow-down" /></Button>
-          <Button size="sm" isIconOnly variant="flat" aria-label={t(zoomed ? 'personalBrowserZoomOut' : 'personalBrowserZoomIn')} onPress={() => setZoomed(value => !value)}><Icon icon={zoomed ? 'lucide:zoom-out' : 'lucide:zoom-in'} /></Button>
+        <div className="flex flex-wrap gap-1">
+          {['Enter', 'Tab', 'Backspace'].map(key => <Button key={key} aria-label={key} size="sm" variant="flat" isDisabled={!available} onPress={() => void update({ action: 'key', key })}>{key === 'Backspace' ? '⌫' : key}</Button>)}
+          <Button size="sm" isIconOnly variant="light" isDisabled={!available} aria-label={t('personalBrowserScrollUp')} onPress={() => void update({ action: 'scroll', deltaY: -600 })}><ArrowUp size={16}/></Button>
+          <Button size="sm" isIconOnly variant="light" isDisabled={!available} aria-label={t('personalBrowserScrollDown')} onPress={() => void update({ action: 'scroll', deltaY: 600 })}><ArrowDown size={16}/></Button>
+          <Button size="sm" isIconOnly variant="flat" aria-label={t(zoomed ? 'personalBrowserZoomOut' : 'personalBrowserZoomIn')} onPress={() => setZoomed(value => !value)}>{zoomed ? <ZoomOut size={16}/> : <ZoomIn size={16}/>}</Button>
           <Button size="sm" variant="flat" isDisabled={!control.current || loading} onPress={() => void update({ action: 'read' })}>{t('refresh')}</Button>
           <Button size="sm" variant="flat" className="ml-auto" isDisabled={loading} onPress={() => void close()}>{t('personalBrowserReturn')}</Button>
         </div>
@@ -205,15 +205,15 @@ export const PersonalAgentBrowserVisits: React.FC<{ clientId: string; turn: Room
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [clientId, latestId, canInteract]);
   if (!canInteract || (!latest && !error)) return null;
-  return <div className="mx-auto w-full max-w-3xl rounded-2xl border border-default-200 bg-content1 p-4" data-testid="personal-browser-visit">
+  return <div className="mx-auto w-full max-w-3xl border-t border-divider py-3 [&_button]:min-h-11 [&_button]:rounded-lg" data-testid="personal-browser-visit">
     {latest && <>
-      <div className="flex min-w-0 items-center gap-2"><Icon icon="lucide:globe" /><span className="min-w-0 truncate text-sm font-medium">{latest.title || t('personalBrowser')}</span></div>
+      <div className="flex min-w-0 items-center gap-2"><Globe size={16} aria-hidden="true" className="shrink-0"/><span className="min-w-0 truncate text-sm font-medium">{latest.title || t('personalBrowser')}</span></div>
       <p className="mt-1 break-all text-xs text-default-500">{latest.url}</p>
-      <p className="mt-1 text-xs text-default-400">{t('personalBrowserVisited', { time: new Date(latest.createdAt).toLocaleString() })}</p>
+      <p className="mt-1 text-xs text-default-600">{t('personalBrowserVisited', { time: new Date(latest.createdAt).toLocaleString() })}</p>
       {image && <img src={image} alt={latest.title || latest.url} className="mt-3 w-full rounded-xl" />}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="flat" isDisabled={turn.status === 'running'} onPress={() => setOpen(true)}>{t('personalBrowserTakeControl')}</Button>
-        {(visits.length > 1 || total > visits.length) && <Button size="sm" variant="light" onPress={() => setExpanded(value => !value)}>{t('personalBrowserHistory')}</Button>}
+        {(visits.length > 1 || total > visits.length) && <Button size="sm" variant="light" aria-expanded={expanded} onPress={() => setExpanded(value => !value)}>{t('personalBrowserHistory')}</Button>}
       </div>
       {expanded && <div className="mt-3 space-y-2 text-xs">{visits.slice(1).map(visit => <p key={visit.id} className="break-all text-default-500">{visit.title} · {visit.url} · {new Date(visit.createdAt).toLocaleString()}</p>)}
         {total > visits.length && <Button size="sm" variant="light" isLoading={loadingMore} onPress={() => {

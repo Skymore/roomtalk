@@ -1426,10 +1426,9 @@ export const MessagePage: React.FC = () => {
         : currentRoom?.name || t("welcomeMessage");
 
   const roomLoading = (
-    <div role="status" className="flex h-full w-full flex-col items-center justify-center p-4">
-      <Icon icon="lucide:loader" aria-hidden="true" className="mb-4 h-9 w-9 motion-safe:animate-spin text-[#c96442]" />
-      <h2 className="mb-2 font-serif text-xl font-medium text-[#141413] dark:text-[#faf9f5]">{t("loading")}</h2>
-      <p className="text-center text-[#5e5d59] dark:text-[#b0aea5]">{t("loadingDescription")}</p>
+    <div role="status" className="flex h-full w-full items-center justify-center gap-2 p-4 text-sm text-[#5e5d59] dark:text-[#b0aea5]">
+      <Icon icon="lucide:loader" aria-hidden="true" className="h-5 w-5 motion-safe:animate-spin text-secondary" />
+      {t("loading")}
     </div>
   );
 

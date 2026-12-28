@@ -266,11 +266,11 @@ body {
   }
 }
 
-/* Keep OpenMuse field geometry while inheriting the main RoomTalk theme. */
+/* Shared form fields on the personal agent pages and dialogs. */
 .personal-agent-theme [data-slot="input-wrapper"] {
   background-color: hsl(var(--heroui-content1));
   border: 1px solid hsl(var(--heroui-divider));
-  border-radius: 19px;
+  border-radius: 10px;
   box-shadow: none;
   min-height: 45px;
 }

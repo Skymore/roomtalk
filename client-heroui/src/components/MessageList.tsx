@@ -9,6 +9,7 @@ import {personalChoiceTranscript} from '../utils/personalChoiceTranscript';
 import {readPersonalDesktopSteps} from '../utils/personalDesktopSteps';
 import React, { useEffect, useState, useRef, useCallback, useImperativeHandle } from 'react';
 import { Icon } from '@iconify/react';
+import { ChartNoAxesCombined, ChevronDown, ChevronRight, NotebookPen, Send } from 'lucide-react';
 import { cancelQueuedCodeAgentInput, clientId, deleteMessage, editMessage, editQueuedCodeAgentInput, getMediaDownloadUrl, getRoomMessagesForExport, getRoomRoleMembers, removeRoomAdmin, removeRoomMember, requestAIResponse, requestEditMessageAndAIResponse, restoreCodeAgentCheckpoint, sendMessage, sendSticker, setMessageReaction, setRoomAdmin, socket, steerQueuedCodeAgentInput, transferRoomOwnership } from '../utils/socket';
 import { MessageItem, MessageUserAction, preloadMarkdownContent } from './MessageItem';
 import { Message, MessageReactionType, Room, RoomAgentTurn, RoomPermissions, RoomRoleMember } from '../utils/types';
@@ -1463,13 +1464,31 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
               </div>
             )}
             {!isLoading && messages.length === 0 && presentation === 'personal-agent' && (
-              <div className="flex flex-1 shrink-0 flex-col items-center justify-center gap-[15px] py-[34px] text-center">
-                <p className="max-w-[350px] text-[28px] leading-tight tracking-[-1px]">{t('personalChatWelcome')}</p>
-                <p className="max-w-[320px] text-sm leading-[23px] text-default-500">{t('personalChatWelcomeHint')}</p>
-                <div className="mt-[14px] flex w-full max-w-[360px] flex-col gap-2">
-                  <Button className="h-[42px] rounded-[24px] bg-[#f1f2f3] text-[#11191c] dark:bg-default-100 dark:text-default-800" isDisabled={!canUseRetainedRoomAccess || !onSendPersonalPrompt} onPress={()=>onSendPersonalPrompt?.('Check out Hacker News for cool stuff')}>{t('personalChatHackerNews')}</Button>
-                  <Button className="h-[42px] rounded-[24px] bg-[#f1f2f3] text-[#11191c] dark:bg-default-100 dark:text-default-800" isDisabled={!canUseRetainedRoomAccess || !onSendPersonalPrompt} onPress={()=>onSendPersonalPrompt?.('Summarize copilotkit.ai')}>{t('personalChatSummarize')}</Button>
-                  <Button className="h-[42px] rounded-[24px] bg-[#f1f2f3] text-[#11191c] dark:bg-default-100 dark:text-default-800" isDisabled={!onOpenPersonalWorkspace} onPress={()=>onOpenPersonalWorkspace?.('goals')}>{t('personalChatWatchWebsite')}</Button>
+              <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-6">
+                <div className="divide-y divide-divider">
+                  {([
+                    {icon:ChartNoAxesCombined, label:'personalChatWatchWebsite', tab:'goals'},
+                    {icon:NotebookPen, label:'personalAgentPersonalityMemory', tab:'memory'},
+                  ] as const).map(({icon: ActionIcon,label,tab}) => <button key={tab} type="button" disabled={!onOpenPersonalWorkspace} onClick={()=>onOpenPersonalWorkspace?.(tab)}
+                    className="flex min-h-12 w-full items-center gap-3 px-1 py-3 text-left text-sm hover:bg-content2 focus-visible:outline-secondary disabled:opacity-50">
+                    <ActionIcon size={18} className="shrink-0 text-secondary" aria-hidden="true"/>
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{t(label)}</span>
+                    <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden="true"/>
+                  </button>)}
+                  <details className="group">
+                    <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 px-1 text-sm text-default-600 hover:bg-content2 focus-visible:outline-secondary [&::-webkit-details-marker]:hidden">
+                      {t('personalChatExamples')}
+                      <ChevronDown size={16} className="shrink-0 group-open:rotate-180" aria-hidden="true"/>
+                    </summary>
+                    {[
+                      {label:'personalChatHackerNews', prompt:'Check out Hacker News for cool stuff'},
+                      {label:'personalChatSummarize', prompt:'Summarize copilotkit.ai'},
+                    ].map(({label,prompt}) => <button key={label} type="button" disabled={!canUseRetainedRoomAccess || !onSendPersonalPrompt} onClick={()=>onSendPersonalPrompt?.(prompt)}
+                      className="flex min-h-11 w-full items-center justify-between gap-3 px-1 text-left text-sm hover:bg-content2 focus-visible:outline-secondary disabled:opacity-50">
+                      {t(label)}
+                      <Send size={16} className="shrink-0 text-secondary" aria-hidden="true"/>
+                    </button>)}
+                  </details>
                 </div>
               </div>
             )}
@@ -1477,7 +1496,6 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
               <div className="flex min-h-[220px] flex-1 flex-col items-center justify-center text-center">
                 <Icon icon="lucide:message-circle" className="mb-3 h-8 w-8 text-[#5e5d59] dark:text-[#8f8d86]" />
                 <p className="font-serif text-lg font-medium text-[#141413] dark:text-[#faf9f5]">{t('noMessages')}</p>
-                <p className="mt-1 text-sm text-[#5e5d59] dark:text-[#b0aea5]">{t('beFirstToMessage')}</p>
               </div>
             )}
             {!isLoading && messages.length > 0 && (

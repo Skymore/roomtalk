@@ -2213,6 +2213,10 @@ describe('CodeAgentFileBrowserPanel', () => {
 
     const emptyState = screen.getByTestId('code-agent-file-surface-empty');
     expect(emptyState.textContent).toContain('codeAgentOpenWorkspaceSurface');
+    expect(within(emptyState).queryByText('codeAgentChooseWorkspaceSurface')).toBeNull();
+    for (const name of ['codeAgentBrowserSurface', 'codeAgentTerminalSurface', 'codeAgentWorkspaceFiles', 'codeAgentChanges']) {
+      expect(within(emptyState).getByRole('button', {name})).toBeTruthy();
+    }
     expect(screen.queryByText('3 files')).toBeNull();
     const browserSurfaceButton = within(emptyState).getByText('codeAgentBrowserSurface').closest('button')!;
     const terminalSurfaceButton = within(emptyState).getByText('codeAgentTerminalSurface').closest('button')!;

@@ -1755,6 +1755,16 @@ describe('PostgresStore', () => {
     assert.match(pool.calls[0].sql, /TRUNCATE\b[^;]*\brooms\b[^;]*\broom_messages\b[^;]*\bmedia_assets\b/);
   });
 
+  it('opens rooms before input requests in both the pending list and test reset', async () => {
+    const pool = new ScriptedPool([{ rows: [{ total: 0 }] }]);
+    const store = new PostgresStore(pool, logger as any);
+    await store.readPersonalAgentPending('owner', { limit: 20, offset: 0 });
+    await store.resetAllDataForTests();
+
+    assert.match(pool.calls[0].sql, /FROM rooms\b[^;]*JOIN personal_agent_input_requests\b/);
+    assert.match(pool.calls[1].sql, /TRUNCATE\b[^;]*\brooms\b[^;]*\bpersonal_agent_input_requests\b/);
+  });
+
   it('locks personal questions and reviews before turns during a test reset, like task detail reads', async () => {
     const pool = new ScriptedPool();
     await new PostgresStore(pool, logger as any).resetAllDataForTests();

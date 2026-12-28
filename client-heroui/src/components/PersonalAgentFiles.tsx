@@ -93,7 +93,7 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
   };
   return <section className="space-y-5" data-testid="personal-files-view">
     <div className={detailOnly?'hidden':'contents'}>
-    <div className="flex items-center justify-between gap-3"><p className="text-sm text-default-600">{t('personalFilesDescription')}</p>
+    <div className="flex items-center gap-3">
       <Button color="secondary" size="sm" isLoading={busy} onPress={() => picker.current?.click()} startContent={<Icon icon="lucide:upload" />}>{t('personalFilesImport')}</Button>
       <input ref={picker} type="file" accept="application/pdf,.pdf" className="hidden" aria-label={t('personalFilesImport')} onChange={event => {
         const file = event.target.files?.[0];event.target.value='';
@@ -104,11 +104,11 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
         });
       }} />
     </div>
-    {!files.length && <p className="rounded-2xl border border-divider bg-content1 p-6 text-sm text-default-600">{t('personalFilesEmpty')}</p>}
-    <div className="grid gap-4 sm:grid-cols-2">{files.map(file => <button key={file.id} type="button" disabled={busy} onClick={() => void act(current => open(file,current))}
-      className="overflow-hidden rounded-2xl border border-divider bg-content1 text-left" data-testid="personal-file-card">
-      <div className="flex h-36 items-center justify-center bg-content2"><Icon icon="lucide:file-text" className="h-16 w-16 text-default-500" /></div>
-      <div className="space-y-2 p-5"><h3 className="break-words text-sm font-semibold">{file.name}</h3><p className="text-xs text-default-500">{t('personalFilesPages',{ count: file.pageCount })} · {Math.max(1,Math.round(file.byteSize/1024))} KB</p>
+    {!files.length && <p className="py-3 text-sm text-default-600">{t('personalFilesEmpty')}</p>}
+    <div className="divide-y divide-divider">{files.map(file => <button key={file.id} type="button" disabled={busy} onClick={() => void act(current => open(file,current))}
+      className="flex min-h-14 w-full items-center gap-3 py-3 text-left hover:bg-content2" data-testid="personal-file-card">
+      <Icon icon="lucide:file-text" aria-hidden="true" className="size-6 shrink-0 text-secondary" />
+      <div className="min-w-0 flex-1 space-y-1"><h3 className="text-sm font-medium [overflow-wrap:anywhere]">{file.name}</h3><p className="text-xs text-default-500">{t('personalFilesPages',{ count: file.pageCount })} · {Math.max(1,Math.round(file.byteSize/1024))} KB</p>
         <div className="flex flex-wrap justify-between gap-2 text-xs text-default-500"><span>{file.parentId ? t('personalFilesFilledCopy') : t('personalFilesImported')}</span><span>{formatDate(file.createdAt,i18n.language)}</span></div>
       </div>
     </button>)}</div>

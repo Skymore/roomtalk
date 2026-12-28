@@ -25,7 +25,7 @@ Ported from OpenMuse GoalsScreen tracking list, MonitorForm and MonitorCard in a
 */
 import React from 'react';
 import {Button,Input,Modal,ModalContent,ModalHeader,ModalBody} from '@heroui/react';
-import {Icon} from '@iconify/react';
+import {Check,ChevronRight,CircleStop,Globe,Pause,Plus} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {readPersonalAgentWatches,createPersonalAgentWatch,controlPersonalAgentWatch,type PersonalAgentWatch} from '../utils/personalAgent';
 export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:string)=>void;showSuccess:(message:string)=>void;onTask:(id:string)=>void}>=({clientId,showError,onTask})=>{
@@ -53,34 +53,54 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
   React.useEffect(()=>{void refresh();const timer=window.setInterval(()=>{if(!document.hidden&&!pending.current)void refresh(0,true)},15000);return()=>window.clearInterval(timer)},[refresh]);
   const watch=watches.find(item=>item.id===selected);
   const act=async(watch:PersonalAgentWatch,action:'pause'|'resume'|'check'|'stop')=>{
-    if(busy)return;setBusy(watch.id);setError('');
+    if(busy)return;setBusy(action);setError('');
     try{const saved=await controlPersonalAgentWatch(clientId,watch,action);if(live.current)setWatches(previous=>previous.map(item=>item.id===watch.id?saved.watch:item));}
     catch(error){if(live.current)setError(error instanceof Error?error.message:String(error));}finally{if(live.current)setBusy(undefined);}
   };
-  return <section className="space-y-2" aria-label={t('personalAgentTracking')}>
-    <div className="flex items-center justify-between"><h3 className="flex items-center gap-2 text-lg font-semibold text-success-700"><span className="h-4 w-4 rounded-full border-[5px] border-success/20 bg-success"/>{t('personalAgentTracking')}</h3><Button size="sm" startContent={<Icon icon="lucide:plus"/>} onPress={()=>{setTitle('');setUrl('');setValue('');setCondition('change');setInterval('15');setError('');setCreating(true);}}>{t('personalWatchTrack')}</Button></div>
-    {(showAll?watches:watches.slice(0,3)).map(item=><button key={item.id} type="button" data-testid="personal-watch-card" aria-label={t('personalWatchOpen',{title:item.title})} className="flex w-full items-center gap-3 py-3 text-left" onClick={()=>{setSelected(item.id);setError('');}}><Icon icon="lucide:square" className="h-5 w-5 shrink-0 text-default-400"/><span className="min-w-0 flex-1"><span className="block">{item.title}</span><span className="mt-1 line-clamp-1 text-sm text-default-500">{item.status==='active'?t('personalWatchChecking',{minutes:item.intervalMinutes}):t(item.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</span></span><Icon icon="lucide:chevron-right" className="text-default-400"/></button>)}
-    {!loading && !watches.length && <p className="py-3 text-sm text-default-500">{t('personalWatchSourceEmpty')}</p>}
+  return <section aria-label={t('personalAgentTracking')} className="[&_button]:min-h-11">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">{t('personalAgentTracking')}</h3>
+      <Button size="sm" color="secondary" variant="light" className="rounded-lg" startContent={<Plus size={16} aria-hidden="true" />}
+        onPress={()=>{setTitle('');setUrl('');setValue('');setCondition('change');setInterval('15');setError('');setCreating(true);}}>
+        {t('personalWatchTrack')}
+      </Button>
+    </div>
+    <div className="divide-y divide-divider">
+      {(showAll?watches:watches.slice(0,3)).map(item=><button key={item.id} type="button" data-testid="personal-watch-card"
+        aria-label={t('personalWatchOpen',{title:item.title})} className="flex w-full items-center gap-3 py-3 text-left" onClick={()=>{setSelected(item.id);setError('');}}>
+        <span className="shrink-0 text-default-600" aria-hidden="true">{item.status==='active'?<Globe size={18}/>:item.status==='paused'?<Pause size={18}/>:<CircleStop size={18}/>}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block [overflow-wrap:anywhere]">{item.title}</span>
+          <span className="mt-0.5 block text-sm text-default-600">{item.status==='active'?t('personalWatchChecking',{minutes:item.intervalMinutes}):t(item.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</span>
+        </span>
+        <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-default-500"/>
+      </button>)}
+    </div>
     {total>3 && <Button size="sm" isLoading={loading} onPress={()=>{setShowAll(!showAll);if(!showAll && watches.length<total)void refresh(watches.length);}}>{t(showAll?'personalWatchShowLess':'personalWatchShowMore',{count:total-3})}</Button>}
     {showAll && watches.length<total && <Button size="sm" isLoading={loading} onPress={()=>void refresh(watches.length)}>{t('loadMore')}</Button>}
-    <Modal isOpen={creating} onClose={()=>setCreating(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t('personalWatchCreateTitle')}</ModalHeader><ModalBody className="pb-6"><form className="space-y-4" onSubmit={event=>{event.preventDefault();if(busy)return;const minutes=Number(interval);if(!Number.isInteger(minutes)||minutes<1||minutes>10080){setError(t('personalWatchIntervalError'));return;}setBusy('create');setError('');
+    <Modal isOpen={creating} onClose={()=>setCreating(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t('personalWatchCreateTitle')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();if(busy)return;const minutes=Number(interval);if(!Number.isInteger(minutes)||minutes<1||minutes>10080){setError(t('personalWatchIntervalError'));return;}setBusy('create');setError('');
       void createPersonalAgentWatch(clientId,{title:title.trim(),url:url.trim(),condition,value,intervalMinutes:minutes}).then(saved=>{if(live.current){setWatches(previous=>[saved.watch,...previous]);setTotal(total=>total+1);setCreating(false);}}).catch(error=>{if(live.current)setError(error.message);}).finally(()=>{if(live.current)setBusy(undefined);});
     }}>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceTitle')} placeholder={t('personalWatchExample')} value={title} onValueChange={setTitle} maxLength={160}/>
+      <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceTitle')} value={title} onValueChange={setTitle} maxLength={160}/>
       <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceURL')} value={url} onValueChange={setUrl} maxLength={4096} autoCapitalize="none" autoCorrect="off" placeholder="https://example.com/product"/>
-      <fieldset className="space-y-2"><legend className="mb-2 text-xs text-default-500">{t('personalWatchNotifyWhen')}</legend><div className="flex flex-wrap gap-2">{(['change','contains','price_below'] as const).map(item=><Button key={item} size="sm" color={condition===item?'secondary':'default'} aria-pressed={condition===item} onPress={()=>setCondition(item)}>{t(item==='change'?'personalWatchSourceChange':item==='contains'?'personalWatchSourceContains':'personalWatchSourcePrice')}</Button>)}</div></fieldset>
+      <fieldset className="min-w-0"><legend className="mb-2 text-sm">{t('personalWatchNotifyWhen')}</legend><div className="flex flex-wrap gap-2">{(['change','contains','price_below'] as const).map(item=><Button key={item} size="sm" variant="flat" color={condition===item?'secondary':'default'} aria-pressed={condition===item} startContent={condition===item && <Check size={16} aria-hidden="true"/>} onPress={()=>setCondition(item)}>{t(item==='change'?'personalWatchSourceChange':item==='contains'?'personalWatchSourceContains':'personalWatchSourcePrice')}</Button>)}</div></fieldset>
       {condition!=='change' && <Input variant="bordered" labelPlacement="outside" label={t(condition==='contains'?'personalWatchSourceText':'personalWatchSourcePriceValue')} value={value} onValueChange={setValue}/>}<Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceInterval')} value={interval} onValueChange={setInterval} inputMode="numeric"/>
-      <p className="text-xs text-default-500">{t('personalWatchSourceHint')}</p>{error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      <p className="text-xs text-default-600">{t('personalWatchSourceHint')}</p>{error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Button type="submit" color="secondary" isLoading={busy==='create'} isDisabled={!title.trim()||!url.trim()||(condition!=='change'&&!value.trim())}>{t('personalWatchStart')}</Button>
     </form></ModalBody></ModalContent></Modal>
-    <Modal isOpen={Boolean(watch)} onClose={()=>setSelected(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{watch?.title}</ModalHeader><ModalBody className="pb-6">{watch && <div className="space-y-3 rounded-2xl border border-default-200 p-4">
-      <div className="flex justify-between gap-3"><h3 className="font-semibold">{watch.title}</h3><span className="rounded-full bg-secondary/15 px-2 py-1 text-xs">{t(watch.status==='active'?'personalWatchActive':watch.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</span></div><p className="break-all text-xs text-default-500">{watch.url}</p>
+    <Modal isOpen={Boolean(watch)} onClose={()=>setSelected(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{watch?.title}</ModalHeader><ModalBody className="pb-6">{watch && <div className="space-y-2">
+      <p className="break-all text-sm text-default-600">{watch.url}</p>
+      <p className="font-medium">{t(watch.status==='active'?'personalWatchActive':watch.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</p>
       <p className="text-sm">{t(watch.condition==='change'?'personalWatchChange':watch.condition==='contains'?'personalWatchContainsSummary':'personalWatchPriceSummary',{value:watch.value})}</p>
-      <p className="text-xs text-default-500">{t('personalWatchSourceChecks',{minutes:watch.intervalMinutes,count:watch.checks})}</p><p className="text-xs text-default-500">{t('personalWatchLastChecked',{time:watch.lastCheckedAt?new Date(watch.lastCheckedAt).toLocaleString():'—'})}</p>
-      {watch.status==='active' && <p className="text-xs text-default-500">{t('personalWatchSourceNext',{time:watch.nextCheckAt?new Date(watch.nextCheckAt).toLocaleString():'—'})}</p>}
-      {watch.lastExcerpt && <p className="line-clamp-5 whitespace-pre-wrap break-words text-sm text-default-500">{watch.lastExcerpt}</p>}
+      <p className="text-xs text-default-600">{t('personalWatchSourceChecks',{minutes:watch.intervalMinutes,count:watch.checks})}</p><p className="text-xs text-default-600">{t('personalWatchLastChecked',{time:watch.lastCheckedAt?new Date(watch.lastCheckedAt).toLocaleString():'—'})}</p>
+      {watch.status==='active' && <p className="text-xs text-default-600">{t('personalWatchSourceNext',{time:watch.nextCheckAt?new Date(watch.nextCheckAt).toLocaleString():'—'})}</p>}
+      {watch.lastExcerpt && <p className="line-clamp-5 whitespace-pre-wrap border-t border-divider pt-3 text-sm">{watch.lastExcerpt}</p>}
       {(error || watch.error) && <p role="alert" className="text-sm text-danger">{error || watch.error}</p>}
-      {watch.status!=='stopped' && <div className="flex flex-wrap gap-2"><Button size="sm" isLoading={Boolean(busy)} onPress={()=>void act(watch,watch.status==='active'?'pause':'resume')}>{t(watch.status==='active'?'personalAgentPause':'personalAgentResume')}</Button><Button size="sm" isLoading={Boolean(busy)} onPress={()=>void act(watch,'check')}>{t('personalWatchCheckNow')}</Button><Button size="sm" color="danger" isLoading={Boolean(busy)} onPress={()=>void act(watch,'stop')}>{t('personalWatchStop')}</Button></div>}
+      {watch.status!=='stopped' && <div className="flex flex-wrap gap-2 border-t border-divider pt-3">
+        <Button size="sm" variant="flat" isLoading={busy==='pause'||busy==='resume'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,watch.status==='active'?'pause':'resume')}>{t(watch.status==='active'?'personalAgentPause':'personalAgentResume')}</Button>
+        <Button size="sm" color="secondary" isLoading={busy==='check'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,'check')}>{t('personalWatchCheckNow')}</Button>
+        <Button size="sm" color="danger" variant="light" isLoading={busy==='stop'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,'stop')}>{t('personalWatchStop')}</Button>
+      </div>}
       <Button size="sm" variant="light" onPress={()=>{setSelected(undefined);onTask(watch.roomId);}}>{t('personalUpdateViewTask')}</Button>
     </div>}</ModalBody></ModalContent></Modal>
   </section>;

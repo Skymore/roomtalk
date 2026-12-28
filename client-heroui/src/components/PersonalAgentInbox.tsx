@@ -138,12 +138,12 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
   };
 
   return <>
-    <div className="absolute right-0 top-4">
-      <Button isIconOnly size="sm" variant="light" aria-label={t('personalUpdates')} aria-haspopup="dialog"
+    <div className="relative shrink-0">
+      <Button isIconOnly variant="light" className="size-11" aria-label={t('personalUpdates')} aria-haspopup="dialog"
         onPress={() => { setLoading(true); setOpen(true); }}>
         <Icon icon="lucide:bell" className="h-5 w-5"/>
       </Button>
-      {(unread > 0 || total > 0) && <span aria-hidden="true" className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}
+      {(unread > 0 || total > 0) && <span aria-hidden="true" className="pointer-events-none absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}
     </div>
     <Modal ref={dialog} isOpen={open} onClose={close} scrollBehavior="inside">
       <ModalContent className="personal-agent-theme">

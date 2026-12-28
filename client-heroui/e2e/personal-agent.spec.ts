@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -40,13 +40,20 @@ const openThreads=async(page:Page)=>{
   await expect(page.getByRole('dialog').getByRole('button',{name:'New side chat',exact:true})).toBeVisible();
 };
 const closeThreads=async(page:Page)=>{await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).first().click();await expect(page.getByRole('dialog')).toHaveCount(0);};
+const openConversationActions = async (card: Locator) => {
+  const actions = card.getByRole('button', { name: /^Conversation actions:/ });
+  // A scroll during the dialog or editor animation dismisses the menu.
+  // Let Playwright position the button before sending the one real click.
+  await actions.click({ trial: true });
+  await actions.click();
+};
 const createSideChat=async(page:Page,name:string)=>{
   await openThreads(page);await page.getByRole('button',{name:'New side chat',exact:true}).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTestId('personal-agent-conversation')).toBeVisible();
   await openThreads(page);
   const row=page.getByTestId('personal-agent-chat-card').filter({hasText:'Side chat'}).first();
-  await row.getByRole('button',{name:/^Conversation actions:/}).click();
+  await openConversationActions(row);
   await page.getByRole('menuitem',{name:'Rename',exact:true}).click();await page.getByLabel('Conversation name',{exact:true}).fill(name);
   await page.getByRole('button',{name:'Save name',exact:true}).click();await page.getByTestId('personal-agent-chat-card').filter({hasText:name}).getByRole('button').first().click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -156,15 +163,15 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: '/tmp/roomtalk-personal-tracking-mobile.png', fullPage: true });
     await openMemorySettings(page);
-    await page.getByRole('checkbox', { name: 'Show background updates on your agent page', exact: true }).uncheck();
+    await page.getByRole('checkbox', { name: 'Show background updates', exact: true }).uncheck();
 
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Agent preferences and memory saved', { exact: true })).toBeVisible();
     await page.reload(); await openMemorySettings(page);
-    await expect(page.getByRole('checkbox', { name: 'Show background updates on your agent page', exact: true })).not.toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Show background updates', exact: true })).not.toBeChecked();
     await page.getByRole('button', { name: 'Goals', exact: true }).click();
     await page.getByTestId('personal-watch-card').click();
-    await page.getByRole('dialog').getByRole('button',{name:'Stop tracking',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'Permanently stop tracking',exact:true}).click();
     await expect(page.getByRole('dialog').getByText('Stopped',{exact:true})).toBeVisible();
     await expect(page.getByRole('dialog').getByRole('button',{name:'Resume',exact:true})).toHaveCount(0);
     await page.reload();await page.getByRole('button',{name:'Goals',exact:true}).click();
@@ -309,17 +316,13 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
 
   // Organizing a topic keeps the same room, transcript, shared memory and main chat.
   const topicCard = page.getByTestId('personal-agent-chat-card').filter({ hasText: 'Plan my week' });
-  await topicCard.getByRole('button', { name: /^Conversation actions:/ }).click();
+  await openConversationActions(topicCard);
   await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
   await page.getByLabel('Conversation name', { exact: true }).fill('My weekly plan');
   await page.getByRole('dialog').getByRole('button', { name: 'Save name', exact: true }).click();
   const renamedCard = page.getByTestId('personal-agent-chat-card').filter({ hasText: 'My weekly plan' });
   await expect(renamedCard).toBeVisible();
-  const actions = renamedCard.getByRole('button', { name: /^Conversation actions:/ });
-  // Let Playwright settle the collapsing editor and any scroll it needs before
-  // opening the menu. A pending ancestor scroll would dismiss the new menu.
-  await actions.click({ trial: true });
-  await actions.click();
+  await openConversationActions(renamedCard);
   const menu = page.getByRole('menu', { name: 'Conversation actions: My weekly plan', exact: true });
   await expect(menu).toBeVisible();
   await menu.getByRole('menuitem', { name: 'Archive', exact: true }).click();
@@ -342,7 +345,7 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('roomtalk_current_room')!).id)).toBe(topicRoomId);
   await openThreads(page);
   if(await page.getByRole('button',{name:'Archived',exact:true}).count())await page.getByRole('button',{name:'Archived',exact:true}).click();
-  await renamedCard.getByRole('button', { name: /^Conversation actions:/ }).click();
+  await openConversationActions(renamedCard);
   await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
   await expect(page.getByTestId('personal-agent-chat-card')).toHaveCount(0);
   await page.getByRole('button', { name: 'Show active', exact: true }).click();
@@ -820,7 +823,7 @@ test('shares a real browser with user takeover, sourced replay and restored logi
     await clickAt(150, 200);
     await expect(dialog.getByLabel('Text for the selected field')).toBeEnabled();
     await dialog.getByLabel('Text for the selected field').fill('confirmed-user');
-    await dialog.getByRole('button', { name: 'Send message', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Insert text', exact: true }).click();
     await expect(dialog.getByLabel('Text for the selected field')).toHaveValue('');
     await dialog.getByRole('button', { name: 'Enter', exact: true }).click();
     await expect.poll(() => loginName).toBe('confirmed-user'); await expect.poll(() => signedInVisits).toBeGreaterThan(0);
@@ -935,7 +938,7 @@ test('automatically titles a new side chat and preserves a manual rename across 
   await expect(page.getByTestId('personal-agent-conversation').getByText('十二月滑雪计划',{exact:true})).toBeVisible({timeout:20000});
   await openThreads(page);
   const row=page.getByTestId('personal-agent-chat-card').filter({hasText:'十二月滑雪计划'});
-  await row.getByRole('button',{name:/^Conversation actions:/}).click();
+  await openConversationActions(row);
   await page.getByRole('menuitem',{name:'Rename',exact:true}).click();
   await page.getByLabel('Conversation name',{exact:true}).fill('我的雪季');
   await page.getByRole('button',{name:'Save name',exact:true}).click();
@@ -1013,6 +1016,18 @@ test('keeps one app entry, searches all tools and opens connected apps directly 
   await page.getByRole('button',{name:'Set password',exact:true}).click();
   await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
   await openPersonalAgent(page);
+  const conversation=page.getByTestId('personal-agent-conversation');
+  const examples=conversation.getByText('Chat examples',{exact:true});
+  await expect(examples).toBeVisible();
+  const example=conversation.getByText('Summarize copilotkit.ai',{exact:true});
+  await expect(example).toBeHidden();
+  await examples.focus();
+  await page.keyboard.press('Enter');
+  await expect(example).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(example).toBeHidden();
+  await conversation.getByRole('button',{name:'Personality & memory',exact:true}).click();
+  await expect(page.getByTestId('personal-memory-library')).toBeVisible();
   const apps=async()=>{await page.getByRole('button',{name:'Apps',exact:true}).click();};
   await apps();
   await expect(page.getByRole('button',{name:/^Agent computer/})).toHaveCount(1);
@@ -1112,7 +1127,7 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   // Typing commas must retain raw editor text until save, including multiple recipients.
   await page.getByLabel('To',{exact:true}).fill('first@example.com, second@example.com');
   await page.getByRole('button',{name:'Review email',exact:true}).click();
-  await expect(page.getByRole('dialog').getByText('One last look',{exact:true})).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('Review details',{exact:true})).toBeVisible();
   expect((proposed!.data as {to:string[]}).to).toEqual(['first@example.com','second@example.com']);
   expect((proposed!.data as {threadId:string}).threadId).toBe('thread-1');
   expect((proposed!.data as {attachmentIds:string[]}).attachmentIds).toEqual([attachment.id]);
@@ -1227,7 +1242,7 @@ test('ports calendar zone-aware editing and read-only choices with explicit Goog
   await page.getByLabel('End time',{exact:true}).fill('14:30');await expect(page.getByText('This time overlaps',{exact:true})).toBeVisible();await expect(page.getByRole('dialog').getByText(/Confirmed neighbor/)).toBeVisible();await page.getByLabel('End time',{exact:true}).fill('14:00');await expect(page.getByText('This time overlaps',{exact:true})).toHaveCount(0);
   await page.getByLabel('Title',{exact:true}).fill('Updated meeting');
   await page.getByRole('button',{name:'Review event',exact:true}).click();
-  await expect(page.getByText('One last look',{exact:true})).toBeVisible();
+  await expect(page.getByText('Review details',{exact:true})).toBeVisible();
   expect(proposal!.kind).toBe('calendar.update');
   expect((proposal!.data as {start:string}).start).toBe('2026-10-06T17:00:00.000Z');
   expect((proposal!.data as {eventId:string}).eventId).toBe('event-1');

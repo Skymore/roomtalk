@@ -25,7 +25,7 @@ Ported from OpenMuse IdeasScreen and IdeaCard in agent-ui.tsx (73a7149).
 */
 import React from 'react';
 import {Button,Textarea} from '@heroui/react';
-import {Icon} from '@iconify/react';
+import {ChevronDown,RefreshCw} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {acceptPersonalAgentIdea,dismissPersonalAgentIdea,readPersonalAgentIdeas,refreshPersonalAgentIdeas,answerPersonalAgentTaskInput,type PersonalAgentIdea} from '../utils/personalAgent';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
@@ -44,7 +44,6 @@ interface Props {
   showError: (message: string) => void;
 }
 
-const ideaIcon=(title:string)=>/document|permission|form/i.test(title)?'📋':/money|spend|saving/i.test(title)?'💸':/goal|plan|training/i.test(title)?'👟':/dinner|table/i.test(title)?'🍽️':'💡';
 const IdeaCard:React.FC<{idea:PersonalAgentIdea;props:Props;onTask:(id:string)=>void}>=({idea,props,onTask})=>{
   const {t}=useTranslation();
   const [expanded,setExpanded]=React.useState(false);
@@ -57,13 +56,26 @@ const IdeaCard:React.FC<{idea:PersonalAgentIdea;props:Props;onTask:(id:string)=>
     try{if(action==='accept'){const saved=await acceptPersonalAgentIdea(props.clientId,idea,prompt);props.onIdeaChange(saved.idea);onTask(saved.room.id);}else{const saved=await dismissPersonalAgentIdea(props.clientId,idea);props.onIdeaChange(saved.idea);}}
     catch(error){setError(error instanceof Error?error.message:String(error));}finally{setBusy(false);}
   }
-  return <article className="border-b border-default-200 py-5" data-testid="personal-idea-card">
-    <button type="button" aria-expanded={expanded} aria-label={t('personalIdeaOpen',{title:idea.title})} className="flex w-full gap-3 text-left" onClick={()=>setExpanded(!expanded)}><span className="w-9 shrink-0 pt-1 text-3xl">{ideaIcon(idea.title)}</span><span className="min-w-0 flex-1"><span className="block font-semibold">{idea.title}</span><span className="mt-1 block text-sm text-default-500">{idea.reason}</span></span></button>
-    {expanded && <div className="mt-5 space-y-4 pl-12">
-      <div className="space-y-2 rounded-xl bg-default-50 p-3 text-sm"><p className="font-medium">{idea.source.title}</p><p className="whitespace-pre-wrap break-words text-default-500">{idea.source.excerpt}</p>{idea.source.url && <p className="break-all text-xs text-default-500">{idea.source.url}</p>}<p className="text-xs text-default-400">{new Date(idea.source.recordedAt).toLocaleString()}</p></div>
+  return <article className="border-b border-divider [overflow-wrap:anywhere]" data-testid="personal-idea-card">
+    <button type="button" aria-expanded={expanded} aria-label={t('personalIdeaOpen',{title:idea.title})}
+      className="flex min-h-11 w-full items-center gap-3 px-1 py-3 text-left text-sm hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary"
+      onClick={()=>setExpanded(!expanded)}>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">{idea.title}</span>
+        {idea.reason && <span className="mt-1 block text-default-600">{idea.reason}</span>}
+      </span>
+      <ChevronDown size={16} aria-hidden="true" className={`shrink-0 text-default-500 ${expanded?'rotate-180':''}`}/>
+    </button>
+    {expanded && <div className="space-y-4 px-1 pb-4">
+      <div className="space-y-1 border-l-2 border-divider pl-3 text-sm">
+        <p className="font-medium">{idea.source.title}</p>
+        <p className="whitespace-pre-wrap text-default-600">{idea.source.excerpt}</p>
+        {idea.source.url && <p className="break-all text-xs text-default-500">{idea.source.url}</p>}
+        <time dateTime={idea.source.recordedAt} className="block text-xs text-default-500">{new Date(idea.source.recordedAt).toLocaleString()}</time>
+      </div>
       {editing && <Textarea variant="bordered" labelPlacement="outside" label={t('personalIdeaSourceInstructions')} value={prompt} onValueChange={setPrompt} maxLength={16000} minRows={3}/>}
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      <div className="flex flex-wrap gap-2"><Button size="sm" color="secondary" isLoading={busy} isDisabled={!prompt.trim()} onPress={()=>void act('accept')}>{t('personalIdeaSourceAccept')}</Button><Button size="sm" isDisabled={busy} onPress={()=>setEditing(!editing)}>{t(editing?'personalIdeaKeepEdits':'edit')}</Button><Button size="sm" isDisabled={busy} onPress={()=>void act('dismiss')}>{t('personalIdeaDismiss')}</Button></div>
+      <div className="flex flex-wrap gap-2"><Button size="sm" color="secondary" isLoading={busy} isDisabled={!prompt.trim()} onPress={()=>void act('accept')}>{t('personalIdeaSourceAccept')}</Button><Button size="sm" isDisabled={busy} onPress={()=>setEditing(!editing)}>{t(editing?'personalIdeaKeepEdits':'edit')}</Button><Button size="sm" variant="light" isDisabled={busy} onPress={()=>void act('dismiss')}>{t('personalIdeaDismiss')}</Button></div>
     </div>}
   </article>;
 };
@@ -75,14 +87,22 @@ export const PersonalAgentIdeas:React.FC<Props>=props=>{
   const [taskId,setTaskId]=React.useState<string>();
   const active=React.useRef(true);React.useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
   const pending=props.ideas.filter(idea=>idea.status==='new');
-  return <section className="space-y-5" aria-label={t('personalAgentIdeas')}>
-    <div className="flex items-center justify-between gap-3"><p className="text-xs text-default-500">{t('personalIdeaSourceDescription')}</p><Button size="sm" startContent={<Icon icon="lucide:refresh-cw"/>} isLoading={refreshing} onPress={()=>{
+  return <section aria-label={t('personalAgentIdeas')} className="[&_button]:min-h-11 [&_button]:rounded-lg">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      {!pending.length && !refreshing && !error && <p className="text-sm text-default-500">{t('personalIdeaSourceEmpty')}</p>}
+      <Button size="sm" color="secondary" variant="light" className="ml-auto min-h-11 rounded-lg" startContent={<RefreshCw size={16} aria-hidden="true"/>} isLoading={refreshing} onPress={()=>{
       if(refreshing)return;setRefreshing(true);setError('');void refreshPersonalAgentIdeas(props.clientId).then(saved=>{if(active.current){props.onIdeasChange(saved.ideas);setHasMore(saved.total>saved.ideas.length);}}).catch(error=>{if(active.current)setError(error.message);}).finally(()=>{if(active.current)setRefreshing(false);});
     }}>{t('personalIdeaFind')}</Button></div>
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     {pending.map(idea=><IdeaCard key={idea.id} idea={idea} props={props} onTask={setTaskId}/>)}
-    {!pending.length && <div className="space-y-2 py-8 text-center"><Icon icon="lucide:lightbulb" className="mx-auto h-6 w-6 text-default-400"/><p className="font-medium">{t('personalIdeaSourceEmpty')}</p><p className="text-sm text-default-500">{t('personalIdeaSourceEmptyHint')}</p></div>}
-    {props.ideas.filter(idea=>idea.status==='accepted').map(idea=><article key={idea.id} className="space-y-2 rounded-2xl border border-default-200 p-4"><h3 className="font-semibold">{idea.title}</h3><span className="inline-block rounded-full bg-success-50 px-2 py-1 text-xs text-success-700">{t('personalIdeaStarted')}</span>{idea.acceptedRoomId && <Button size="sm" onPress={()=>setTaskId(idea.acceptedRoomId)}>{t('personalIdeaViewTask')}</Button>}</article>)}
+    {props.ideas.filter(idea=>idea.status==='accepted').map(idea=>
+      <article key={idea.id} className="flex flex-wrap items-center gap-2 border-b border-divider py-2 text-sm [overflow-wrap:anywhere]">
+        <div className="min-w-0 flex-1">
+          <h3 className="font-medium">{idea.title}</h3>
+          <span className="text-xs text-default-500">{t('personalIdeaStarted')}</span>
+        </div>
+        {idea.acceptedRoomId && <Button size="sm" variant="light" color="secondary" className="min-h-11 rounded-lg" onPress={()=>setTaskId(idea.acceptedRoomId)}>{t('personalIdeaViewTask')}</Button>}
+      </article>)}
     {hasMore && <Button isLoading={refreshing} onPress={()=>{if(refreshing)return;setRefreshing(true);setError('');void readPersonalAgentIdeas(props.clientId,props.ideas.length).then(saved=>{if(active.current){props.onIdeasAppend(saved.ideas);setHasMore(saved.total>props.ideas.length+saved.ideas.length);}}).catch(error=>{if(active.current)setError(error.message);}).finally(()=>{if(active.current)setRefreshing(false);});}}>{t('loadMore')}</Button>}
     {taskId && <PersonalAgentTaskDetailView clientId={props.clientId} roomId={taskId} isOpen onClose={()=>setTaskId(undefined)} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(props.clientId,taskId,request.id,answer);}}/>}
   </section>;

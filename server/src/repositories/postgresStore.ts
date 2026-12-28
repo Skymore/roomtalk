@@ -1,6 +1,6 @@
 import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
 import { supportsChatImages } from '../services/aiModels';
-import type { ChatPromptRun, MessageUpdateAndTruncateResult } from './store';
+import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentWatchVersion } from './store';
 import { PersonalAgentRound, PersonalAgentRoundInput, PersonalAgentRoundResult, PersonalAgentTaskControlError } from './store';
 import type { PersonalGoogleAction, PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
@@ -1314,14 +1314,19 @@ export class PostgresStore implements DurableRoomStore {
       ORDER BY next_check_at,id LIMIT $1`,[limit]);
     return rows.rows.map(row => this.mapPersonalWatch(row));
   }
-  async controlPersonalAgentWatch(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expectedUpdatedAt: string) {
+  async controlPersonalAgentWatch(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expected: PersonalAgentWatchVersion) {
+    // Checks update the timestamp. Only controls advance the epoch, but a failed check can auto-pause.
+    const [updatedAt, epoch, status] = typeof expected === 'string'
+      ? [expected, null, null] : [null, expected.epoch, expected.status];
     const rows=await this.pool.query(`UPDATE personal_agent_watches SET
       status=CASE WHEN $3='pause' THEN 'paused' WHEN $3 IN ('resume','check') THEN 'active' WHEN $3='stop' THEN 'stopped' ELSE status END,
       next_check_at=CASE WHEN $3 IN ('pause','stop') THEN NULL ELSE clock_timestamp() END,
       failures=CASE WHEN $3='resume' THEN 0 ELSE failures END,error=CASE WHEN $3='resume' THEN NULL ELSE error END,
       epoch=epoch+1,updated_at=GREATEST(clock_timestamp(),updated_at+INTERVAL '1 millisecond')
-      WHERE client_id=$1 AND id=$2 AND date_trunc('milliseconds',updated_at)=$4::timestamptz
-        AND status<>'stopped' RETURNING *`,[clientId,id,action,expectedUpdatedAt]);
+      WHERE client_id=$1 AND id=$2 AND status<>'stopped'
+        AND CASE WHEN $4::timestamptz IS NULL THEN epoch=$5 AND status=$6
+                 ELSE date_trunc('milliseconds',updated_at)=$4::timestamptz END
+      RETURNING *`,[clientId,id,action,updatedAt,epoch,status]);
     return rows.rows[0] ? this.mapPersonalWatch(rows.rows[0]) : null;
   }
   private async insertPersonalNotification(query: PostgresQueryable, notice: PersonalAgentNotification) {
@@ -1613,10 +1618,11 @@ export class PostgresStore implements DurableRoomStore {
   async readPersonalAgentPending(clientId: string, options: { limit: number; offset: number }) {
     // Count and page one snapshot, including when the last item on a page
     // was handled on another device. Never select the draft or input fields.
+    // Open rooms before inputs, matching task writers and test resets.
     const result = await this.pool.query(`WITH pending AS (
         SELECT 'input' AS kind, input.id, input.room_id, left(input.question, 120) AS title, input.created_at
-        FROM personal_agent_input_requests input
-        JOIN rooms room ON room.id = input.room_id
+        FROM rooms room
+        JOIN personal_agent_input_requests input ON input.room_id = room.id
         JOIN LATERAL (
           SELECT id, status FROM room_agent_turns WHERE room_id = room.id ORDER BY started_at DESC, id DESC LIMIT 1
         ) latest ON TRUE

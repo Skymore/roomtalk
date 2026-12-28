@@ -24,7 +24,7 @@ SOFTWARE.
 Ported from OpenMuse AppsScreen memory section / MemoryRow (73a7149).
 */
 import React from 'react';
-import { X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { Button, Spinner, Input, Textarea } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -320,11 +320,11 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     }
   };
 
-  return <section className="space-y-4 rounded-2xl border border-divider bg-content1 p-5 [overflow-wrap:anywhere] sm:p-6" data-testid="personal-memory-library">
+  return <section className="space-y-4 border-t border-divider pt-5 [overflow-wrap:anywhere]" data-testid="personal-memory-library">
     <h3 className="text-base font-semibold">{t('personalAgentMemory')}</h3>
     {memoryId ? <Button ref={showAllButton} size="sm" variant="flat" isDisabled={editing} onPress={onShowAll}>{t('personalMemoryShowAll')}</Button> : <>
-      <p className="text-sm text-default-500">{t('personalMemoryLibraryDescription')}</p>
-      <Input ref={searchInput} variant="bordered" labelPlacement="outside" label={t('personalMemorySearch')}
+      <Input ref={searchInput} variant="bordered" aria-label={t('personalMemorySearch')} placeholder={t('personalMemorySearch')}
+        startContent={<Search className="shrink-0 text-default-500" size={17} aria-hidden="true"/>}
         value={query} maxLength={500} isDisabled={editing} onValueChange={setQuery}
         endContent={query && <button type="button" className="px-2" aria-label={t('personalMemoryClearSearch')}
           disabled={editing} onClick={() => setQuery('')}><X size={16} aria-hidden="true"/></button>}/>
@@ -382,11 +382,11 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
       <p role="alert" className="text-sm text-danger">{loadError.message || t(loadError.denied ? 'personalPendingUnavailable' : 'personalAgentLoadFailed')}</p>
       <Button size="sm" variant="light" isDisabled={locked || loading} onPress={() => void load(loadError.mode==='more'?'more':'initial')}>{t('retry')}</Button>
     </div> : entries.length < total && <Button variant="light" isDisabled={locked || loading} onPress={() => void load('more')}>{t('loadMore')}</Button>}
-    {!memoryId && <>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalMemoryRememberAboutMe')} value={text}
+    {!memoryId && <div className="flex items-end gap-2">
+      <Input className="min-w-0 flex-1" variant="bordered" labelPlacement="outside" label={t('personalMemoryRememberAboutMe')} value={text}
         onValueChange={setText} isDisabled={busy} placeholder={t('personalMemoryExample')} maxLength={8000}/>
-      <Button className="h-[42px] rounded-[24px] bg-content2 px-[17px] text-foreground"
+      <Button color="secondary" className="h-[45px] min-w-16 rounded-lg px-3"
         isDisabled={locked || loading || !text.trim()} onPress={() => void remember()}>{t('personalMemoryRemember')}</Button>
-    </>}
+    </div>}
   </section>;
 }

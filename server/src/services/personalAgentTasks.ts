@@ -12,7 +12,7 @@ export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task'
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
 const metadata = ({ clientId: _owner, continuationPending: _pending, ...request }: PersonalAgentRoundInput) => request;
 export class PersonalAgentTaskService {
-  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'control'>}){}
+  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
   private async room(clientId:string,roomId:string){
     const room=await this.store.getRoomById(roomId);
     if(!room || room.creatorId!==clientId || room.personalAgentOwnerId!==clientId)throw new PersonalAgentTaskError('Task not found',404);
@@ -117,7 +117,10 @@ export class PersonalAgentTaskService {
     if(watch){
       if(!this.continuation?.tracking)throw new PersonalAgentTaskError('Tracking is unavailable',503);
       if(action==='retry')throw new RangeError('Resume paused tracking to continue');
-      await this.continuation.tracking.control(clientId,watch.id,{action:action==='cancel'?'stop':action});
+      await this.continuation.tracking.controlWatch(clientId,watch,{
+        action: action === 'cancel' ? 'stop' : action,
+        expectedUpdatedAt: input.expectedUpdatedAt,
+      });
       return {room:(await this.detail(clientId,roomId)).room};
     }
     if(!this.continuation)throw new PersonalAgentTaskError('Task control is unavailable',503);

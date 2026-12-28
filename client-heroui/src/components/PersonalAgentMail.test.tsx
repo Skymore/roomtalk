@@ -47,6 +47,19 @@ beforeEach(() => {
 afterEach(() => {cleanup();localStorage.clear();});
 
 describe('mail thread selection', () => {
+  it('only offers an empty state after a successful read and identifies the active filter', async () => {
+    const read = delayed();
+    api.personalGoogleRequest.mockReturnValueOnce(read.promise);
+    render(<PersonalAgentMail {...props}/>);
+    expect(screen.queryByText('personalGoogleNoMail')).toBeNull();
+    await act(async () => read.reject(new Error('Offline')));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('personalGoogleNoMail')).toBeNull();
+    fireEvent.click(button('personalGoogleMail_drafts'));
+    expect(button('personalGoogleMail_drafts').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText(draft.subject)).toBeTruthy();
+  });
+
   it('keeps the body, subject and reply target together when a closed thread resolves last', async () => {
     const old = delayed();
     render(<PersonalAgentMail {...props}/>);

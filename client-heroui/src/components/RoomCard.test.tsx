@@ -20,6 +20,8 @@ const room: Room = {
   creatorId: 'client-1',
 };
 
+vi.mock('@iconify/react', () => ({Icon: () => null}));
+
 const renderRoomCard = (roomOverride: Room = room) => {
   const props = {
     room: roomOverride,
@@ -84,6 +86,22 @@ describe('RoomCard', () => {
     });
 
     expect(screen.getByText('nZDcDhQE1234567890')).toBeTruthy();
+  });
+
+  it('keeps the named room action separate from the limited member menu', async () => {
+    const memberRoom = { ...room, name: '长房间名字ABCDEFGHIJKLM', creatorId: 'another-owner', hasPassword: true };
+    const props = renderRoomCard(memberRoom);
+    const open = screen.getByRole('heading', { name: memberRoom.name }).closest('button')!;
+    expect(open.contains(screen.getByText('passwordProtected'))).toBe(true);
+    open.focus();
+    expect(document.activeElement).toBe(open);
+    const menu = screen.getByRole('button', { name: 'moreActions ' + memberRoom.name });
+    expect(open.contains(menu)).toBe(false);
+    fireEvent.click(menu);
+    await screen.findByText('copyRoomId');
+    expect(screen.queryByText('editRoomName')).toBeNull();
+    expect(screen.queryByText('deleteRoom')).toBeNull();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it('distinguishes code-agent rooms by icon without status badges', () => {

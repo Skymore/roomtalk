@@ -682,79 +682,31 @@ function CodeAgentRightPanelEmptyState({
 }: CodeAgentRightPanelEmptyStateProps) {
   const { t } = useTranslation();
   const actions = [
-    {
-      label: t('codeAgentBrowserSurface'),
-      description: t('codeAgentBrowserSurfaceDescription'),
-      disabledReason: null,
-      icon: Globe2,
-      onClick: onAddBrowser,
-    },
-    {
-      label: t('codeAgentTerminalSurface'),
-      description: t('codeAgentTerminalSurfaceDescription'),
-      disabledReason: null,
-      icon: TerminalSquare,
-      onClick: onAddTerminal,
-    },
-    {
-      label: t('codeAgentWorkspaceFiles'),
-      description: t('codeAgentFilesSurfaceDescription'),
-      disabledReason: null,
-      icon: Files,
-      onClick: onAddFiles,
-    },
-    {
-      label: t('codeAgentChanges'),
-      description: t('codeAgentDiffSurfaceDescription'),
-      disabledReason: null,
-      icon: FileDiff,
-      onClick: onAddDiff,
-    },
+    { label: t('codeAgentBrowserSurface'), icon: Globe2, onClick: onAddBrowser },
+    { label: t('codeAgentTerminalSurface'), icon: TerminalSquare, onClick: onAddTerminal },
+    { label: t('codeAgentWorkspaceFiles'), icon: Files, onClick: onAddFiles },
+    { label: t('codeAgentChanges'), icon: FileDiff, onClick: onAddDiff },
   ] as const;
 
   return (
-    <div
-      className="flex min-h-0 flex-1 items-center justify-center p-6"
-      data-testid="code-agent-file-surface-empty"
-    >
-      <div className="w-full max-w-xl">
-        <div className="mb-5 text-center">
-          <h3 className="text-sm font-medium text-[#141413] dark:text-[#faf9f5]">
-            {t('codeAgentOpenWorkspaceSurface')}
-          </h3>
-          <p className="mt-1 text-xs text-[#5e5d59] dark:text-[#8f8d86]">
-            {t('codeAgentChooseWorkspaceSurface')}
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {actions.map((action) => {
-            const Icon = action.icon;
-            const available = action.onClick !== null;
-            return (
-              <button
-                key={action.label}
-                type="button"
-                aria-disabled={!available}
-                disabled={!available}
-                title={action.disabledReason ?? undefined}
-                onClick={action.onClick ?? undefined}
-                className={`flex min-h-28 w-full flex-col items-start rounded-lg border border-[#dedbd0] bg-[#faf9f5]/70 p-4 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c96442] dark:border-[#30302e] dark:bg-[#1d1d1b]/70 ${
-                  available
-                    ? 'hover:border-[#c9c5b8] hover:bg-[#f0eee6] dark:hover:border-[#3c3c38] dark:hover:bg-[#242422]'
-                    : 'cursor-not-allowed opacity-40'
-                }`}
-              >
-                <Icon className="mb-3 h-5 w-5 text-[#5e5d59] dark:text-[#b0aea5]" />
-                <span className="text-sm font-medium text-[#141413] dark:text-[#faf9f5]">
-                  {action.label}
-                </span>
-                <span className="mt-1 text-xs leading-relaxed text-[#5e5d59] dark:text-[#8f8d86]">
-                  {action.description}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+    <div className="flex min-h-0 flex-1 overflow-y-auto p-4" data-testid="code-agent-file-surface-empty">
+      <div className="m-auto w-full max-w-xs">
+        <h3 className="mb-2 px-3 text-sm font-medium text-[#141413] dark:text-[#faf9f5]">
+          {t('codeAgentOpenWorkspaceSurface')}
+        </h3>
+        {actions.map(({ label, icon: Icon, onClick }) => (
+          <button
+            key={label}
+            type="button"
+            aria-disabled={!onClick}
+            disabled={!onClick}
+            onClick={onClick ?? undefined}
+            className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm [overflow-wrap:anywhere] enabled:hover:bg-[#f0eee6] focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-40 dark:enabled:hover:bg-[#30302e]"
+          >
+            <Icon className="h-4 w-4 shrink-0 text-[#5e5d59] dark:text-[#b0aea5]" aria-hidden="true" />
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );

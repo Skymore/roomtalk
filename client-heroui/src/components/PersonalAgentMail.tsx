@@ -27,7 +27,7 @@ Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 import React from 'react';
 import { PersonalAgentAttachmentLookup } from './PersonalAgentAttachmentLookup';
 import { Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner,Textarea } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { Paperclip, RefreshCw, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { personalGoogleRequest,PersonalMail,PersonalEmailDraft,PersonalGoogleAction,PersonalAgentFile,readPersonalAgentFiles } from '../utils/personalAgent';
 import { formatDate } from '../utils/formatters';
@@ -40,8 +40,8 @@ export const PersonalAgentMail = (props:MailProps) => <MailAccount key={props.cl
 
 const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initialMail,onMailOpened}) => {
   const {t,i18n} = useTranslation();
-  const [mail,setMail] = React.useState<PersonalMail[]>([]);
-  const [drafts,setDrafts] = React.useState<PersonalEmailDraft[]>([]);
+  const [mail,setMail] = React.useState<PersonalMail[]>();
+  const [drafts,setDrafts] = React.useState<PersonalEmailDraft[]>();
   const [tab,setTab] = React.useState<'all'|'unread'|'drafts'>('all');
   const [query,setQuery] = React.useState('');
   const [busy,setBusy] = React.useState(false);
@@ -118,26 +118,61 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
     } catch(error) {setError(error instanceof Error ? error.message : String(error));}
     finally {setBusy(false);}
   };
-  const items = mail.filter(message=>(tab !== 'unread' || message.unread) && `${message.sender} ${message.subject} ${message.body}`.toLowerCase().includes(query.toLowerCase()));
-  const matchingDrafts = drafts.filter(draft=>`${draft.to.join(' ')} ${draft.subject} ${draft.body}`.toLowerCase().includes(query.toLowerCase()));
-  return <section className="space-y-5">
-    <div className="flex items-center gap-3"><Input variant="bordered" labelPlacement="outside" aria-label={t('personalGoogleSearchMail')} placeholder={t('personalGoogleSearchMail')} value={query} onValueChange={setQuery} startContent={<Icon icon="lucide:search" />} /><Button color="secondary" onPress={()=>{setError('');openEditor({...emptyDraft});}}>{t('personalGoogleCompose')}</Button></div>
-    <div className="rounded-3xl border border-default-200 bg-content1 p-5">
-      <div className="mb-4 flex flex-wrap gap-2">{(['all','unread','drafts'] as const).map(value=><Button key={value} size="sm" variant={value === tab ? 'flat' : 'light'} onPress={()=>setTab(value)}>{t(`personalGoogleMail_${value}`)}</Button>)}<Button size="sm" variant="light" isLoading={busy} onPress={()=>void refresh()}>{t('refresh')}</Button></div>
-      {error && !selected && !editing && <p className="mb-3 text-sm text-danger" role="alert">{error}</p>}
-      {tab === 'drafts' ? matchingDrafts.map(draft=><button key={draft.id} type="button" className="block w-full border-t border-default-200 py-5 text-left" onClick={()=>{setError('');openEditor(draft);}}><span className="block text-sm font-medium">{draft.subject}</span><span className="mt-1 block text-xs text-default-500">{draft.to.join(', ')}</span></button>) : items.map(message=><button key={message.id} type="button" className="flex w-full gap-3 border-t border-default-200 py-5 text-left" onClick={()=>void openThread(message)}>
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-content2 text-sm text-foreground">{message.sender.slice(0,1)}</span>
-        <span className="min-w-0 flex-1"><span className="flex justify-between gap-3"><span className={`text-sm ${message.unread ? 'font-semibold' : ''}`}>{message.sender}</span><span className="text-xs text-default-500">{formatDate(message.date,i18n.language)}</span></span><span className="mt-1 block text-sm font-medium">{message.subject}</span><span className="mt-1 block truncate text-xs text-default-500">{message.body.replace(/\n/g,' ')}</span>{message.attachments.length>0 && <Icon icon="lucide:paperclip" className="mt-2 h-3 w-3" />}</span>
-        {message.unread && <span className="mt-2 h-1.5 w-1.5 rounded-full bg-secondary" />}
-      </button>)}
-      {(tab === 'drafts' ? !matchingDrafts.length : !items.length) && <p className="py-8 text-center text-sm text-default-500">{t(tab === 'drafts' ? 'personalGoogleNoDrafts' : 'personalGoogleNoMail')}</p>}
+  const items = mail?.filter(message=>(tab !== 'unread' || message.unread) && `${message.sender} ${message.subject} ${message.body}`.toLowerCase().includes(query.toLowerCase()));
+  const matchingDrafts = drafts?.filter(draft=>`${draft.to.join(' ')} ${draft.subject} ${draft.body}`.toLowerCase().includes(query.toLowerCase()));
+  const empty = tab === 'drafts' ? matchingDrafts?.length === 0 : items?.length === 0;
+  return <section className="space-y-3 [overflow-wrap:anywhere] [&_button]:min-h-11">
+    <div className="flex items-center gap-2">
+      <Input variant="bordered" className="min-w-0 flex-1" aria-label={t('personalGoogleSearchMail')} placeholder={t('personalGoogleSearchMail')} value={query} onValueChange={setQuery} startContent={<Search size={16} aria-hidden="true" className="shrink-0"/>} />
+      <Button color="secondary" className="rounded-lg" onPress={()=>{setError('');openEditor({...emptyDraft});}}>{t('personalGoogleCompose')}</Button>
     </div>
-    <Modal isOpen={Boolean(selected)} onClose={closeThread} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme [overflow-wrap:anywhere]"><ModalHeader>{selected?.subject}</ModalHeader><ModalBody>
+    <div>
+      <div className="flex flex-wrap items-center gap-1 border-b border-divider pb-2">
+        {(['all','unread','drafts'] as const).map(value=><Button key={value} size="sm" variant="light" aria-pressed={value===tab}
+          className="min-w-11 px-2 aria-pressed:font-semibold aria-pressed:text-secondary aria-pressed:underline aria-pressed:underline-offset-4"
+          onPress={()=>setTab(value)}>{t(`personalGoogleMail_${value}`)}</Button>)}
+        <Button isIconOnly aria-label={t('refresh')} className="ml-auto min-w-11 rounded-lg" variant="light" isLoading={busy} onPress={()=>void refresh()}><RefreshCw size={16}/></Button>
+      </div>
+      {error && !selected && !editing && <p className="py-3 text-sm text-danger" role="alert">{error}</p>}
+      <div className="divide-y divide-divider">
+        {tab === 'drafts' ? matchingDrafts?.map(draft=><button key={draft.id} type="button" className="block w-full py-3 text-left" onClick={()=>{setError('');openEditor(draft);}}>
+          <span className="block text-sm font-medium">{draft.subject}</span>
+          <span className="mt-1 block text-xs text-default-600">{draft.to.join(', ')}</span>
+        </button>) : items?.map(message=><button key={message.id} type="button" className="flex w-full gap-3 py-3 text-left" onClick={()=>void openThread(message)}>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-start justify-between gap-2">
+              <span className={`min-w-0 text-sm ${message.unread ? 'font-semibold' : ''}`}>{message.sender}</span>
+              <span className="shrink-0 text-xs text-default-600">{formatDate(message.date,i18n.language)}</span>
+            </span>
+            <span className="mt-1 block text-sm font-medium">{message.subject}</span>
+            <span className="mt-1 block truncate text-xs text-default-600">{message.body.replace(/\n/g,' ')}</span>
+          </span>
+          {(message.unread || message.attachments.length>0) && <span className="mt-1 flex flex-col items-center gap-2">
+            {message.unread && <span className="h-2 w-2 rounded-full bg-secondary" role="img" aria-label={t('personalGoogleMail_unread')} />}
+            {message.attachments.length>0 && <Paperclip size={16} role="img" aria-label={t('personalGoogleAttachments')}/>}
+          </span>}
+        </button>)}
+      </div>
+      {!busy && !error && empty && <p className="py-4 text-sm text-default-600">{t(tab === 'drafts' && !query ? 'personalGoogleNoDrafts' : 'personalGoogleNoMail')}</p>}
+    </div>
+    <Modal isOpen={Boolean(selected)} onClose={closeThread} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
+      <ModalHeader className="pr-12">{selected?.subject}</ModalHeader><ModalBody>
       {threadBusy && <Spinner />}
-      {thread?.map(message=><article key={message.id} className="space-y-4 rounded-3xl border border-default-200 p-5"><header><p className="text-sm font-semibold">{message.sender}</p><p className="text-xs text-default-500">{message.from}</p><p className="text-xs text-default-500">{t('personalGoogleTo')}: {message.to.join(', ')}</p><p className="text-xs text-default-500">{formatDate(message.date,i18n.language)}</p></header><p className="whitespace-pre-wrap break-words border-t border-default-200 pt-4 text-sm leading-6">{message.body}</p>{message.attachments.map(ref=><Button key={ref} size="sm" variant="light" isDisabled={threadBusy} onPress={()=>void importAttachment(ref)}>{files.find(file=>file.id === ref)?.name || decodeURIComponent(ref.split(':').slice(2).join(':')) || t('personalGoogleAttachments')}</Button>)}</article>)}
+      {thread?.map(message=><article key={message.id} className="space-y-3 border-b border-divider pb-4 last:border-0">
+        <header>
+          <p className="text-sm font-semibold">{message.sender}</p>
+          {message.from!==message.sender && <p className="text-xs text-default-600">{message.from}</p>}
+          <p className="text-xs text-default-600">{t('personalGoogleTo')}: {message.to.join(', ')}</p>
+          <p className="text-xs text-default-600">{formatDate(message.date,i18n.language)}</p>
+        </header>
+        <p className="whitespace-pre-wrap text-sm leading-6">{message.body}</p>
+        {message.attachments.map(ref=><Button key={ref} size="sm" variant="light" className="h-auto max-w-full whitespace-normal py-2 text-left" startContent={<Paperclip size={16} aria-hidden="true" className="shrink-0"/>} isDisabled={threadBusy} onPress={()=>void importAttachment(ref)}>
+          {files.find(file=>file.id === ref)?.name || decodeURIComponent(ref.split(':').slice(2).join(':')) || t('personalGoogleAttachments')}
+        </Button>)}
+      </article>)}
       {threadError && <><p className="text-sm text-danger" role="alert">{threadError}</p>{selected && <Button onPress={()=>void openThread(selected)}>{t('retry')}</Button>}</>}
     </ModalBody><ModalFooter><Button color="secondary" onPress={()=>{if (selected) {openEditor({...emptyDraft,to:[selected.from],subject:/^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,threadId:selected.threadId,replyToMessageId:selected.id});closeThread();setError('');}}}>{t('personalGoogleReply')}</Button></ModalFooter></ModalContent></Modal>
-    <Modal isOpen={Boolean(editing)} onClose={()=>setEditing(undefined)} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t(editing?.threadId ? 'personalGoogleReply' : 'personalGoogleCompose')}</ModalHeader><ModalBody className="space-y-4">
+    <Modal isOpen={Boolean(editing)} onClose={()=>setEditing(undefined)} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t(editing?.threadId ? 'personalGoogleReply' : 'personalGoogleCompose')}</ModalHeader><ModalBody className="gap-4">
       {editing && <>
         {(['to','cc','bcc'] as const).map(field=><Input variant="bordered" labelPlacement="outside" key={field} label={t(`personalGoogle${field === 'to' ? 'To' : field === 'cc' ? 'Cc' : 'Bcc'}`)} value={addressText[field]} onValueChange={value=>setAddressText({...addressText,[field]:value})} />)}
         <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleSubject')} value={editing.subject} onValueChange={subject=>setEditing({...editing,subject})} />
@@ -150,7 +185,7 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
             <Button size="sm" color="danger" variant="light"
               onPress={()=>setEditing({...editing,attachmentIds:editing.attachmentIds.filter(value=>value!==id)})}>{t('remove')}</Button>
           </div>)}
-          {files.map(file=><Checkbox key={file.id} isSelected={editing.attachmentIds.includes(file.id)} onValueChange={selected=>setEditing({...editing,attachmentIds:selected ? [...editing.attachmentIds,file.id] : editing.attachmentIds.filter(id=>id !== file.id)})}>{file.name}</Checkbox>)}
+          {files.map(file=><Checkbox className="m-0 flex min-h-11 max-w-full" key={file.id} isSelected={editing.attachmentIds.includes(file.id)} onValueChange={selected=>setEditing({...editing,attachmentIds:selected ? [...editing.attachmentIds,file.id] : editing.attachmentIds.filter(id=>id !== file.id)})}>{file.name}</Checkbox>)}
         </section>}
       </>}
       {error && <p className="text-sm text-danger" role="alert">{error}</p>}

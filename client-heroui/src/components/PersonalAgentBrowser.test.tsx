@@ -33,7 +33,9 @@ describe('personal browser view', () => {
     await screen.findByText('Current page');
     const input = screen.getByLabelText('personalBrowserText');
     api.actInPersonalBrowser.mockRejectedValueOnce(new Error('Action did not finish'));
-    fireEvent.change(input, { target: { value: 'Text still here' } }); fireEvent.submit(input.closest('form')!);
+    fireEvent.change(input, { target: { value: 'Text still here' } });
+    fireEvent.click(screen.getByRole('button', { name: 'personalBrowserInsertText' }));
+    expect(api.actInPersonalBrowser).toHaveBeenLastCalledWith('owner', 'room', held, { action: 'text', text: 'Text still here' });
     await screen.findByText('Action did not finish'); expect(input).toHaveProperty('value', 'Text still here');
     let release!: () => void;
     api.releasePersonalBrowserControl.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ released: true }); }));

@@ -24,28 +24,55 @@ SOFTWARE.
 Ported from OpenMuse TaskCard and AgentActivityScreen in agent-ui.tsx (73a7149).
 */
 import React from 'react';
-import {Button} from '@heroui/react';
-import {Icon} from '@iconify/react';
+import {ChevronRight,CircleAlert,CircleCheck,ListChecks,MessageSquareMore,ShieldCheck} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import type {Room} from '../utils/types';
 import {PersonalAgentGoogleActivity} from './PersonalAgentGoogleActivity';
 export const personalTaskStatusKey=(room:Room)=>room.personalAgentTaskStatus==='scheduled'?'personalWatchActive':room.personalAgentTaskStatus==='paused'?'personalAgentPaused':room.personalAgentTaskStatus==='queued'?'personalTaskQueued':room.personalAgentTaskStatus==='waiting_input'?'personalTaskWaitingInput':room.personalAgentTaskStatus==='waiting_review'?'personalGoogleNeedsReview':room.personalAgentTaskStatus==='complete'?'personalTaskSucceeded':room.personalAgentTaskStatus==='cancelled'?'personalAgentStopped':room.personalAgentTaskStatus==='error'?'personalAgentTaskFailed':'personalAgentWorking';
 const active=(room:Room)=>!['complete','error','cancelled'].includes(room.personalAgentTaskStatus || 'queued');
 export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;onOpen:()=>void}>=({room,compact,onOpen})=>{
-  const {t}=useTranslation(),plan=room.personalAgentTaskPlan || [],done=plan.filter(step=>step.status==='completed').length,waiting=['waiting_input','waiting_review'].includes(room.personalAgentTaskStatus || '');
-  return <button type="button" aria-label={t('personalTaskOpen',{title:room.name})} data-testid="personal-activity-room" data-room-id={room.id} className={`block w-full space-y-3 rounded-[22px] bg-content2 text-left ${compact?'p-4':'p-5'}`} onClick={onOpen}>
-    <span className="flex items-center gap-3"><span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-secondary ${waiting?'bg-warning/15':'bg-secondary/15'}`}><Icon icon="lucide:list-checks" className="h-5 w-5"/></span><span className="min-w-0 flex-1"><span className="block font-semibold">{room.name}</span><span className="mt-1 block text-xs text-default-500">{t(personalTaskStatusKey(room))}{plan.length>0 && ` · ${t('personalTaskStepProgress',{done,total:plan.length})}`}</span></span><Icon icon="lucide:chevron-right" className="shrink-0 text-default-400"/></span>
-    {plan.length>0 && <span className="block h-1 overflow-hidden rounded-full bg-default-200"><span className="block h-full bg-secondary" style={{width:`${Math.round(done/plan.length*100)}%`}}/></span>}
-    {room.personalAgentTaskSummary && <span className={`whitespace-pre-wrap text-sm text-default-500 ${compact?'line-clamp-2':'line-clamp-4'}`}>{room.personalAgentTaskSummary}</span>}
-    {waiting && <span className="block text-xs font-semibold text-foreground">{t(room.personalAgentTaskStatus==='waiting_review'?'personalTaskReviewRequested':'personalTaskInputNeeded')}</span>}
+  const {t}=useTranslation();
+  const statusId=React.useId();
+  const plan=room.personalAgentTaskPlan || [],done=plan.filter(step=>step.status==='completed').length;
+  const status=room.personalAgentTaskStatus;
+  const waiting=status==='waiting_review' || status==='waiting_input';
+  const StatusIcon=status==='waiting_review'?ShieldCheck:status==='waiting_input'?MessageSquareMore:
+    status==='error'?CircleAlert:status==='complete'?CircleCheck:ListChecks;
+  const statusClass=status==='error'?'font-medium text-danger':waiting?'font-medium text-secondary':'text-default-500';
+  return <button type="button" aria-label={t('personalTaskOpen',{title:room.name})} aria-describedby={statusId}
+    data-testid="personal-activity-room" data-room-id={room.id} onClick={onOpen}
+    className={`flex min-h-11 w-full items-start gap-3 py-3 text-left text-sm [overflow-wrap:anywhere] hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary ${compact?'rounded-lg bg-content2 px-3':'px-1'}`}>
+    <StatusIcon size={18} aria-hidden="true" className={`mt-0.5 shrink-0 ${statusClass}`}/>
+    <span className="min-w-0 flex-1">
+      <span className="block font-medium">{room.name}</span>
+      <span id={statusId} className={`mt-1 block text-xs ${statusClass}`}>
+        {t(personalTaskStatusKey(room))}{plan.length>0 && ` · ${t('personalTaskStepProgress',{done,total:plan.length})}`}
+      </span>
+      {plan.length>0 && <span className="mt-2 block h-1 overflow-hidden rounded-full bg-default-200" aria-hidden="true">
+        <span className="block h-full bg-secondary" style={{width:`${Math.round(done/plan.length*100)}%`}}/>
+      </span>}
+      {room.personalAgentTaskSummary && <span className={`mt-2 whitespace-pre-wrap text-default-600 ${compact?'line-clamp-2':'line-clamp-4'}`}>{room.personalAgentTaskSummary}</span>}
+    </span>
+    <ChevronRight size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-default-500"/>
   </button>;
 };
 export const PersonalAgentActivity:React.FC<{clientId:string;rooms:Room[];onTask:(id:string)=>void;showError:(message:string)=>void}>=({clientId,rooms,onTask,showError})=>{
   const {t}=useTranslation(),[filter,setFilter]=React.useState<'all'|'active'|'finished'>('all');
-  const tasks=rooms.filter(room=>(room.personalAgentTaskKind || room.personalAgentGoalId) && (filter==='all' || (filter==='active'?active(room):!active(room)))).sort((a,b)=>(b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
-  return <section className="space-y-5"><div className="flex gap-2">{(['all','active','finished'] as const).map(value=><Button key={value} size="sm" color={filter===value?'secondary':'default'} variant={filter===value?'flat':'light'} onPress={()=>setFilter(value)}>{t(`personalTaskFilter_${value}`)}</Button>)}</div>
-    {tasks.map(room=><PersonalAgentTaskCard key={room.id} room={room} onOpen={()=>onTask(room.id)}/>)}
-    {!tasks.length && <div className="space-y-2 py-8 text-center"><Icon icon="lucide:list-checks" className="mx-auto h-6 w-6 text-default-400"/><p className="font-medium">{t('personalTaskActivityEmpty')}</p><p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p></div>}
-    <h3 className="font-semibold">{t('personalTaskReviewsReceipts')}</h3><PersonalAgentGoogleActivity clientId={clientId} showError={showError}/>
+  const tasks=rooms.filter(room=>room.personalAgentTaskKind || room.personalAgentGoalId);
+  const visible=tasks.filter(room=>filter==='all' || (filter==='active'?active(room):!active(room)))
+    .sort((a,b)=>(b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+  return <section>
+    <div className="flex flex-wrap gap-x-4 border-b border-divider">
+      {(['all','active','finished'] as const).map(value=><button key={value} type="button" aria-pressed={filter===value}
+        onClick={()=>setFilter(value)} className="min-h-11 border-b-2 border-transparent px-1 text-sm text-default-600 hover:text-foreground aria-pressed:border-secondary aria-pressed:font-semibold aria-pressed:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary">
+        {t(`personalTaskFilter_${value}`)}
+      </button>)}
+    </div>
+    <div className="divide-y divide-divider">
+      {visible.map(room=><PersonalAgentTaskCard key={room.id} room={room} onOpen={()=>onTask(room.id)}/>)}
+      {!visible.length && <p className="py-4 text-sm text-default-500">{t(tasks.length?'personalTaskFilterEmpty':'personalTaskActivityEmpty')}</p>}
+    </div>
+    <h3 className="mb-2 mt-5 text-base font-semibold">{t('personalTaskReviewsReceipts')}</h3>
+    <PersonalAgentGoogleActivity clientId={clientId} showError={showError}/>
   </section>;
 };

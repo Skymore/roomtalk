@@ -85,15 +85,21 @@ export class PersonalAgentTrackingService {
     return {watch:personalWatchMetadata(saved)};
   }
   async control(clientId: string,id: string,body: Record<string,unknown>) {
-    const current=await this.get(clientId,id);
+    return this.controlWatch(clientId, await this.get(clientId, id), body);
+  }
+  async controlWatch(clientId: string, current: PersonalAgentWatch, body: Record<string,unknown>) {
+    if (current.clientId !== clientId) throw new PersonalAgentTrackingError('Watch not found', 404);
     const action=body.action;
     if(!['pause','resume','check','stop'].includes(String(action)))throw new RangeError('Invalid watch action');
     if(current.status==='stopped'){
       if(action==='stop')return {watch:personalWatchMetadata(current)};
       throw new PersonalAgentTrackingError('Create a new watch to restart this stopped monitor',409);
     }
-    const revision=field(body.expectedUpdatedAt ?? current.updatedAt,'watch version');if(!Number.isFinite(Date.parse(revision)))throw new RangeError('Invalid watch version');
-    const watch=await this.store.controlPersonalAgentWatch!(clientId,id,action as 'pause'|'resume'|'check'|'stop',revision);
+    const expected = body.expectedUpdatedAt === undefined
+      ? { epoch: current.epoch, status: current.status }
+      : field(body.expectedUpdatedAt, 'watch version');
+    if (typeof expected === 'string' && !Number.isFinite(Date.parse(expected))) throw new RangeError('Invalid watch version');
+    const watch=await this.store.controlPersonalAgentWatch!(clientId,current.id,action as 'pause'|'resume'|'check'|'stop',expected);
     if(!watch)throw new PersonalAgentTrackingError('The watch changed. Refresh before trying again.',409);
     if(action==='resume'||action==='check')this.wake();
     return {watch:personalWatchMetadata(watch)};

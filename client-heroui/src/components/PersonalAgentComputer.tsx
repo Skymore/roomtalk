@@ -1,6 +1,6 @@
 import React from 'react';
 import {Button,Input,Modal,ModalBody,ModalContent,ModalHeader} from '@heroui/react';
-import {Icon} from '@iconify/react';
+import {FileText,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {requestPersonalAgent,readPersonalBrowserPreview,readPersonalAgentFiles,type PersonalAgentFile,type PersonalBrowserFrame} from '../utils/personalAgent';
 import type {ComputerSnapshot} from '../utils/personalComputer';
@@ -31,20 +31,36 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   const shown=desktop===false && tab==='Desktop'?'Terminal':tab;
   const tabs=desktop?['Browser','Desktop','Terminal','Files'] as const:['Browser','Terminal','Files'] as const;
   const openBrowser=async()=>{if(busy || !url.trim())return;setBusy(true);setError('');try{const saved=await requestPersonalAgent<PersonalBrowserFrame>(clientId,'/browsers','POST',{url:/^https?:\/\//i.test(url)?url:`https://${url}`});await refresh();setBrowser({roomId:saved.session.roomId});}catch(error){setError(error instanceof Error?error.message:String(error));}finally{setBusy(false);}};
+  const refreshButton = <Button isIconOnly variant="light" className="min-w-11" aria-label={t('refresh')} onPress={()=>void refresh()}><RefreshCw size={16}/></Button>;
   return <>
     <Modal isOpen={isOpen && !browser} onClose={onClose} size="4xl" scrollBehavior="inside" classNames={{base:'max-h-[90dvh] bg-content1'}}>
-      <ModalContent className="personal-agent-theme"><ModalHeader className="block"><h2>{t('personalComputerTitle')}</h2><p className="mt-1 text-sm font-normal text-default-500">{t('personalComputerSubtitle')}</p></ModalHeader><ModalBody className="pb-6"><div className="space-y-5">
-        {shown==='Browser' && <section className="flex items-center gap-3 rounded-2xl bg-secondary/10 p-4"><Icon icon="lucide:monitor" className="h-7 w-7"/><div><h3 className="font-semibold">{t(available?'personalComputerBrowserConnected':'personalComputerBrowserOffline')}</h3><p className="text-sm text-default-600">{t(available?'personalComputerBrowserHint':'personalComputerBrowserOfflineHint')}</p></div></section>}
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('personalComputerTabs')}>{tabs.map(item=><Button key={item} role="tab" aria-selected={shown===item} variant={shown===item?'flat':'light'} color={shown===item?'secondary':'default'} onPress={()=>setTab(item)} startContent={<Icon icon={{Browser:'lucide:globe',Desktop:'lucide:monitor',Terminal:'lucide:terminal',Files:'lucide:folder-open'}[item]}/>}>{t(`personalComputerTab_${item}`)}</Button>)}</div>
-        <div className={shown==='Browser'?'hidden':''}>{isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot} onDocument={file=>{onClose();onFiles(file);}}/>}</div>
-        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-        {shown==='Browser'?<>
-          <form className="space-y-3" onSubmit={event=>{event.preventDefault();void openBrowser();}}><Input variant="bordered" labelPlacement="outside" label={t('personalComputerWebsiteAddress')} value={url} onValueChange={setUrl} placeholder="https://example.com" autoCapitalize="none" type="url"/><Button type="submit" color="secondary" isLoading={busy} isDisabled={!available || !url.trim()}>{t('personalComputerOpenBrowser')}</Button></form>
-          {[...sessions].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(session=><PersonalAgentBrowserSessionCard key={session.id} clientId={clientId} session={session} onOpen={()=>setBrowser({roomId:session.roomId})}/>)}
-          {!sessions.length && <p className="text-sm text-default-500">{t('personalComputerBrowsersEmpty')}</p>}<p className="text-xs text-default-500">{t('personalComputerBrowserSessionsHint')}</p>
-        </>:shown==='Files'?<section className="space-y-3"><h3 className="font-semibold">{t('personalComputerDocuments')}</h3><p className="text-xs text-default-500">{t('personalComputerDocumentsHint')}</p>{files.map(file=><Button key={file.id} variant="light" className="w-full justify-start" onPress={()=>{onClose();onFiles(file);}} startContent={<Icon icon="lucide:file-text"/>}>{file.name}</Button>)}<Button onPress={()=>{onClose();onFiles();}}>{t('personalFilesImport')}</Button></section>:null}
-        <Button size="sm" variant="light" onPress={()=>void refresh()} startContent={<Icon icon="lucide:refresh-cw"/>}>{t('personalComputerRefresh')}</Button>
-      </div></ModalBody></ModalContent>
+      <ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere]">
+        <ModalHeader className="pr-12"><h2>{t('personalComputerTitle')}</h2></ModalHeader>
+        <ModalBody className="gap-4 pb-6 [&_button]:min-h-11 [&_button]:rounded-lg">
+          <div className="flex flex-wrap gap-1 border-b border-divider pb-1" role="tablist" aria-label={t('personalComputerTabs')}>
+            {tabs.map(item=>{
+              const TabIcon={Browser:Globe,Desktop:Monitor,Terminal,Files:Folder}[item];
+              return <Button key={item} size="sm" role="tab" aria-selected={shown===item} variant="light" className="min-w-11 gap-1 px-2 aria-selected:font-semibold aria-selected:text-secondary aria-selected:underline aria-selected:underline-offset-4"
+                onPress={()=>setTab(item)} startContent={<TabIcon size={16} aria-hidden="true"/>}>{t(`personalComputerTab_${item}`)}</Button>;
+            })}
+          </div>
+          <div className={shown==='Browser'?'hidden':''}>{isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot} onDocument={file=>{onClose();onFiles(file);}}/>}</div>
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          {shown==='Browser'?<>
+            <form className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();void openBrowser();}}>
+              <Input className="min-w-0 basis-full sm:basis-48 sm:flex-1" variant="bordered" labelPlacement="outside" label={t('personalComputerWebsiteAddress')} value={url} onValueChange={setUrl} placeholder="https://example.com" autoCapitalize="none" type="url"/>
+              <Button type="submit" color="secondary" isLoading={busy} isDisabled={!available || !url.trim()}>{t('personalComputerOpenBrowser')}</Button>
+              {refreshButton}
+            </form>
+            <p className="text-xs text-default-600">{t(available?'personalComputerBrowserSessionsHint':'personalComputerBrowserOfflineHint')}</p>
+            {[...sessions].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(session=><PersonalAgentBrowserSessionCard key={session.id} clientId={clientId} session={session} onOpen={()=>setBrowser({roomId:session.roomId})}/>)}
+          </>:shown==='Files'?<section className="border-t border-divider pt-2">
+            <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">{t('personalComputerDocuments')}</h3>{refreshButton}</div>
+            {files.map(file=><Button key={file.id} variant="light" className="h-auto w-full justify-start whitespace-normal py-2 text-left" onPress={()=>{onClose();onFiles(file);}} startContent={<FileText size={16} className="shrink-0"/>}>{file.name}</Button>)}
+            <Button variant="flat" onPress={()=>{onClose();onFiles();}}>{t('personalFilesImport')}</Button>
+          </section>:null}
+        </ModalBody>
+      </ModalContent>
     </Modal>
     {browser && <PersonalAgentBrowserControl clientId={clientId} roomId={browser.roomId} initialUrl={browser.url} isOpen={isOpen} onClose={()=>{setBrowser(undefined);onClose();void refresh();}}/>}
   </>;
@@ -57,5 +73,18 @@ export function PersonalAgentBrowserSessionCard({clientId,session,onOpen}:{clien
     if(session.previewUrl && session.status!=='closed')void readPersonalBrowserPreview(clientId,session.previewUrl).then(blob=>{objectUrl=URL.createObjectURL(blob);if(live)setPreview(objectUrl);else URL.revokeObjectURL(objectUrl);}).catch(()=>{if(live)setFailed(true);});
     return()=>{live=false;if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[clientId,session.previewUrl,session.updatedAt,session.status]);
-  return <section className="space-y-3 rounded-[22px] bg-content2 p-4"><div className="flex items-center gap-3"><Icon icon="lucide:globe" className="h-6 w-6"/><div className="min-w-0"><h3 className="font-semibold">{t('personalBrowser')}</h3><p className="truncate text-xs text-default-500">{session.status==='closed'?t('personalBrowserSessionClosed'):session.status==='error'?t('personalBrowserSessionReconnect'):session.title}</p></div></div>{preview?<img src={preview} alt={t('personalBrowserSessionPreview',{title:session.title})} className="h-auto w-full rounded-xl"/>:<p className="break-all rounded-xl bg-content1 p-4 text-sm text-default-500">{failed?t('personalBrowserSessionPreviewFailed'):session.url}</p>}<Button onPress={onOpen}>{t(session.status==='closed'?'personalBrowserSessionReopen':session.status==='error'?'personalBrowserSessionReconnectButton':'personalBrowserTakeControl')}</Button></section>;
+  const closed = session.status==='closed';
+  const reconnect = session.status==='error';
+  return <section className="space-y-2 border-t border-divider py-3 [overflow-wrap:anywhere]">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0 flex-1 basis-40">
+        <h3 className="text-sm font-semibold">{session.title || t('personalBrowser')}</h3>
+        {session.title!==session.url && <p className="break-all text-xs text-default-600">{session.url}</p>}
+        {(closed || reconnect) && <p className="text-xs text-default-600">{t(closed?'personalBrowserSessionClosed':'personalBrowserSessionReconnect')}</p>}
+      </div>
+      <Button variant="flat" className="min-h-11 rounded-lg" onPress={onOpen}>{t(closed?'personalBrowserSessionReopen':reconnect?'personalBrowserSessionReconnectButton':'personalBrowserTakeControl')}</Button>
+    </div>
+    {preview && <img src={preview} alt={t('personalBrowserSessionPreview',{title:session.title})} className="h-auto w-full rounded-lg"/>}
+    {failed && <p className="text-sm text-default-600">{t('personalBrowserSessionPreviewFailed')}</p>}
+  </section>;
 }

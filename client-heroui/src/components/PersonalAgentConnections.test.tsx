@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {PersonalAgentConnections} from './PersonalAgentConnections';
 const api=vi.hoisted(()=>({personalGoogleRequest:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
-vi.mock('@iconify/react',()=>({Icon:()=>null}));
 vi.mock('@heroui/react',()=>({
   Button:({children,onPress,isDisabled,...props}:Record<string,any>)=><button aria-label={props['aria-label']} disabled={isDisabled} onClick={onPress}>{children}</button>,
   Spinner:({label}:{label:string})=><span>{label}</span>,
@@ -27,7 +26,48 @@ describe('personal app navigation',()=>{
     expect(callbacks.onOpen).toHaveBeenLastCalledWith('calendar');
     fireEvent.click(screen.getByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'}));
     expect(screen.getByRole('dialog')).toBeTruthy();expect(screen.getByText(google.account)).toBeTruthy();
+    expect(screen.queryByText('personalGoogleConfigured')).toBeNull();
+    expect(screen.getByText('personalGoogleDescription')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalGoogleWrite'})).toBeTruthy();
     expect(screen.getByRole('button',{name:'personalGoogleDisconnect'})).toBeTruthy();
+  });
+  it.each([[true,true],[true,false],[false,true],[false,false]])('shows granted mail (%s) and calendar (%s) access separately',async(canSend,canEditCalendar)=>{
+    api.personalGoogleRequest.mockResolvedValue({...google,canSend,canEditCalendar});
+    const callbacks=props();
+    render(<PersonalAgentConnections {...callbacks}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'}));
+    const dialog=within(screen.getByRole('dialog'));
+    expect(dialog.getByText(google.account)).toBeTruthy();
+    expect(dialog.queryByText('personalGoogleDescription')).toBeNull();
+    const mail=dialog.getByRole('button',{name:/personalGoogleGmail/});
+    const calendar=dialog.getByRole('button',{name:/personalGoogleCalendar/});
+    expect(within(mail).getByText(canSend?'personalGoogleCanSend':'personalGoogleReadOnly')).toBeTruthy();
+    expect(within(calendar).getByText(canEditCalendar?'personalGoogleCanEdit':'personalGoogleReadOnly')).toBeTruthy();
+    expect(Boolean(dialog.queryByRole('button',{name:'personalGoogleWrite'}))).toBe(!(canSend && canEditCalendar));
+    expect(dialog.getByRole('button',{name:'personalGoogleReconnect'})).toHaveProperty('disabled',false);
+    fireEvent.click(calendar);
+    expect(callbacks.onOpen).toHaveBeenCalledWith('calendar');
+  });
+  it('keeps reauthorization available after both permissions are granted',async()=>{
+    api.personalGoogleRequest.mockResolvedValue({...google,canSend:true,canEditCalendar:true});
+    const open=vi.spyOn(window,'open').mockReturnValue(null);
+    try {
+      render(<PersonalAgentConnections {...props()}/>);
+      fireEvent.click(await screen.findByRole('button',{name:'personalAgentManageConnection: personalGoogleCalendar'}));
+      api.personalGoogleRequest.mockResolvedValueOnce({url:'https://example.test/authorize'});
+      fireEvent.click(screen.getByRole('button',{name:'personalGoogleReconnect'}));
+      await waitFor(()=>expect(open).toHaveBeenCalledWith('https://example.test/authorize','_blank','noopener,noreferrer'));
+      expect(api.personalGoogleRequest).toHaveBeenLastCalledWith('owner','/google/connect','POST',{capability:'read'});
+    } finally {open.mockRestore();}
+  });
+  it('explains why authorization is unavailable and keeps both permission actions disabled',async()=>{
+    api.personalGoogleRequest.mockResolvedValue({configured:false,connected:false});
+    render(<PersonalAgentConnections {...props()}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalGoogleGmail personalGoogleConnect'}));
+    expect(screen.getByText('personalGoogleUnconfigured')).toBeTruthy();
+    for(const name of ['personalGoogleConnectGoogle','personalGoogleWrite']){
+      expect(screen.getByRole<HTMLButtonElement>('button',{name}).disabled).toBe(true);
+    }
   });
   it('keeps unavailable apps in the connect flow',async()=>{
     api.personalGoogleRequest.mockResolvedValue({configured:true,connected:false});

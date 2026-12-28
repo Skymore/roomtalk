@@ -25,7 +25,7 @@ Ported from OpenMuse GoalsScreen, GoalForm and GoalCard in agent-ui.tsx (73a7149
 */
 import React from 'react';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Textarea} from '@heroui/react';
-import {Icon} from '@iconify/react';
+import {ChevronRight,CircleCheck,CirclePause,Heart,Target,Users,Wallet} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {createPersonalAgentGoal,updatePersonalAgentGoal,cancelPersonalAgentGoal,deletePersonalAgentGoal,delegatePersonalAgentTask,answerPersonalAgentTaskInput,type PersonalAgentGoal} from '../utils/personalAgent';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
@@ -38,7 +38,11 @@ interface PersonalAgentGoalsProps {
   showSuccess:(message:string)=>void;showError:(message:string)=>void;
 }
 interface GoalAction { ():Promise<void> }
-const categories=[{name:'Health',icon:'lucide:heart'},{name:'Relationships',icon:'lucide:users'},{name:'Finances',icon:'lucide:circle-dollar-sign'},{name:'Something else',icon:'lucide:target'}];
+const categories=[
+  {name:'Health',icon:Heart},{name:'Relationships',icon:Users},
+  {name:'Finances',icon:Wallet},{name:'Something else',icon:Target},
+];
+const rowClass='flex min-h-11 w-full items-center gap-2 px-1 py-2 text-left text-sm [overflow-wrap:anywhere] hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary';
 const status=(goal:PersonalAgentGoal)=>goal.completedAt?'personalAgentGoalCompleted':goal.enabled?'personalGoalActive':'personalAgentPaused';
 export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goals,rooms,onGoalsChange,onRefresh,showSuccess,showError})=>{
   const {t}=useTranslation();
@@ -95,24 +99,44 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     setConfirmation(undefined);
     onRefresh();
   });
-  const renderGoal=(goal:PersonalAgentGoal)=><button key={goal.id} type="button" className="flex w-full items-center gap-3 py-3 text-left [overflow-wrap:anywhere]" aria-label={t('personalGoalOpen',{title:goal.title})} onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setError('');}}>
-    <Icon icon="lucide:square" className={`h-5 w-5 shrink-0 ${goal.completedAt?'fill-success text-success':'text-default-400'}`}/><span className="min-w-0 flex-1"><span className="block">{goal.title}</span><span className="mt-1 line-clamp-2 text-sm text-default-500">{goal.completedAt ? t(status(goal)) : goal.prompt || t(status(goal))}</span></span><Icon icon="lucide:chevron-right" className="text-default-400"/>
-  </button>;
+  const renderGoal=(goal:PersonalAgentGoal)=>{
+    const GoalIcon=goal.completedAt?CircleCheck:!goal.enabled?CirclePause:categories.find(item=>item.name===goal.category)?.icon ?? Target;
+    return <button key={goal.id} type="button" className={rowClass} aria-label={t('personalGoalOpen',{title:goal.title})}
+      onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setError('');}}>
+      <GoalIcon size={18} className="shrink-0 text-default-600" aria-hidden="true"/>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">{goal.title}</span>
+        {!goal.completedAt && <span className="mt-0.5 line-clamp-2 text-sm text-default-500">{goal.prompt || t(status(goal))}</span>}
+      </span>
+      <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden="true"/>
+    </button>;
+  };
 
   return <>
-    <section className="space-y-2 border-t border-default-200 pt-5" aria-label={t('personalAgentGoals')}>
-      <h3 className="flex items-center gap-2 text-lg font-semibold text-secondary"><span className="h-4 w-4 rounded-full border-[5px] border-secondary/20 bg-secondary"/>{t('personalAgentGoals')}</h3>
+    {goals.length>0 && <section className="divide-y divide-divider border-t border-divider pt-1" aria-label={t('personalAgentGoals')}>
       {activeGoals.map(renderGoal)}
-      {completedGoals.length>0 && <details className="pt-2" data-testid="personal-completed-goals">
-        <summary className="cursor-pointer py-2 text-sm text-default-500">{t('personalAgentGoalCompleted')} ({completedGoals.length})</summary>
-        {completedGoals.map(renderGoal)}
+      {completedGoals.length>0 && <details data-testid="personal-completed-goals">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm text-default-600 focus-visible:outline-secondary">
+          {t('personalAgentGoalCompleted')} ({completedGoals.length})
+        </summary>
+        <div className="divide-y divide-divider">{completedGoals.map(renderGoal)}</div>
       </details>}
-      {!goals.length && <p className="py-3 text-sm text-default-500">{t('personalGoalEmpty')}</p>}
+    </section>}
+    <section className="border-t border-divider pt-4">
+      <h3 className="mb-1 text-base font-semibold">{t('personalGoalCreate')}</h3>
+      <div className="grid grid-cols-2 gap-x-2 sm:grid-cols-4">
+        {categories.map(({name,icon:CategoryIcon})=>{
+          const label=t(`personalGoalCategory_${name}`);
+          return <button key={name} type="button" className={`${rowClass} rounded-lg`}
+            aria-label={t('personalGoalCreateCategory',{category:label})}
+            onClick={()=>{setCategory(name);setTitle('');setDescription('');setMilestones('');setError('');}}>
+            <CategoryIcon size={19} aria-hidden="true" className="shrink-0 text-secondary"/>
+            <span className="min-w-0">{label}</span>
+          </button>;
+        })}
+      </div>
     </section>
-    <section className="space-y-3 border-t border-default-200 pt-5"><h3 className="text-lg font-semibold">{t('personalGoalCreate')}</h3>
-      {categories.map(item=><button key={item.name} type="button" className="flex min-h-10 w-full items-center gap-3 text-left text-default-500" aria-label={t('personalGoalCreateCategory',{category:t(`personalGoalCategory_${item.name}`)})} onClick={()=>{setCategory(item.name);setTitle('');setDescription('');setMilestones('');setError('');}}><Icon icon={item.icon} className="h-6 w-6"/><span className="flex-1">{t(`personalGoalCategory_${item.name}`)}</span><Icon icon="lucide:plus"/></button>)}
-    </section>
-    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="space-y-4" onSubmit={event=>{event.preventDefault();void act(async()=>{
+    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();void act(async()=>{
       const saved=await createPersonalAgentGoal(clientId,{title:title.trim(),prompt:description,category,schedule:'manual',time:'09:00',timezone:'UTC',milestones:milestones.split('\n').map(line=>line.trim()).filter(Boolean).map(title=>({id:crypto.randomUUID(),title,done:false}))});onGoalsChange(previous=>[saved.goal,...previous.filter(item=>item.id!==saved.goal.id)]);setCategory(undefined);
     });}}>
       <Input variant="bordered" labelPlacement="outside" label={t('personalGoalYourGoal')} placeholder={t('personalGoalExample')} value={title} onValueChange={setTitle} maxLength={160}/>
@@ -122,8 +146,8 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       <Button type="submit" color="secondary" isLoading={busy} isDisabled={!title.trim()}>{t('personalGoalCreateButton')}</Button>
     </form></ModalBody></ModalContent></Modal>
     <Modal isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);}} scrollBehavior="inside" isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
-      <ModalContent className="personal-agent-theme [overflow-wrap:anywhere]">
-        <ModalHeader>{confirmation ? t(confirmation.action==='delete'?'personalGoalDelete':'personalAgentCancelWork') : goal?.title}</ModalHeader>
+      <ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
+        <ModalHeader className="pr-10 text-base">{confirmation ? t(confirmation.action==='delete'?'personalGoalDelete':'personalAgentCancelWork') : goal?.title}</ModalHeader>
         <ModalBody className="pb-6">{confirmation ? <div className="space-y-4" data-testid="personal-goal-confirmation">
           <h3 className="font-semibold">{confirmation.goal.title}</h3>
           <p className="text-sm">{t(confirmation.action==='delete'?'personalGoalDeleteHint':'personalGoalCancelHint')}</p>
@@ -135,9 +159,9 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
               {t(confirmation.action==='delete'?'personalGoalConfirmDelete':'personalGoalConfirmCancel')}
             </Button>
           </div>
-        </div> : goal && <div className="space-y-3 rounded-2xl border border-default-200 p-4">
-      <div className="flex justify-between gap-3"><h3 className="font-semibold">{goal.title}</h3><span className={`rounded-full px-2 py-1 text-xs ${goal.completedAt?'bg-success/15 text-success-700':'bg-secondary/15'}`}>{t(status(goal))}</span></div>
-      <p className="whitespace-pre-wrap text-sm text-default-500">{goal.prompt}</p>
+        </div> : goal && <div className="space-y-3">
+      <p className="text-sm font-medium text-default-600">{t(status(goal))}</p>
+      {goal.prompt && <p className="whitespace-pre-wrap text-sm">{goal.prompt}</p>}
       {Boolean(goal.milestones?.length) && <p className="text-xs text-default-500">{t('personalGoalProgress',{done:goal.milestones!.filter(item=>item.done).length,total:goal.milestones!.length})}</p>}
       {(goal.milestones || []).map(milestone=><Checkbox key={milestone.id} className="flex" isDisabled={busy || Boolean(goal.completedAt)} isSelected={milestone.done} onValueChange={done=>void update({milestones:goal.milestones!.map(item=>item.id===milestone.id?{...item,done}:item)})}>{milestone.title}</Checkbox>)}
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
@@ -154,13 +178,17 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
         {!goal.completedAt && <Button size="sm" variant="light" isDisabled={busy} onPress={()=>confirm('cancel')}>{t('personalAgentCancelWork')}</Button>}
         <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>confirm('delete')}>{t('personalGoalDelete')}</Button>
       </div>
-      {rooms.filter(room=>room.personalAgentGoalId===goal.id).map(room=>
-        <button key={room.id} type="button" disabled={busy} className="block w-full rounded-xl border border-default-200 p-3 text-left text-sm"
-          onClick={()=>{setSelected(undefined);setTaskId(room.id);}}>
-          {room.name}
-          <span className="mt-1 block text-xs text-default-500">{t('personalAgentViewWork')}
-            {room.personalAgentTaskStatus && ` · ${t(personalTaskStatusKey(room))}`}</span>
-        </button>)}
+      <div className="divide-y divide-divider empty:hidden">
+        {rooms.filter(room=>room.personalAgentGoalId===goal.id).map(room=>
+          <button key={room.id} type="button" disabled={busy} className={rowClass}
+            onClick={()=>{setSelected(undefined);setTaskId(room.id);}}>
+            <span className="min-w-0 flex-1">{room.name}
+              <span className="mt-1 block text-xs text-default-500">{t('personalAgentViewWork')}
+                {room.personalAgentTaskStatus && ` · ${t(personalTaskStatusKey(room))}`}</span>
+            </span>
+            <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden="true"/>
+          </button>)}
+      </div>
     </div>}</ModalBody></ModalContent></Modal>
     {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} isOpen onClose={()=>setTaskId(undefined)} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}
   </>;

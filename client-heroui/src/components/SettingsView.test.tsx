@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsView } from './SettingsView';
 
@@ -161,16 +161,38 @@ describe('SettingsView Codex connection controls', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows a single action to enable push even before dismissing the intro', async () => {
+  it('shows one notification explanation and one action', async () => {
     pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('default');
     render(<SettingsView {...baseProps} />);
 
-    expect(await screen.findByText('notificationIntroTitle')).toBeTruthy();
+    await screen.findByText('notificationStatusOff');
+    expect(screen.getAllByText('notificationHelp')).toHaveLength(1);
+    expect(screen.queryByText('notificationIntroDescription')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'enableNotifications' })).toHaveLength(1);
   });
 
+  it('keeps iOS setup steps next to the unavailable notification control', async () => {
+    pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('ios-install-required');
+    render(<SettingsView {...baseProps} />);
+
+    await screen.findByText('notificationStatusInstallRequired');
+    expect(screen.getByText('notificationIOSInstallHelp')).toBeTruthy();
+    expect(screen.queryByText('notificationInstallIntroDescription')).toBeNull();
+    expect((screen.getByRole('button', { name: 'enableNotifications' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('identifies the selected appearance without relying on color', async () => {
+    const { rerender } = render(<SettingsView {...baseProps} />);
+    expect(screen.getByRole('button', { name: 'lightMode', pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'darkMode', pressed: false }));
+    expect(baseProps.setTheme).toHaveBeenCalledWith('dark');
+    rerender(<SettingsView {...baseProps} isDark />);
+    expect(screen.getByRole('button', { name: 'darkMode', pressed: true })).toBeTruthy();
+    await screen.findByText('notificationStatusServerDisabled');
+    expect(screen.queryByText('notificationHelp')).toBeNull();
+  });
+
   it('keeps the enable error visible after refreshing status and clears it on success', async () => {
-    localStorage.setItem('ftue:push-notifications', 'dismissed');
     pushApiMock.getPushNotificationStatus
       .mockResolvedValueOnce('default')
       .mockResolvedValueOnce('unsubscribed');
@@ -193,10 +215,12 @@ describe('SettingsView Codex connection controls', () => {
     render(<SettingsView {...baseProps} />);
 
     await screen.findByText('notificationStatusDenied');
+    expect(screen.getByText('notificationDeniedHelp')).toBeTruthy();
     expect(document.visibilityState).toBe('visible');
     pushApiMock.getPushNotificationStatus.mockResolvedValueOnce('default');
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(screen.getByText('notificationStatusOff')).toBeTruthy();
+    expect(screen.queryByText('notificationDeniedHelp')).toBeNull();
   });
 
   it('ignores a late permission read after a newer visibility refresh', async () => {
@@ -365,7 +389,7 @@ describe('SettingsView Codex connection controls', () => {
     expect(screen.getByRole('textbox', { name: 'username' })).toBeTruthy();
   });
 
-  it('restores the saved username when editing is cancelled', () => {
+  it.each(['cancel', 'Escape', 'Enter'])('returns focus to edit username after %s and only saves on Enter', (action) => {
     const Harness = () => {
       const [username, setUsername] = React.useState('Ada');
       const [editing, setEditing] = React.useState(false);
@@ -376,17 +400,24 @@ describe('SettingsView Codex connection controls', () => {
           setUsername={setUsername}
           showEditUsername={editing}
           setShowEditUsername={setEditing}
+          handleSaveUsername={() => setEditing(false)}
         />
       );
     };
     render(<Harness />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'editUsername' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'username' }), { target: { value: 'Cancelled draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'cancel' }));
+    const trigger = screen.getByRole('button', { name: 'editUsername' });
+    expect(document.activeElement).not.toBe(trigger);
+    fireEvent.click(trigger);
+    const input = screen.getByRole('textbox', { name: 'username' });
+    input.focus();
+    fireEvent.change(input, { target: { value: 'New name' } });
+    if (action === 'cancel') fireEvent.click(screen.getByRole('button', { name: 'cancel' }));
+    else fireEvent.keyDown(input, { key: action });
 
-    expect(screen.getByText('Ada')).toBeTruthy();
-    expect(screen.queryByText('Cancelled draft')).toBeNull();
+    expect(screen.getByText(action === 'Enter' ? 'New name' : 'Ada')).toBeTruthy();
+    expect(screen.queryByText(action === 'Enter' ? 'Ada' : 'New name')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'editUsername' }));
   });
 
   it('uses compact, collapsed account guidance', () => {
@@ -529,7 +560,10 @@ describe('SettingsView Codex connection controls', () => {
     expect(screen.getByText('googleDisconnectPasswordRequired')).toBeTruthy();
   });
 
-  it('confirms Google disconnect and shows the resulting account status', async () => {
+  it.each([
+    'a.very.long.google.account.name.that.wraps.on.mobile@example.test',
+    undefined,
+  ])('confirms Google disconnect for email %s and shows the resulting account status', async (email) => {
     accountApiMock.getClientAccountStatus.mockResolvedValueOnce({
       clientId: 'client-1',
       hasPassword: true,
@@ -539,7 +573,7 @@ describe('SettingsView Codex connection controls', () => {
         primaryClientId: 'client-1',
         provider: 'google',
         googleLinked: true,
-        email: 'ada@example.com',
+        email,
         emailVerified: true,
       },
       roles: ['admin'],
@@ -563,9 +597,13 @@ describe('SettingsView Codex connection controls', () => {
 
     expect(await screen.findByText('platformAdministrator')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'disconnectGoogle' }));
-    expect(await screen.findByText('googleDisconnectTitle')).toBeTruthy();
-    const disconnectButtons = screen.getAllByRole('button', { name: 'disconnectGoogle' });
-    fireEvent.click(disconnectButtons[disconnectButtons.length - 1]);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('googleDisconnectTitle')).toBeTruthy();
+    expect(dialog.getByText('googleDisconnectDescription')).toBeTruthy();
+    expect(dialog.getByText('googleDisconnectKeepsData')).toBeTruthy();
+    if (email) expect(dialog.getByText(email).classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+    expect(accountApiMock.disconnectGoogleAccount).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'disconnectGoogle' }));
 
     await waitFor(() => expect(accountApiMock.disconnectGoogleAccount).toHaveBeenCalledWith('client-1'));
     expect(await screen.findByText('googleDisconnectSuccess')).toBeTruthy();

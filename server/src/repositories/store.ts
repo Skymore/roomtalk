@@ -31,6 +31,7 @@ export interface PersonalAgentRound {
 }
 export type PersonalAgentRoundResult = { room: Room } | { notification: PersonalAgentNotification } | null;
 export type PersonalAgentRoundInput = PersonalAgentInputRequest & { continuationPending?: boolean };
+export type PersonalAgentWatchVersion = string | Pick<PersonalAgentWatch, 'epoch' | 'status'>;
 
 export interface ClientPresenceEventInput {
   clientId: string;
@@ -800,7 +801,7 @@ export interface DurableRoomStore {
   createPersonalAgentWatch?(watch: PersonalAgentWatch, room: Room, claim?: {roomId: string;turnId: string}): Promise<PersonalAgentWatch>;
   readPersonalAgentWatches?(clientId: string, options?: { id?: string; roomId?:string; limit?: number; offset?: number }): Promise<{ watches: PersonalAgentWatch[]; total: number }>;
   readDuePersonalAgentWatches?(limit: number): Promise<PersonalAgentWatch[]>;
-  controlPersonalAgentWatch?(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expectedUpdatedAt: string): Promise<PersonalAgentWatch | null>;
+  controlPersonalAgentWatch?(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expected: PersonalAgentWatchVersion): Promise<PersonalAgentWatch | null>;
   finishPersonalAgentWatchCheck?(outcome: PersonalAgentWatchOutcome): Promise<{ watch: PersonalAgentWatch; notification?: PersonalAgentNotification } | null>;
   savePersonalAgentNotification?(notification: PersonalAgentNotification): Promise<{ notification: PersonalAgentNotification; created: boolean }>;
   readPersonalAgentNotifications?(clientId: string, options?: { unread?: boolean; limit?: number; offset?: number }): Promise<{ notifications: PersonalAgentNotification[]; total: number; unread: number }>;
@@ -1088,8 +1089,8 @@ export class CompositeRoomStore implements RoomStore {
   createPersonalAgentWatch(watch: PersonalAgentWatch, room: Room, claim?: {roomId: string;turnId: string}) { return this.durableStore.createPersonalAgentWatch!(watch, room, claim); }
   readPersonalAgentWatches(clientId: string, options?: { id?: string; roomId?:string; limit?: number; offset?: number }) { return this.durableStore.readPersonalAgentWatches!(clientId, options); }
   readDuePersonalAgentWatches(limit: number) { return this.durableStore.readDuePersonalAgentWatches!(limit); }
-  async controlPersonalAgentWatch(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expectedUpdatedAt: string) {
-    const watch = await this.durableStore.controlPersonalAgentWatch!(clientId, id, action, expectedUpdatedAt);
+  async controlPersonalAgentWatch(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expected: PersonalAgentWatchVersion) {
+    const watch = await this.durableStore.controlPersonalAgentWatch!(clientId, id, action, expected);
     if (watch) this.signalPersonalAgentChange(clientId);
     return watch;
   }

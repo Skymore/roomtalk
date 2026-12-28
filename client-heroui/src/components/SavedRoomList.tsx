@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, Card } from '@heroui/react';
+import { Button } from '@heroui/react';
 import { Icon } from '@iconify/react';
 import { HoverTooltip } from './HoverTooltip';
 import { Room } from '../utils/types';
@@ -43,25 +43,13 @@ export const SavedRoomList: React.FC<SavedRoomListProps> = ({
     closeDeleteConfirm();
   };
 
-  const selectRoom = (room: Room) => {
-    onRoomSelect(room);
-  };
-
   if (isLoading && rooms.length === 0) {
     return (
-      <div className="flex h-full flex-col p-4 md:p-6" role="status" aria-live="polite" aria-busy="true">
+      <div className="mx-auto flex h-full max-w-3xl flex-col p-4 md:p-6" role="status" aria-live="polite" aria-busy="true">
         <div className="mb-5 flex items-center justify-between">
           <h2 className="font-serif text-2xl font-medium text-[#141413] dark:text-[#faf9f5]">{t('savedRooms')}</h2>
-          <Icon icon="lucide:loader-circle" className="h-5 w-5 animate-spin text-[#c96442] dark:text-[#d97757]" aria-hidden="true" />
+          <Icon icon="lucide:loader-circle" className="h-5 w-5 motion-safe:animate-spin text-[#c96442] dark:text-[#d97757]" aria-hidden="true" />
           <span className="sr-only">{t('loading')}</span>
-        </div>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <div
-              key={index}
-              className="h-28 animate-pulse rounded-lg border border-[#dedbd0] bg-[#faf9f5] shadow-[0_0_0_1px_rgba(194,192,182,0.35)] dark:border-[#30302e] dark:bg-[#1d1d1b]"
-            />
-          ))}
         </div>
       </div>
     );
@@ -69,71 +57,55 @@ export const SavedRoomList: React.FC<SavedRoomListProps> = ({
 
   if (rooms.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-        <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-[#e8e6dc] text-[#c96442] shadow-[0_0_0_1px_rgba(194,192,182,0.75)] dark:bg-[#30302e] dark:text-[#d97757]">
-          <Icon icon="lucide:bookmark" className="h-8 w-8" />
-        </div>
-        <h2 className="mb-2 font-serif text-xl font-medium text-[#141413] dark:text-[#faf9f5]">{t('noSavedRooms')}</h2>
-        <p className="mb-6 max-w-md text-sm leading-6 text-[#5e5d59] dark:text-[#b0aea5]">
-          {t('noSavedRoomsDescription')}
-        </p>
+      <div className="flex min-h-full flex-col items-center justify-center gap-5 p-4 text-center">
+        <h2 className="font-serif text-xl font-medium text-[#141413] dark:text-[#faf9f5]">{t('noSavedRooms')}</h2>
       </div>
     );
   }
 
   return (
-    <div className="p-4 md:p-6">
-      <div className="mb-5 flex items-center justify-between">
-        <h2 className="font-serif text-2xl font-medium text-[#141413] dark:text-[#faf9f5]">{t('savedRooms')}</h2>
-        <p className="text-sm text-[#5e5d59] dark:text-[#b0aea5]">
-          {t('quickAccess')}
-        </p>
-      </div>
-
-      <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+    <div className="mx-auto max-w-3xl p-4 md:p-6">
+      <h2 className="mb-5 font-serif text-2xl font-medium text-[#141413] dark:text-[#faf9f5]">{t('savedRooms')}</h2>
+      <ul className="divide-y divide-[#dedbd0] dark:divide-[#30302e]">
         {rooms.map(room => (
-          <Card
-            key={room.id}
-            className="cursor-pointer rounded-lg border border-[#dedbd0] bg-[#faf9f5] p-4 shadow-[0_0_0_1px_rgba(194,192,182,0.4)] transition-all duration-200 hover:bg-[#f0eee6] active:bg-[#e8e6dc] dark:border-[#30302e] dark:bg-[#1d1d1b] dark:hover:bg-[#30302e]"
-          >
-            <div className="flex items-start">
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 items-start text-left outline-none"
-                onClick={() => selectRoom(room)}
-              >
-                <div className="mr-3 rounded-xl bg-[#e8e6dc] p-2 text-[#c96442] dark:bg-[#30302e] dark:text-[#d97757]">
-                  <Icon icon="lucide:bookmark" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-medium text-[#141413] dark:text-[#faf9f5]">{room.name}</h3>
-                  {room.description && (
-                    <p className="mt-1 text-sm text-[#5e5d59] dark:text-[#b0aea5]">{room.description}</p>
-                  )}
-                  <p className="text-xs text-[#5e5d59] dark:text-[#b0aea5]">
-                    {t('created')}: {formatDate(room.createdAt, i18n.language)}
-                  </p>
-                </div>
-              </button>
-              <div className="ml-2 flex flex-shrink-0 items-center gap-1">
-                <HoverTooltip content={t('unsave')}>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="light"
-                    color="warning"
-                    className="h-9 w-9 min-w-9 rounded-lg text-secondary"
-                    onPress={() => openDeleteConfirm(room.id)}
-                    aria-label={`${t('unsave')} ${room.name}`}
-                  >
-                    <Icon icon="lucide:bookmark-minus" className="h-4 w-4" />
-                  </Button>
-                </HoverTooltip>
+          <li key={room.id} className="flex items-center gap-2 rounded-lg transition-colors hover:bg-[#f0eee6] dark:hover:bg-[#30302e]">
+            <button
+              type="button"
+              className="min-w-0 flex-1 rounded-md px-2 py-3 text-left [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-focus"
+              onClick={() => onRoomSelect(room)}
+            >
+              <div className="flex items-center gap-2">
+                <h3 className="min-w-0 font-medium text-[#141413] dark:text-[#faf9f5]">{room.name}</h3>
+                {room.hasPassword && (
+                  <span className="shrink-0 text-default-500" title={t('passwordProtected')}>
+                    <Icon icon="lucide:lock" className="h-4 w-4" aria-hidden="true" />
+                    <span className="sr-only">{t('passwordProtected')}</span>
+                  </span>
+                )}
               </div>
-            </div>
-          </Card>
+              {room.description && (
+                <p className="mt-1 text-sm text-[#5e5d59] dark:text-[#b0aea5]">{room.description}</p>
+              )}
+              <p className="mt-1 text-xs text-[#5e5d59] dark:text-[#b0aea5]">
+                {t('created')}: {formatDate(room.createdAt, i18n.language)}
+              </p>
+            </button>
+            <HoverTooltip content={t('unsave')}>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="light"
+                color="warning"
+                className="h-9 w-9 min-w-9 shrink-0 rounded-lg text-secondary"
+                onPress={() => openDeleteConfirm(room.id)}
+                aria-label={`${t('unsave')} ${room.name}`}
+              >
+                <Icon icon="lucide:bookmark-minus" className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </HoverTooltip>
+          </li>
         ))}
-      </div>
+      </ul>
 
       <AppConfirmDialog
         isOpen={!!roomToDelete}

@@ -25,6 +25,7 @@ Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 */
 // CalendarScreen and EventEditor port; original MIT notice retained in personalAgentDateTime.ts.
 import React from 'react';
+import { Check, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner,Textarea } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
 import { PersonalCalendarChoice,PersonalCalendarEvent,PersonalGoogleAction,personalGoogleRequest } from '../utils/personalAgent';
@@ -98,27 +99,59 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
   };
   const weekStart = plusDays(date,-new Date(`${date}T12:00:00Z`).getUTCDay());
   const newEvent = () => {setError('');setEditing({calendarId,title:'',startDate:date,startTime:'09:00',endDate:date,endTime:'10:00',allDay:false,timeZone:zone,location:'',description:'',attendees:''});};
-  return <section className="space-y-5">
-    <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><h2 className="font-serif text-2xl">{new Date(`${date}T12:00:00Z`).toLocaleDateString(i18n.language,{month:'long',year:'numeric',timeZone:'UTC'})}</h2><Button isIconOnly size="sm" variant="light" aria-label={t('personalGooglePreviousWeek')} onPress={()=>setDate(plusDays(date,-7))}>‹</Button><Button isIconOnly size="sm" variant="light" aria-label={t('personalGoogleNextWeek')} onPress={()=>setDate(plusDays(date,7))}>›</Button></div><Button color="secondary" isDisabled={!writable} onPress={newEvent}>{t('personalGoogleNewEvent')}</Button></div>
-    {calendars.length>0 && <div className="flex flex-wrap gap-2">{calendars.map(item=><Button key={item.id} size="sm" variant={item.id === calendarId ? 'flat' : 'light'} onPress={()=>setCalendarId(item.id)}>{item.name}{!['owner','writer'].includes(item.accessRole) && ` · ${t('personalGoogleReadOnly')}`}</Button>)}</div>}
-    <div className="flex justify-around rounded-3xl border border-default-200 bg-content1 p-3">{Array.from({length:7},(_,index)=>{
+  return <section className="space-y-3 [overflow-wrap:anywhere] [&_button]:min-h-11">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center">
+        <h3 className="mr-2 font-semibold">{new Date(`${date}T12:00:00Z`).toLocaleDateString(i18n.language,{month:'long',year:'numeric',timeZone:'UTC'})}</h3>
+        <Button isIconOnly className="min-w-11 rounded-lg" variant="light" aria-label={t('personalGooglePreviousWeek')} onPress={()=>setDate(plusDays(date,-7))}><ChevronLeft size={18}/></Button>
+        <Button isIconOnly className="min-w-11 rounded-lg" variant="light" aria-label={t('personalGoogleNextWeek')} onPress={()=>setDate(plusDays(date,7))}><ChevronRight size={18}/></Button>
+      </div>
+      <Button color="secondary" className="rounded-lg" isDisabled={!writable} onPress={newEvent}>{t('personalGoogleNewEvent')}</Button>
+    </div>
+    {calendars.length>0 && <div className="flex flex-wrap gap-1">{calendars.map(item=><Button key={item.id} size="sm" aria-pressed={item.id===calendarId}
+      className="h-auto max-w-full whitespace-normal rounded-lg py-2 text-left" variant={item.id===calendarId?'flat':'light'}
+      startContent={item.id===calendarId && <Check size={16} className="shrink-0" aria-hidden="true"/>} onPress={()=>setCalendarId(item.id)}>
+      <span className="min-w-0">{item.name}{!['owner','writer'].includes(item.accessRole) && ` · ${t('personalGoogleReadOnly')}`}</span>
+    </Button>)}</div>}
+    <div className="grid grid-cols-7 border-y border-divider py-1">{Array.from({length:7},(_,index)=>{
       const day=plusDays(weekStart,index);
-      return <button key={day} type="button" onClick={()=>setDate(day)} className={`flex flex-1 flex-col items-center rounded-2xl py-3 ${day === date ? 'bg-secondary/15 text-foreground' : ''}`}><span className="text-xs text-default-500">{new Date(`${day}T12:00:00Z`).toLocaleDateString(i18n.language,{weekday:'short',timeZone:'UTC'})}</span><span className="mt-2 text-sm">{Number(day.slice(-2))}</span></button>;
+      const stamp=new Date(`${day}T12:00:00Z`);
+      return <button key={day} type="button" onClick={()=>setDate(day)} aria-pressed={day===date}
+        aria-label={stamp.toLocaleDateString(i18n.language,{dateStyle:'full',timeZone:'UTC'})}
+        className="flex min-h-11 flex-col items-center rounded-lg py-1 aria-pressed:bg-secondary/10 aria-pressed:font-semibold aria-pressed:text-secondary">
+        <span className="text-xs">{stamp.toLocaleDateString(i18n.language,{weekday:'short',timeZone:'UTC'})}</span>
+        <span className={day===date?'text-sm underline underline-offset-2':'text-sm'}>{Number(day.slice(-2))}</span>
+      </button>;
     })}</div>
-    <div className="flex items-center justify-between gap-3"><Button size="sm" variant="light" aria-pressed={all} onPress={()=>setAll(!all)}>{t(all ? 'personalGoogleToday' : 'personalGoogleUpcoming')}</Button><Button size="sm" variant="light" onPress={()=>setRetry(value=>value+1)}>{t('refresh')}</Button></div>
-    {busy && <Spinner />}{error && !editing && <p className="break-words text-sm text-danger [overflow-wrap:anywhere]" role="alert">{error}</p>}
-    {events.map(event=><button key={`${event.calendarId}:${event.id}`} type="button" className="flex w-full gap-4 rounded-3xl border border-default-200 bg-content1 p-5 text-left" onClick={()=>{setError('');setEditing(eventFields(event));}}><span className="text-xs text-default-500">{event.allDay ? t('personalGoogleAllDay') : new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}</span><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{event.title}</span><span className="mt-1 block text-xs text-default-500">{event.location}</span></span></button>)}
-    {!busy && !error && !events.length && <p className="py-8 text-center text-sm text-default-500">{t('personalGoogleNoEvents')}</p>}
-    <Modal isOpen={Boolean(editing)} onClose={()=>setEditing(undefined)} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme"><ModalHeader>{t(editing?.id ? 'personalGoogleEditEvent' : 'personalGoogleNewEvent')}</ModalHeader><ModalBody className="space-y-4">{editing && <>
+    <div className="flex flex-wrap items-center gap-1">
+      {[false,true].map(upcoming=><Button key={String(upcoming)} size="sm" variant="light" aria-pressed={all===upcoming}
+        className="min-w-11 rounded-lg px-2 aria-pressed:font-semibold aria-pressed:text-secondary aria-pressed:underline aria-pressed:underline-offset-4"
+        onPress={()=>setAll(upcoming)}>{t(upcoming ? 'personalGoogleUpcoming' : 'personalGoogleToday')}</Button>)}
+      <Button isIconOnly className="ml-auto min-w-11 rounded-lg" variant="light" aria-label={t('refresh')} onPress={()=>setRetry(value=>value+1)}><RefreshCw size={16}/></Button>
+    </div>
+    {busy && <Spinner />}{error && !editing && <p className="text-sm text-danger" role="alert">{error}</p>}
+    <div className="divide-y divide-divider">{events.map(event=><button key={`${event.calendarId}:${event.id}`} type="button"
+      className="flex min-h-11 w-full items-start gap-3 py-3 text-left" onClick={()=>{setError('');setEditing(eventFields(event));}}>
+      <span className="w-24 text-xs leading-5 text-default-600">
+        {all && <span className="block">{new Date(event.start).toLocaleDateString(i18n.language,{month:'short',day:'numeric',timeZone:event.allDay?'UTC':event.timeZone})}</span>}
+        {event.allDay ? t('personalGoogleAllDay') : new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{event.title}</span>
+        {event.location && <span className="mt-1 block text-xs text-default-600">{event.location}</span>}
+      </span>
+    </button>)}</div>
+    {!busy && !error && !events.length && <p className="py-2 text-sm text-default-600">{t('personalGoogleNoEvents')}</p>}
+    <Modal isOpen={Boolean(editing)} onClose={()=>setEditing(undefined)} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t(editing?.id ? 'personalGoogleEditEvent' : 'personalGoogleNewEvent')}</ModalHeader><ModalBody className="gap-4">{editing && <>
       <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleTitle')} value={editing.title} onValueChange={title=>setEditing({...editing,title})} />
       <Checkbox isSelected={editing.allDay} onValueChange={allDay=>setEditing({...editing,allDay})}>{t('personalGoogleAllDay')}</Checkbox>
-      <div className="grid grid-cols-2 gap-3"><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleStart')} value={editing.startDate} onValueChange={startDate=>setEditing({...editing,startDate})} /><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleEnd')} value={editing.endDate} onValueChange={endDate=>setEditing({...editing,endDate})} />{!editing.allDay && <><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleStartTime')} value={editing.startTime} onValueChange={startTime=>setEditing({...editing,startTime})} /><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleEndTime')} value={editing.endTime} onValueChange={endTime=>setEditing({...editing,endTime})} /></>}</div>
+      <div className="grid gap-3 sm:grid-cols-2"><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleStart')} value={editing.startDate} onValueChange={startDate=>setEditing({...editing,startDate})} /><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleEnd')} value={editing.endDate} onValueChange={endDate=>setEditing({...editing,endDate})} />{!editing.allDay && <><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleStartTime')} value={editing.startTime} onValueChange={startTime=>setEditing({...editing,startTime})} /><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleEndTime')} value={editing.endTime} onValueChange={endTime=>setEditing({...editing,endTime})} /></>}</div>
       <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleTimeZone')} value={editing.timeZone} onValueChange={timeZone=>setEditing({...editing,timeZone})} />
       <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleLocation')} value={editing.location} onValueChange={location=>setEditing({...editing,location})} />
       <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoogleDescriptionField')} value={editing.description} onValueChange={description=>setEditing({...editing,description})} />
       <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleAttendees')} value={editing.attendees} onValueChange={attendees=>setEditing({...editing,attendees})} />
-    {conflicts.length>0 && <section className="space-y-2 rounded-2xl bg-warning/10 p-4"><h3 className="font-semibold">{t('personalGoogleTimeOverlaps')}</h3>{conflicts.map(event=><p key={event.id} className="text-sm text-default-600">{event.title} · {new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}–{new Date(event.end).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}</p>)}</section>}
-    </>}{error && <p className="break-words text-sm text-danger [overflow-wrap:anywhere]" role="alert">{error}</p>}</ModalBody><ModalFooter>{editing?.id && <Button color="danger" variant="light" isDisabled={!writable || busy} onPress={()=>void propose(true)}>{t('delete')}</Button>}<Button color="secondary" isLoading={busy} isDisabled={!writable} onPress={()=>void propose()}>{t('personalGoogleReviewEvent')}</Button></ModalFooter></ModalContent></Modal>
+    {conflicts.length>0 && <section className="space-y-2 rounded-lg bg-warning/10 p-3"><h3 className="font-semibold">{t('personalGoogleTimeOverlaps')}</h3>{conflicts.map(event=><p key={event.id} className="text-sm text-default-600">{event.title} · {new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}–{new Date(event.end).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}</p>)}</section>}
+    </>}{error && <p className="break-words text-sm text-danger [overflow-wrap:anywhere]" role="alert">{error}</p>}</ModalBody><ModalFooter className="flex-wrap">{editing?.id && <Button color="danger" variant="light" isDisabled={!writable || busy} onPress={()=>void propose(true)}>{t('delete')}</Button>}<Button color="secondary" isLoading={busy} isDisabled={!writable} onPress={()=>void propose()}>{t('personalGoogleReviewEvent')}</Button></ModalFooter></ModalContent></Modal>
     {action && <PersonalAgentGoogleReview clientId={clientId} action={action} onClose={()=>setAction(undefined)} onDone={()=>setRetry(value=>value+1)} onEdit={value=>{setAction(undefined);const data=value.data as unknown as PersonalCalendarEvent;setEditing(eventFields({...data,id:value.kind === 'calendar.update' ? String(value.data.eventId) : ''}));}} />}
   </section>;
 };

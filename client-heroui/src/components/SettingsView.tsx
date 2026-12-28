@@ -174,6 +174,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { t } = useTranslation();
   const usernameLabelId = React.useId();
   const usernameBeforeEditRef = React.useRef(username);
+  const editUsernameButtonRef = React.useRef<HTMLButtonElement>(null);
+  const wasEditingUsername = React.useRef(showEditUsername);
   const [checkingSound, setCheckingSound] = React.useState(false);
   const currentLanguage = getLanguageOption(i18n.language);
   const [pushStatus, setPushStatus] = React.useState<PushNotificationStatus | null>(null);
@@ -210,10 +212,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [githubError, setGitHubError] = React.useState('');
   const [githubMessage, setGitHubMessage] = React.useState('');
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!showEditUsername) {
       usernameBeforeEditRef.current = username;
+      if (wasEditingUsername.current) editUsernameButtonRef.current?.focus({ preventScroll: true });
     }
+    wasEditingUsername.current = showEditUsername;
   }, [showEditUsername, username]);
 
   const beginUsernameEdit = React.useCallback(() => {
@@ -672,25 +676,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return t('notificationStatusOff');
   }, [pushStatus, t]);
 
-  const notificationIntro = React.useMemo(() => {
-    if (pushStatus === 'ios-install-required') {
-      return {
-        featureKey: 'push-notifications-ios-install',
-        title: t('notificationInstallIntroTitle'),
-        description: t('notificationInstallIntroDescription'),
-      };
-    }
-
-    if (pushStatus === 'default' || pushStatus === 'unsubscribed') {
-      return {
-        featureKey: 'push-notifications',
-        title: t('notificationIntroTitle'),
-        description: t('notificationIntroDescription'),
-      };
-    }
-
-    return null;
-  }, [pushStatus, t]);
+  const notificationHelp = pushStatus === 'denied'
+    ? t('notificationDeniedHelp')
+    : pushStatus === 'ios-install-required'
+      ? t('notificationIOSInstallHelp')
+      : pushStatus === 'default' || pushStatus === 'unsubscribed' || pushStatus === 'subscribed'
+        ? t('notificationHelp')
+        : null;
 
   const codexStatusLabel = React.useMemo(() => {
     if (codexStatus?.status === 'connected') return t('codexConnectionStatusConnected');
@@ -737,21 +729,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <>
     <div className="h-full w-full overflow-y-auto p-4 md:p-8">
       <div className="mx-auto flex w-full max-w-3xl flex-col">
-        <div className="mb-8 flex items-center gap-4">
-          <Avatar
-            name={getAvatarText(username)}
-            color={getAvatarColor(username) as any}
-            size="lg"
-            className="bg-[#30302e] text-[#faf9f5] dark:bg-[#faf9f5] dark:text-[#141413]"
-          />
-          <div className="min-w-0">
-            <h2 className="text-xl font-semibold text-[#141413] dark:text-[#faf9f5]">{t("settings")}</h2>
-            <p className="mt-1 truncate text-sm text-[#5e5d59] dark:text-[#b0aea5]">{t("profile")}</p>
-          </div>
-        </div>
+        <h2 className="mb-4 text-xl font-semibold text-[#141413] dark:text-[#faf9f5]">{t("settings")}</h2>
 
         <section className="border-t border-[#dedbd0] dark:border-[#30302e]">
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div id={usernameLabelId} className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("username")}
             </div>
@@ -787,10 +768,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             ) : (
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                <code className="min-w-0 flex-1 truncate rounded-md bg-[#e8e6dc] px-3 py-2 text-sm font-semibold text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]">
-                  {username}
-                </code>
+                <Avatar
+                  name={getAvatarText(username)}
+                  color={getAvatarColor(username) as any}
+                  size="sm"
+                  className="shrink-0 bg-[#30302e] text-[#faf9f5] dark:bg-[#faf9f5] dark:text-[#141413]"
+                />
+                <span className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{username}</span>
                 <Button
+                  ref={editUsernameButtonRef}
                   isIconOnly
                   size="sm"
                   variant="light"
@@ -804,12 +790,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("userId")}
             </div>
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <code className="min-w-0 flex-1 break-all rounded-md bg-[#e8e6dc] px-3 py-2 text-xs text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]">
+              <code className="min-w-0 flex-1 break-all text-xs text-[#4d4c48] dark:text-[#faf9f5]">
                 {clientId}
               </code>
               <Button
@@ -825,7 +811,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("language")}
             </div>
@@ -853,7 +839,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Dropdown>
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t('readAloud')}
             </div>
@@ -863,25 +849,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Button>
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("appearance")}
             </div>
             <div className="flex w-full gap-2 sm:max-w-sm">
               <Button
-                className={`flex-1 ${!isDark ? "bg-secondary text-secondary-foreground" : ""}`}
+                className={`h-auto min-h-10 min-w-0 flex-1 whitespace-normal rounded-lg px-2 ${!isDark ? "bg-secondary text-secondary-foreground" : ""}`}
                 variant={isDark ? "flat" : "solid"}
                 color="secondary"
-                startContent={<Icon icon="lucide:sun" />}
+                aria-pressed={!isDark}
+                startContent={<Icon icon="lucide:sun" aria-hidden="true" />}
+                endContent={!isDark ? <Icon icon="lucide:check" aria-hidden="true" /> : undefined}
                 onPress={() => isDark && setTheme("light")}
               >
                 {t("lightMode")}
               </Button>
               <Button
-                className={`flex-1 ${isDark ? "bg-secondary text-secondary-foreground" : ""}`}
+                className={`h-auto min-h-10 min-w-0 flex-1 whitespace-normal rounded-lg px-2 ${isDark ? "bg-secondary text-secondary-foreground" : ""}`}
                 variant={!isDark ? "flat" : "solid"}
                 color="secondary"
-                startContent={<Icon icon="lucide:moon" />}
+                aria-pressed={isDark}
+                startContent={<Icon icon="lucide:moon" aria-hidden="true" />}
+                endContent={isDark ? <Icon icon="lucide:check" aria-hidden="true" /> : undefined}
                 onPress={() => !isDark && setTheme("dark")}
               >
                 {t("darkMode")}
@@ -889,7 +879,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row">
             <div className="w-full pt-1 text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("membership")}
             </div>
@@ -980,7 +970,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row">
             <div className="w-full pt-1 text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("googleAccount")}
             </div>
@@ -1076,7 +1066,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex min-h-[72px] flex-col gap-3 py-4 sm:flex-row">
+          <div className="flex flex-col gap-2 py-3 sm:flex-row">
             <div className="w-full pt-1 text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("userIdLogin")}
             </div>
@@ -1180,8 +1170,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
 
         {isGitHubConnectionsEnabled && (
-          <section className="mt-8 border-t border-[#dedbd0] dark:border-[#30302e]">
-            <div className="flex min-h-[72px] flex-col gap-3 py-4 sm:flex-row">
+          <section className="mt-3 border-t border-[#dedbd0] dark:border-[#30302e]">
+            <div className="flex flex-col gap-2 py-3 sm:flex-row">
               <div className="w-full pt-1 text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
                 {t("githubConnection")}
               </div>
@@ -1272,8 +1262,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         {isCodexConnectionsEnabled && (
-          <section className="mt-8 border-t border-[#dedbd0] dark:border-[#30302e]">
-            <div className="flex min-h-[72px] flex-col gap-3 py-4 sm:flex-row">
+          <section className="mt-3 border-t border-[#dedbd0] dark:border-[#30302e]">
+            <div className="flex flex-col gap-2 py-3 sm:flex-row">
               <div className="w-full pt-1 text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
                 {t("codexConnection")}
               </div>
@@ -1394,19 +1384,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
         )}
 
-        <section className="mt-8 border-t border-[#dedbd0] dark:border-[#30302e]">
-          <div className="flex min-h-[72px] flex-col gap-3 border-b border-[#dedbd0] py-4 dark:border-[#30302e] sm:flex-row sm:items-center">
+        <section className="mt-3 border-t border-[#dedbd0] dark:border-[#30302e]">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("notifications")}
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-2 sm:max-w-sm">
-              {notificationIntro && (
-                <FeatureIntro
-                  featureKey={notificationIntro.featureKey}
-                  title={notificationIntro.title}
-                  description={notificationIntro.description}
-                />
-              )}
               <div className="flex flex-wrap items-center gap-2">
                 {pushStatus && (
                   <Chip
@@ -1447,13 +1430,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </Button>
                 )}
               </div>
-              <p className="text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">
-                {pushStatus === 'denied'
-                  ? t("notificationDeniedHelp")
-                  : pushStatus === 'ios-install-required'
-                    ? t("notificationIOSInstallHelp")
-                    : t("notificationHelp")}
-              </p>
+              {notificationHelp && (
+                <p className="text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">{notificationHelp}</p>
+              )}
               {pushError && (
                 <p role="alert" aria-atomic="true" className="text-xs leading-5 text-[#b54832] dark:text-[#ff8b6e]">
                   {pushError}
@@ -1479,12 +1458,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onClose={() => !isUpdatingGoogleAuth && setIsGoogleDisconnectModalOpen(false)}
       size="md"
     >
-      <ModalContent className="border border-[#dedbd0] bg-[#faf9f5] text-[#141413] shadow-2xl dark:border-[#3a3936] dark:bg-[#1d1d1b] dark:text-[#faf9f5]">
+      <ModalContent className="rounded-lg border border-[#dedbd0] bg-[#faf9f5] text-[#141413] shadow-none dark:border-[#3a3936] dark:bg-[#1d1d1b] dark:text-[#faf9f5]">
         <ModalHeader className="flex items-center gap-2 text-danger-600 dark:text-danger-400">
           <Icon icon="lucide:unlink" aria-hidden="true" />
           {t('googleDisconnectTitle')}
         </ModalHeader>
         <ModalBody className="gap-3 text-sm leading-6 text-[#5e5d59] dark:text-[#b0aea5]">
+          {accountStatus?.account?.email && (
+            <p dir="ltr" className="font-medium text-[#141413] [overflow-wrap:anywhere] dark:text-[#faf9f5]">
+              {accountStatus.account.email}
+            </p>
+          )}
           <p>{t('googleDisconnectDescription')}</p>
           <p>{t('googleDisconnectKeepsData')}</p>
           {googleAuthError && (
@@ -1527,7 +1511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-sm leading-6 text-[#5e5d59] dark:text-[#b0aea5]">
               {t("codexLoginModalDescription")}
             </p>
-            <section className="grid gap-3 rounded-xl border border-[#dedbd0] bg-[#f7f5ed] p-4 dark:border-[#30302e] dark:bg-[#1f1f1e]">
+            <section className="grid gap-3 border-t border-[#dedbd0] pt-4 dark:border-[#30302e]">
               <div className="grid gap-1">
                 <h3 className="text-sm font-semibold text-[#30302e] dark:text-[#faf9f5]">
                   {t("codexDeviceAuthorizationGuideTitle")}

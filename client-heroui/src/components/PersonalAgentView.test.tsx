@@ -207,7 +207,10 @@ describe('PersonalAgentView', () => {
     render(<PersonalAgentView {...callbacks} />); await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentIdeas' }));
     expect(screen.queryByText('Confirmed source text')).toBeNull();
+    expect(screen.queryByText('personalIdeaSourceDescription')).toBeNull();
+    expect(screen.getByRole('button',{name:'personalIdeaOpen'}).getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(screen.getByRole('button',{name:'personalIdeaOpen'}));
+    expect(screen.getByRole('button',{name:'personalIdeaOpen'}).getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Confirmed source text')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'edit' }));
     fireEvent.change(screen.getByLabelText('personalIdeaSourceInstructions'), { target: { value: 'My revised task' } });
@@ -285,6 +288,9 @@ describe('PersonalAgentView', () => {
     render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button',{name:'personalAgentConversations'}));
+    expect(screen.getByRole('button',{name:'personalAgentMainChat'})).toBeTruthy();
+    expect(screen.queryByText('personalAgentSideChatHint')).toBeNull();
+    expect(screen.getByText('personalAgentSharedMemoryHint')).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'personalAgentNewSideChat'}));
     await waitFor(() => expect(callbacks.onRoomSelect).toHaveBeenCalledWith(room));
     expect(api.createPersonalAgentThread).toHaveBeenCalledWith('client-1', 'personalAgentSideChat');
@@ -340,7 +346,10 @@ describe('PersonalAgentView', () => {
     render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentGoals' }));
+    expect(screen.getAllByRole('heading',{name:'personalAgentGoals'})).toHaveLength(1);
+    expect(screen.getAllByRole('button',{name:'personalGoalCreateCategory'})).toHaveLength(4);
     fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));
+    expect(within(screen.getByRole('dialog')).getAllByText(snapshot.goals[0].title)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentPause' }));
     await screen.findByText('personalAgentPaused');
     expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1', 'goal-1', { enabled: false, completed:false }, snapshot.goals[0].updatedAt);

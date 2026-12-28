@@ -96,11 +96,11 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     const timer = window.setTimeout(expire, Date.parse(action.expiresAt) - Date.now());
     return () => window.clearTimeout(timer);
   }, [action?.expiresAt,action?.status]);
-  if (!action) return <Modal isOpen onClose={onClose} scrollBehavior="inside"><ModalContent className="personal-agent-theme">
+  if (!action) return <Modal isOpen onClose={onClose} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none">
     <ModalHeader>{t('personalPendingReview')}</ModalHeader>
     <ModalBody className="pb-6">{readError ? <>
       <p role="alert" className="text-sm text-danger">{t(readError)}</p>
-      <Button size="sm" onPress={()=>void load()}>{t('retry')}</Button>
+      <Button className="min-h-11 rounded-lg" onPress={()=>void load()}>{t('retry')}</Button>
     </> : <Spinner size="sm" label={t('personalAgentLoading')}/>}</ModalBody>
   </ModalContent></Modal>;
   const attachmentIds: string[] = action.kind === 'email.send' && Array.isArray(action.data.attachmentIds)
@@ -122,30 +122,47 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     } finally {deciding.current = false;setBusy(false);}
   };
   const pending = action.status === 'awaiting_review', data = action.data;
-  const labels = action.kind === 'email.send'
+  const deleting = action.kind === 'calendar.delete';
+  const labels: [string, unknown][] = deleting
+    ? action.target ? [] : [['personalGoogleTitle',data.title]]
+    : action.kind === 'email.send'
     ? [['personalGoogleTo',data.to],['personalGoogleCc',data.cc],['personalGoogleBcc',data.bcc],['personalGoogleSubject',data.subject],['personalGoogleMessage',data.body]]
     : [['personalGoogleTitle',data.title],['personalGoogleStart',data.start],['personalGoogleEnd',data.end],['personalGoogleTimeZone',data.timeZone],['personalGoogleLocation',data.location],['personalGoogleDescriptionField',data.description],['personalGoogleAttendees',data.attendees]];
-  return <Modal isOpen onClose={onClose} scrollBehavior="inside" size="2xl"><ModalContent className="personal-agent-theme">
-    <ModalHeader className="[overflow-wrap:anywhere]">{pending ? t('personalGoogleLastLook') : action.title}</ModalHeader>
-    <ModalBody className="space-y-4 [overflow-wrap:anywhere]">
-      <p className="text-sm text-default-500">{t('personalGoogleReviewDescription')}</p>
-      <p className="text-xs text-default-500">{t('personalGoogleAccount')}: {action.account}</p>
-      <dl className="space-y-3 rounded-3xl border border-default-200 p-5">{labels.map(([label,value])=><div key={String(label)}><dt className="text-xs text-default-500">{t(String(label))}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{Array.isArray(value) ? value.join(', ') : String(value ?? '')}</dd></div>)}</dl>
-      {attachmentIds.length > 0 && <div>
-        <p className="text-xs text-default-500">{t('personalGoogleAttachments')}</p>
+  return <Modal isOpen onClose={onClose} scrollBehavior="inside" size="2xl"><ModalContent className="personal-agent-theme rounded-xl shadow-none">
+    <ModalHeader className="pr-12 [overflow-wrap:anywhere]">{pending ? t(deleting ? 'personalGoogleDeleteEvent' : 'personalGoogleLastLook') : action.title}</ModalHeader>
+    <ModalBody className="gap-3 text-sm [overflow-wrap:anywhere]">
+      <p>{t('personalGoogleAccount')}: {action.account}</p>
+      {labels.length > 0 && <dl className="divide-y divide-divider border-y border-divider">{labels.map(([label,value])=>{
+        const text = Array.isArray(value) ? value.join(', ') : String(value ?? '');
+        // An empty value on an update can mean that an existing field is being cleared.
+        if (!text && action.kind !== 'calendar.update') return null;
+        return <div key={label} className="grid gap-1 py-2 sm:grid-cols-[8rem_1fr]">
+          <dt className="text-default-600">{t(label)}</dt>
+          <dd className="min-w-0 whitespace-pre-wrap">{text || '—'}</dd>
+        </div>;
+      })}</dl>}
+      {attachmentIds.length > 0 && <div className="space-y-1">
+        <p className="text-default-600">{t('personalGoogleAttachments')}</p>
         {attachmentIds.map(id=>attachmentNames.has(id)
           ? <p key={id} className="break-words text-sm">{attachmentNames.get(id)}</p>
           : <PersonalAgentAttachmentLookup key={id} clientId={clientId} id={id} onFound={loadedAttachment}/>)}
       </div>}
-      {action.target && <section className="rounded-3xl bg-default-100 p-4"><p className="text-xs text-default-500">{t('personalGoogleCurrentEvent')}</p><p className="text-sm">{action.target.title}</p><p className="text-xs">{action.target.start} — {action.target.end}</p></section>}
+      {action.target && <section className="space-y-1">
+        <p className="text-default-600">{t('personalGoogleCurrentEvent')}</p>
+        <p className="font-medium">{action.target.title}</p>
+        <p>{action.target.start} — {action.target.end}</p>
+        {action.target.timeZone && <p>{action.target.timeZone}</p>}
+      </section>}
       {action.result && <p className="text-sm" role="status">{action.result}</p>}
       {(error || action.error) && <p className="whitespace-pre-wrap text-sm text-danger" role="alert">{error || action.error}</p>}
       {!pending && <p className="text-sm text-default-500">{t(`personalGoogleAction_${action.status}`)}</p>}
     </ModalBody>
-    <ModalFooter className="flex-wrap">{pending ? <>
+    <ModalFooter className="flex-wrap [&_button]:min-h-11 [&_button]:rounded-lg">{pending ? <>
       {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
       <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
-      <Button color="secondary" isDisabled={checking || !ready} isLoading={busy} onPress={()=>void decide('approve')}>{t(action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}</Button>
+      <Button color={deleting ? 'danger' : 'secondary'} isDisabled={checking || !ready} isLoading={busy} onPress={()=>void decide('approve')}>
+        {t(deleting ? 'confirmDelete' : action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}
+      </Button>
     </> : <Button onPress={onClose}>{t('close')}</Button>}</ModalFooter>
   </ModalContent></Modal>;
 }
