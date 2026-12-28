@@ -103,6 +103,13 @@ export class CodexDeviceAuthSessionManager {
       onAttemptStarted: authVersion => {
         activeSession.authVersion = authVersion;
       },
+    }).then(() => {
+      if (!resolvedDeviceCode) {
+        rejectDeviceCode(new CodexConnectionError(
+          'Codex login finished without reporting a device code.',
+          'device_auth_code_unavailable'
+        ));
+      }
     }).catch(error => {
       clearTimeout(timeout);
       if (!resolvedDeviceCode) {

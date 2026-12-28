@@ -88,6 +88,18 @@ describe('CodexDeviceAuthSessionManager', () => {
     );
   });
 
+  it('settles the start request if the driver finishes without reporting a device code', async () => {
+    const driver = new DeferredDeviceAuthDriver({ withholdCode: true });
+    const service = makeService(driver);
+    const manager = new CodexDeviceAuthSessionManager(service, { deviceCodeTimeoutMs: 1000 });
+    const started = manager.startDeviceAuth('client-1');
+    driver.complete();
+    const result = started.catch(error => error);
+    await waitForStatus(service, 'client-1', 'connected');
+    const error = await Promise.race([result, new Promise(resolve => setImmediate(resolve))]);
+    assert.ok(error instanceof CodexConnectionError && error.code === 'device_auth_code_unavailable');
+  });
+
   it('aborts and cancels a device-auth attempt when no code arrives before the timeout', async () => {
     const driver = new DeferredDeviceAuthDriver({ withholdCode: true });
     const service = makeService(driver);

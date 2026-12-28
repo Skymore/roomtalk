@@ -1,4 +1,5 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'util';
 import { constants } from 'fs';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -19,6 +20,7 @@ export interface CodexCliDeviceAuthDriverOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+const execFileAsync = promisify(execFile);
 const DEFAULT_LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
 const DEVICE_URL_PATTERN = /https:\/\/auth\.openai\.com\/codex\/device/;
 const DEVICE_CODE_PATTERN = /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b/;
@@ -50,11 +52,12 @@ export class CodexCliDeviceAuthDriver implements CodexDeviceAuthDriver {
       assertNotAborted(input.signal);
       await this.runLogin(codexHome, input.onDeviceCode, input.signal);
       assertNotAborted(input.signal);
-      const loginStatus = await this.runLoginStatus(codexHome);
+      const loginStatus = await this.runLoginStatus(codexHome, input.signal);
       if (!/ChatGPT/i.test(loginStatus)) {
         throw new Error(`Codex login did not validate as ChatGPT auth: ${loginStatus}`);
       }
       const authJson = await readFile(path.join(codexHome, 'auth.json'), 'utf8');
+      assertNotAborted(input.signal);
       return { authJson, loginStatus };
     } finally {
       await rm(codexHome, { recursive: true, force: true });
@@ -78,7 +81,8 @@ export class CodexCliDeviceAuthDriver implements CodexDeviceAuthDriver {
       let output = '';
       let deviceCodeSent = false;
       let settled = false;
-      let timedOut = false;
+      let stopError: Error | undefined;
+      let forceStop: NodeJS.Timeout | undefined;
 
       const finish = (error?: Error) => {
         if (settled) {
@@ -86,6 +90,7 @@ export class CodexCliDeviceAuthDriver implements CodexDeviceAuthDriver {
         }
         settled = true;
         clearTimeout(timer);
+        clearTimeout(forceStop);
         signal?.removeEventListener('abort', abortLogin);
         if (error) {
           reject(error);
@@ -94,37 +99,34 @@ export class CodexCliDeviceAuthDriver implements CodexDeviceAuthDriver {
         resolve();
       };
 
-      const maybeEmitDeviceCode = (chunk: unknown) => {
-        const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-        output += text;
-        if (deviceCodeSent) {
-          return;
-        }
+      // The caller removes CODEX_HOME when this promise settles. Give script
+      // time to stop its child and close the PTY before deleting that directory.
+      const stop = (error: Error) => {
+        if (stopError || settled) return;
+        stopError = error;
+        child.kill('SIGTERM');
+        forceStop = setTimeout(() => child.kill('SIGKILL'), 2_000);
+      };
+      const timer = setTimeout(() => {
+        stop(new Error(`codex login --device-auth timed out after ${this.loginTimeoutMs}ms`));
+      }, this.loginTimeoutMs);
+      const abortLogin = () => stop(deviceAuthCancelledError());
+
+      const maybeEmitDeviceCode = async (chunk: Buffer) => {
+        if (deviceCodeSent || stopError) return;
+        output += chunk.toString('utf8');
         const plain = stripAnsi(output);
         const url = plain.match(DEVICE_URL_PATTERN)?.[0];
         const code = plain.match(DEVICE_CODE_PATTERN)?.[0];
-        if (!url || !code) {
-          return;
-        }
+        if (!url || !code) return;
 
         deviceCodeSent = true;
-        Promise.resolve(onDeviceCode?.({
-          url,
-          code,
-          expiresAt: new Date(Date.now() + this.loginTimeoutMs).toISOString(),
-        })).catch(error => {
-          child.kill('SIGTERM');
-          finish(error instanceof Error ? error : new Error(String(error)));
-        });
-      };
-
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill('SIGTERM');
-      }, this.loginTimeoutMs);
-      const abortLogin = () => {
-        child.kill('SIGTERM');
-        finish(deviceAuthCancelledError());
+        output = '';
+        try {
+          await onDeviceCode?.({ url, code, expiresAt: new Date(Date.now() + this.loginTimeoutMs).toISOString() });
+        } catch (error) {
+          stop(error instanceof Error ? error : new Error(String(error)));
+        }
       };
 
       signal?.addEventListener('abort', abortLogin, { once: true });
@@ -132,8 +134,8 @@ export class CodexCliDeviceAuthDriver implements CodexDeviceAuthDriver {
       child.stderr.on('data', maybeEmitDeviceCode);
       child.on('error', error => finish(error));
       child.on('close', (exitCode, signal) => {
-        if (timedOut) {
-          finish(new Error(`codex login --device-auth timed out after ${this.loginTimeoutMs}ms`));
+        if (stopError) {
+          finish(stopError);
           return;
         }
         if (exitCode !== 0) {
@@ -145,15 +147,19 @@ export class CodexCliDeviceAuthDriver implements CodexDeviceAuthDriver {
     });
   }
 
-  private async runLoginStatus(codexHome: string): Promise<string> {
-    const result = await runProcess(this.cliBin, ['login', 'status'], {
-      env: buildCodexChildEnv(this.env, codexHome),
-      timeoutMs: 30_000,
-    });
-    if (result.exitCode !== 0) {
-      throw new Error(`codex login status failed with exit ${result.exitCode ?? 'null'}${result.signal ? ` signal ${result.signal}` : ''}`);
+  private async runLoginStatus(codexHome: string, signal?: AbortSignal): Promise<string> {
+    try {
+      const { stdout, stderr } = await execFileAsync(this.cliBin, ['login', 'status'], {
+        env: buildCodexChildEnv(this.env, codexHome),
+        timeout: 30_000,
+        signal,
+        killSignal: 'SIGKILL',
+      });
+      return `${stdout}\n${stderr}`.trim();
+    } catch {
+      assertNotAborted(signal);
+      throw new Error('codex login status failed');
     }
-    return `${result.stdout}\n${result.stderr}`.trim();
   }
 
   private buildScriptArgs(codexHome: string): string[] {
@@ -217,47 +223,3 @@ const deviceAuthCancelledError = () => new CodexConnectionError(
   'Codex device auth was cancelled.',
   'device_auth_cancelled'
 );
-
-type ProcessResult = {
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-};
-
-const runProcess = (
-  command: string,
-  args: string[],
-  options: { env: NodeJS.ProcessEnv; timeoutMs: number }
-): Promise<ProcessResult> => new Promise((resolve, reject) => {
-  const child = spawn(command, args, {
-    env: options.env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill('SIGTERM');
-  }, options.timeoutMs);
-
-  child.stdout.on('data', chunk => {
-    stdout += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-  });
-  child.stderr.on('data', chunk => {
-    stderr += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-  });
-  child.on('error', error => {
-    clearTimeout(timer);
-    reject(error);
-  });
-  child.on('close', (exitCode, signal) => {
-    clearTimeout(timer);
-    if (timedOut) {
-      reject(new Error(`${command} timed out after ${options.timeoutMs}ms`));
-      return;
-    }
-    resolve({ stdout, stderr, exitCode, signal });
-  });
-});
