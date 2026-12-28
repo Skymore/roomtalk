@@ -179,6 +179,11 @@ export interface CodeAgentTurnClaim {
 export type PersonalComputerRecords = Pick<DurableRoomStore,
   'readPersonalComputerRecords' | 'putPersonalComputerRecord' | 'patchPersonalComputerRecord'>;
 
+export type PersonalAgentHistoryReplacement = { messageId: string; turnId?: string } & (
+  | { kind: 'retry' }
+  | { kind: 'edit'; content: string }
+);
+
 export interface CodeAgentTurnStartInput {
   roomId: string;
   turn: RoomAgentTurn;
@@ -190,6 +195,7 @@ export interface CodeAgentTurnStartInput {
   backendSessionIdBefore?: string;
   backendLastTurnIdBefore?: string;
   queuedMessageId?: string;
+  personalReplacement?: PersonalAgentHistoryReplacement;
   personalChoice?: {
     message: Message;
     // Use only the transaction's records here. No adapter calls or network I/O.
@@ -265,7 +271,7 @@ export type CodeAgentTurnStartResult =
       choicePrompt?: string;
     }
   | {
-      outcome: 'busy' | 'missing_room' | 'queue_conflict';
+      outcome: 'busy' | 'missing_room' | 'queue_conflict' | 'invalid_replacement';
     };
 
 export type CodeAgentMessageMutationResult =

@@ -8,14 +8,14 @@ import type {JevPanel,JevToolResult} from '../utils/personalChoiceDomain';
 import {choiceAvailability,confirmedJevSelection,latestJevPanelId,retryChoiceAvailable,selectionText} from '../utils/personalChoiceActions';
 import {personalChoiceSteps,personalChoiceTranscript} from '../utils/personalChoiceTranscript';
 
-type Interaction={threadId:string;busy:boolean;latestPanelId:string|null;latestUserText:string|null;canRetry:boolean;confirmedSelection:(panelId:string)=>string|null;send:PersonalChoiceSender};
+type Interaction={threadId:string;busy:boolean;latestPanelId:string|null;latestUserText:string|null;choiceError?:string;canRetry:boolean;confirmedSelection:(panelId:string)=>string|null;send:PersonalChoiceSender};
 // Ported from OpenMuse jev-tool-card.tsx: source chips, comparison cards and selection lifecycle.
 const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction:Interaction}>=({result,loading,interaction})=>{
   const {t}=useTranslation();
   const [submittingId,setSubmittingId]=React.useState<string|null>(null);
   const [confirmedId,setConfirmedId]=React.useState<string|null>(null);
-  const [failedOptionId,setFailedOptionId]=React.useState<string|null>(null);
-  const [submitError,setSubmitError]=React.useState('');
+  const [failureId,setFailedOptionId]=React.useState<string|null>(null);
+  const [error,setSubmitError]=React.useState('');
   const pending=React.useRef(false);
   if(loading)return <div role="status" className="flex items-center gap-2 p-3 text-sm text-default-500"><Spinner size="sm"/>{t('personalChoicesPreparing')}</div>;
   if(!result)return <p role="alert" className="text-sm text-danger">{t('personalChoicesUnreadable')}</p>;
@@ -25,6 +25,10 @@ const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction
   const availability=choiceAvailability(panel,interaction.threadId,interaction.latestPanelId,interaction.busy,submittingId!==null || confirmedId!==null || interaction.confirmedSelection(panel.id)!==null);
   const selectedId=panel.selectedId || confirmedId || interaction.confirmedSelection(panel.id);
   const preferred=panel.options.find(option=>option.id===panel.preferredId);
+  // Returning from another tab remounts the card. Restore only this panel's failed choice.
+  const restored=interaction.choiceError && panel.options.find(option=>selectionText(panel,option.id)===interaction.latestUserText);
+  const failedOptionId=failureId || (restored ? restored.id : null);
+  const submitError=error || (restored && interaction.choiceError);
   const canRetry=retryChoiceAvailable(panel,interaction.threadId,interaction.latestPanelId,failedOptionId,interaction.latestUserText,!!selectedId,!interaction.canRetry || submittingId!==null);
   const choose=async(optionId:string,retrying=false)=>{
     if(pending.current || selectedId || (retrying?(!canRetry || optionId!==failedOptionId):choiceAvailability(panel,interaction.threadId,interaction.latestPanelId,interaction.busy,false)!=='ready'))return;
@@ -55,7 +59,9 @@ const ChoiceCard:React.FC<{result:JevToolResult|null;loading:boolean;interaction
 };
 export const PersonalChoiceCards:React.FC<{messages:Message[];transcript:Message[];threadId:string;busy:boolean;canInteract:boolean;send?:PersonalChoiceSender}>=({messages,transcript,threadId,busy,canInteract,send})=>{
   const history=React.useMemo(()=>personalChoiceTranscript(transcript),[transcript]);
-  const interaction:Interaction={threadId,busy:busy || !canInteract,latestPanelId:latestJevPanelId(history,threadId),latestUserText:transcript.filter(message=>message.messageType==='text').at(-1)?.content ?? null,
+  const latest=transcript.filter(message=>message.messageType==='text').at(-1);
+  const interaction:Interaction={threadId,busy:busy || !canInteract,latestPanelId:latestJevPanelId(history,threadId),latestUserText:latest?.content ?? null,
+    choiceError:latest?.deliveryAction==='personal-choice' && latest.deliveryStatus==='failed' ? latest.deliveryError : undefined,
     canRetry:canInteract && !busy,confirmedSelection:panelId=>confirmedJevSelection(history,panelId),send:send ?? (async()=>{throw new Error('Open an active conversation to choose an option.');})};
   return <>{personalChoiceSteps(messages).map(step=><ChoiceCard key={step.id} {...step} interaction={interaction}/>)}</>;
 };

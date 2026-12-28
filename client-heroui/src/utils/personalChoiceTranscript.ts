@@ -22,7 +22,9 @@ export function personalChoiceResult(message:Message):JevToolResult|null {
 export function personalChoiceTranscript(messages:Message[]):unknown[] {
   const calls=new Set(messages.filter(isPersonalChoicesCall).map(message=>message.toolCallId));
   return messages.flatMap((message):unknown[]=>{
-    if(message.messageType==='text')return [{role:'user',content:message.content}];
+    if(message.messageType==='text')return [{
+      role:'user',content:message.content,threadId:message.roomId,turnId:message.turnId,deliveryStatus:message.deliveryStatus,
+    }];
     if(message.messageType==='ai')return message.status==='error'?[]:[{role:'assistant',content:message.content}];
     if(isPersonalChoicesCall(message))return [{role:'assistant',toolCalls:[{id:message.toolCallId,name:'present_choices'}]}];
     if(message.messageType==='tool_result' && calls.has(message.toolCallId))return [{role:'tool',toolCallId:message.toolCallId,content:personalChoiceResult(message)}];

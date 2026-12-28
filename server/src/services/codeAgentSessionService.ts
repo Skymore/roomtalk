@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Logger } from '../logger';
-import { AIStreamOwnership, CodeAgentCheckpointBoundary, CodeAgentCheckpointRestorePlan, CodeAgentCheckpointRestoreStep, CodeAgentMessageMutationResult, CodeAgentTurnClaim, CodeAgentTurnTerminalResult, CodeAgentWorkspaceCheckpointRecord, MessageUpdateResult, RoomStore } from '../repositories/store';
+import { AIStreamOwnership, CodeAgentCheckpointBoundary, CodeAgentCheckpointRestorePlan, CodeAgentCheckpointRestoreStep, CodeAgentMessageMutationResult, CodeAgentTurnClaim, CodeAgentTurnTerminalResult, CodeAgentWorkspaceCheckpointRecord, MessageUpdateResult, PersonalAgentHistoryReplacement, RoomStore } from '../repositories/store';
 import { AICost, AIModelOption, CodeAgentBackend, CodeAgentQueuedInput, CodeAgentQueueState, Message, Room, RoomAgentTurn, RoomAgentTurnPhase, RoomAICostTotal, RoomMemberRole } from '../types';
 import { calculateAICost, getMessageAIModel } from './aiModels';
 import { MAX_CONTEXT_MESSAGES, MAX_CONTEXT_TOKENS, normalizeAIContextMessageLimit, selectAIHistory } from './aiHistory';
@@ -39,6 +39,7 @@ import { getAIStreamFence, stripAIStreamRecoveryMetadata, withAIStreamRecoveryMe
 import { CodeAgentModelGateway } from './codeAgentModelGateway';
 import type { MediaObjectStorage } from './mediaObjectStorage';
 import { buildCodeAgentPriorMessages } from './codeAgentTranscript';
+import { MAX_TURN_IMAGE_BYTES, TURN_IMAGE_MIME_TYPES } from './codeAgentTurnImages';
 import { PublishedStaticSiteService } from './publishedStaticSite';
 import { CODE_AGENT_ROOM_CONTEXT_API_PREFIX, CodeAgentRoomContextService } from './codeAgentRoomContext';
 import { ObservabilityEventInput, ObservabilityEventRecorder } from './observabilityEvents';
@@ -201,6 +202,7 @@ export interface CodeAgentTurnInput {
   promptMessageId?: string;
   promptMessage?: Message;
   personalChoice?: true;
+  personalReplacement?: PersonalAgentHistoryReplacement;
 }
 
 function samePersonalInput(stored: Message, submitted: Message) {
@@ -364,16 +366,9 @@ export class CodeAgentSessionService {
   private readonly scheduleTurnDeadline: (callback: () => void, delayMs: number) => unknown;
   private readonly clearTurnDeadline: (handle: unknown) => void;
 
-  private static readonly MAX_TURN_IMAGE_BYTES = 5 * 1024 * 1024;
   private static readonly TURN_IMAGE_URL_TTL_SECONDS = 2 * 60 * 60;
   private static readonly STATIC_PUBLISH_REFRESH_TOKEN_TTL_SECONDS = 2 * 60 * 60;
   private static readonly CODEX_AUTH_REFRESH_TOKEN_TTL_SECONDS = 24 * 60 * 60;
-  private static readonly TURN_IMAGE_EXTENSION: Record<string, string> = {
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-  };
 
   constructor(
     private readonly store: RoomStore,
@@ -443,6 +438,10 @@ export class CodeAgentSessionService {
       return rejectTurn(validation.error || 'code-agent turn rejected', { reason: 'room_validation_failed' });
     }
 
+    const replacement = input.personalReplacement;
+    if (replacement && (room!.personalAgentOwnerId !== input.clientId || input.personalChoice || input.promptMessage)) {
+      return rejectTurn('Invalid personal agent history replacement');
+    }
     const choice = input.personalChoice ? input.promptMessage : undefined;
     const choices = this.options.personalChoices;
     const acceptedChoice = async () => {
@@ -685,6 +684,7 @@ export class CodeAgentSessionService {
         captureWorkspaceRevision,
         ...(room!.codeAgentSessionId ? { backendSessionIdBefore: room!.codeAgentSessionId } : {}),
         ...(room!.codeAgentLastTurnId ? { backendLastTurnIdBefore: room!.codeAgentLastTurnId } : {}),
+        personalReplacement: replacement,
         personalChoice: choice && choices ? {
           message: choice,
           accept: async records => {
@@ -703,6 +703,9 @@ export class CodeAgentSessionService {
           // A concurrent retry may have waited for the original transaction to commit.
           const replay = await acceptedChoice();
           if (replay) return replay;
+        }
+        if (started.outcome === 'invalid_replacement') {
+          return rejectTurn('This message can no longer be changed. Check the latest conversation.', { reason: 'invalid_replacement' });
         }
         if (started.outcome === 'busy') {
           return rejectTurn('An agent task is already running in this workspace', { reason: 'room_lease_unavailable' });
@@ -776,6 +779,11 @@ export class CodeAgentSessionService {
       // absolute deadline before every subsequent phase.
       void turnDeadlinePromise.catch(() => undefined);
       this.emitter.to(started.room.creatorId).emit('room_updated', started.room);
+      if (replacement) {
+        this.emitter.to(input.roomId).emit('message_history_invalidated', {
+          roomId: input.roomId, reason: replacement.kind === 'retry' ? 'code-agent-retry-truncated' : 'edit-and-ask-truncated',
+        });
+      }
       this.emitter.to(started.turn.roomId).emit('agent_turn_updated', started.turn);
       // A stop may commit before local registration or on a different app.
       // Reuse the active lease heartbeat, never the post-completion cleanup lease.
@@ -820,7 +828,10 @@ export class CodeAgentSessionService {
         });
       }, CODE_AGENT_TURN_HEARTBEAT_MS);
       heartbeatTimer.unref?.();
-      if (choice && started.materializedPrompt) {
+      // A committed replacement owns its new turn even if context loading later fails.
+      if (replacement) {
+        ack({ success: true, messageId: aiMessageId });
+      } else if (choice && started.materializedPrompt) {
         ack({ success: true, messageId: aiMessageId, userMessage: started.materializedPrompt });
       }
       if (room!.personalAgentOwnerId) {
@@ -834,7 +845,7 @@ export class CodeAgentSessionService {
         input.roomId,
         input.clientId,
         input.maxContextMessages,
-        input.promptMessageId,
+        started.materializedPrompt?.id ?? input.promptMessageId,
         started.materializedPrompt ?? input.promptMessage,
         aiMessageId,
       );
@@ -850,7 +861,7 @@ export class CodeAgentSessionService {
       if (room!.personalAgentOwnerId && this.options.onPersonalAgentPrompt) {
         void this.options.onPersonalAgentPrompt(room!).catch(error => this.logger.warn('Could not generate personal chat title', { error, roomId: input.roomId }));
       }
-      if (room!.personalAgentOwnerId && !choice) {
+      if (room!.personalAgentOwnerId && !choice && !replacement) {
         if (promptContext.prompt.startsWith(jevActionPrefix)) {
           publicFailureMessage = 'Select a current option in the conversation';
           throw new Error(publicFailureMessage);
@@ -938,7 +949,7 @@ export class CodeAgentSessionService {
       assertTurnWithinDeadline();
       await updatePhase('starting_agent', 'Starting the agent');
       assertTurnWithinDeadline();
-      const runnerSessionId = sandbox.created ? null : (sandbox.room.codeAgentSessionId || null);
+      const runnerSessionId = sandbox.created || replacement ? null : (sandbox.room.codeAgentSessionId || null);
 
       streamState = {
         activeMessageId: aiMessageId,
@@ -3152,18 +3163,17 @@ export class CodeAgentSessionService {
     const images: Array<{ url: string }> = [];
     for (const messageId of imageMessageIds) {
       const asset = await this.store.getMediaAssetByMessageId(messageId);
-      const extension = asset && CodeAgentSessionService.TURN_IMAGE_EXTENSION[asset.mimeType];
-      if (!asset || asset.roomId !== roomId || asset.kind !== 'image' || !extension) {
+      if (!asset || asset.roomId !== roomId || asset.kind !== 'image' || !TURN_IMAGE_MIME_TYPES.includes(asset.mimeType)) {
         throw new Error('An attached image is unavailable or unsupported');
       }
-      if (asset.byteSize > CodeAgentSessionService.MAX_TURN_IMAGE_BYTES) {
+      if (asset.byteSize > MAX_TURN_IMAGE_BYTES) {
         throw new Error('An attached image is too large for an agent turn');
       }
       const object = await mediaObjectStorage.headObject({ objectKey: asset.objectKey });
       if (!object.exists) {
         throw new Error('An attached image is unavailable or unsupported');
       }
-      if (typeof object.byteSize === 'number' && object.byteSize > CodeAgentSessionService.MAX_TURN_IMAGE_BYTES) {
+      if (typeof object.byteSize === 'number' && object.byteSize > MAX_TURN_IMAGE_BYTES) {
         throw new Error('An attached image is too large for an agent turn');
       }
       if (object.mimeType && object.mimeType !== asset.mimeType) {

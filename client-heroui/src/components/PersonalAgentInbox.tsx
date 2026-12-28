@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button, Modal, ModalBody, ModalContent, ModalHeader, Spinner } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { Bell } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   answerPersonalAgentTaskInput, readPersonalAgentNotifications, readPersonalAgentPending,
@@ -141,7 +141,7 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
     <div className="relative shrink-0">
       <Button isIconOnly variant="light" className="size-11" aria-label={t('personalUpdates')} aria-haspopup="dialog"
         onPress={() => { setLoading(true); setOpen(true); }}>
-        <Icon icon="lucide:bell" className="h-5 w-5"/>
+        <Bell size={20} aria-hidden="true"/>
       </Button>
       {(unread > 0 || total > 0) && <span aria-hidden="true" className="pointer-events-none absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}
     </div>

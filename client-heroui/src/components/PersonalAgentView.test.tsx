@@ -64,6 +64,39 @@ describe('PersonalAgentView', () => {
   });
   afterEach(cleanup);
 
+  it('opens the waiting main conversation from its status and leaves the Activity tab available', async () => {
+    const room = {...snapshot.rooms[0], personalAgentTaskStatus:'waiting_input' as const};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[room]});
+    render(<PersonalAgentView {...props()} selectedRoomId={room.id} conversation={() => <p>Conversation</p>}/>);
+    const status = await screen.findByText('personalSourceNeedsInput');
+    const button = status.closest('button')!;
+    expect(button.getAttribute('aria-label')).toContain('personalSourceNeedsInput');
+    fireEvent.click(status);
+    expect(screen.getByTestId('source-task-detail').textContent).toBe(room.id);
+    expect(screen.getByText('Conversation')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalAgentActivity'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalUpdates'}).querySelector('svg')).toBeTruthy();
+  });
+
+  it('retains a conversation only while its account and selected room stay the same', async () => {
+    const callbacks = props();
+    const conversation=()=> <textarea aria-label="Composer" />;
+    const view=(roomId:string,clientId='client-1')=><PersonalAgentView {...callbacks} clientId={clientId} selectedRoomId={roomId} conversation={conversation}/>;
+    const {rerender}=render(view('main-1'));
+    const editor=await screen.findByLabelText('Composer');
+    fireEvent.change(editor,{target:{value:'Unsent'}});
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentActivity'}));
+    expect(screen.queryByRole('textbox',{name:'Composer'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentChats'}));
+    expect(screen.getByDisplayValue('Unsent')).toBe(editor);
+    rerender(view('other'));
+    expect(screen.queryByDisplayValue('Unsent')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Composer'),{target:{value:'Other room'}});
+    rerender(view('other','client-2'));
+    await screen.findByLabelText('Composer');
+    expect(screen.queryByDisplayValue('Other room')).toBeNull();
+  });
+
   it('pauses hints while hidden and refreshes the active account on wake without replacing its editor', async () => {
     vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
     const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);

@@ -1,7 +1,8 @@
 import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiHistory';
 import { jevActionPrefix } from '../services/personalChoices/domain';
 import { supportsChatImages } from '../services/aiModels';
-import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
+import { MAX_TURN_IMAGE_BYTES, TURN_IMAGE_MIME_TYPES } from '../services/codeAgentTurnImages';
+import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentHistoryReplacement, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
 import { PersonalAgentRound, PersonalAgentRoundInput, PersonalAgentRoundResult, PersonalAgentTaskControlError } from './store';
 import type { PersonalGoogleAction, PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
@@ -3303,6 +3304,87 @@ export class PostgresStore implements DurableRoomStore {
     }
   }
 
+  // The room lock protects both the cut and the new turn. Older continuations
+  // can have a durable source but no queue marker on the message itself.
+  private async hasProtectedPersonalInput(client: PostgresClient, room: RoomRow, from: number) {
+    const result = await client.query(
+      `SELECT 1 FROM room_messages
+        WHERE room_id = $1 AND client_id = $2 AND position >= $3 AND message_type = 'text'
+          AND (code_agent_queued_input->>'state' IS NOT NULL
+            OR starts_with(ltrim(content, E' \\t\\r\\n'), $4)
+            OR id IN (
+              SELECT continuation_message_id FROM personal_agent_input_requests WHERE room_id = $1 AND client_id = $2
+              UNION ALL SELECT data->>'taskContinuationMessageId' FROM personal_google_records
+                WHERE client_id = $2 AND kind = 'action' AND data->>'sourceRoomId' = $1
+            )) LIMIT 1`,
+      [room.id, room.personal_agent_owner_id, from, jevActionPrefix],
+    );
+    return result.rows.length > 0;
+  }
+
+  private async personalReplacementTarget(client: PostgresClient, room: RoomRow, change: PersonalAgentHistoryReplacement) {
+    const target = (await client.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} FROM room_messages
+        WHERE room_id = $1 AND id = $2 AND turn_id IS NOT DISTINCT FROM $3`,
+      [room.id, change.messageId, change.turnId ?? null],
+    )).rows[0];
+    if (!target) return null;
+
+    let prompt = target;
+    let cut = Number(target.position) + 1;
+    if (change.kind === 'retry') {
+      if (target.message_type !== 'ai') return null;
+      // A reply may span multiple text segments and tool calls. Keep the
+      // question even when it shares the answer's turn ID.
+      cut = Number(target.position);
+      if (target.turn_id) {
+        const first = await client.query<{ position: string }>(
+          `SELECT min(position) AS position FROM room_messages WHERE room_id = $1 AND turn_id = $2
+            AND message_type IN ('ai', 'tool_call', 'tool_result', 'sandbox_status')`,
+          [room.id, target.turn_id],
+        );
+        cut = Number(first.rows[0].position);
+      }
+      prompt = (await client.query<MessageRow>(
+        `SELECT ${MESSAGE_COLUMNS} FROM room_messages WHERE room_id = $1 AND position < $2
+          AND message_type NOT IN ('media', 'sticker') ORDER BY position DESC LIMIT 1`,
+        [room.id, cut],
+      )).rows[0];
+      if (!prompt || (prompt.turn_id && prompt.turn_id !== target.turn_id)) return null;
+    }
+    const content = (change.kind === 'edit' ? change.content : prompt.content).trim();
+    if (prompt.message_type !== 'text' || prompt.client_id !== room.personal_agent_owner_id
+      || !content || content.startsWith(jevActionPrefix)
+      || await this.hasProtectedPersonalInput(client, room, Number(prompt.position))) return null;
+
+    const images = mapMessage(prompt).codeAgentImageMessageIds;
+    if (images?.length) {
+      const retained = await client.query(
+        `SELECT image.id FROM room_messages image
+          JOIN media_assets asset ON asset.room_id = image.room_id AND asset.message_id = image.id
+          WHERE image.room_id = $1 AND image.client_id = $2 AND image.id = ANY($3::text[])
+            AND image.position < $4 AND image.message_type = 'media' AND asset.kind = 'image'
+            AND asset.byte_size <= $5 AND asset.mime_type = ANY($6::text[])`,
+        [room.id, room.personal_agent_owner_id, images, cut, MAX_TURN_IMAGE_BYTES, TURN_IMAGE_MIME_TYPES],
+      );
+      if (retained.rows.length !== images.length) return null;
+    }
+    return { id: prompt.id, edit: change.kind === 'edit' ? content : null, cut, hasImages: Boolean(images?.length) };
+  }
+
+  private async deleteMessageSuffix(client: PostgresClient, roomId: string, from: number) {
+    // Delete asset rows before the FK clears message_id. Delete objects after commit.
+    const orphaned = await client.query<{ object_key: string }>(
+      `DELETE FROM media_assets
+        WHERE room_id = $1 AND message_id IN (
+          SELECT id FROM room_messages WHERE room_id = $1 AND position >= $2
+        ) RETURNING object_key`,
+      [roomId, from],
+    );
+    await client.query('DELETE FROM room_messages WHERE room_id = $1 AND position >= $2', [roomId, from]);
+    return orphaned.rows.map(row => row.object_key);
+  }
+
   private async truncateMessages(
     roomId: string,
     messageId: string,
@@ -3332,13 +3414,13 @@ export class PostgresStore implements DurableRoomStore {
           const next = await this.personalAgentQueueState(client, room.rows[0]);
           const blocked = { room: mapRoom(room.rows[0]), messages: [], targetFound: true, blocked: true };
           if (room.rows[0].personal_agent_task_control || next.blocked || next.id) return blocked;
-          // Retrying an answer must not replay a choice or remove its receipt.
-          const prompt = mode === 'after' ? target.rows[0] : (await client.query<{content: string}>(
-            `SELECT content FROM room_messages WHERE room_id = $1 AND position < $2
+          const from = mode === 'after' ? position : (await client.query<{ position: string }>(
+            `SELECT position FROM room_messages WHERE room_id = $1 AND position < $2
               AND client_id = $3 AND message_type = 'text' ORDER BY position DESC LIMIT 1`,
             [roomId, position, room.rows[0].personal_agent_owner_id],
-          )).rows[0];
-          if (prompt?.content.trim().startsWith(jevActionPrefix) || edit?.content.trim().startsWith(jevActionPrefix)) return blocked;
+          )).rows[0]?.position;
+          if (from == null || edit?.content.trim().startsWith(jevActionPrefix)
+            || await this.hasProtectedPersonalInput(client, room.rows[0], Number(from))) return blocked;
         }
         const history = assistant ? await this.readChatHistory(
           client, roomId, position, assistant.run.maxContextMessages,
@@ -3367,16 +3449,7 @@ export class PostgresStore implements DurableRoomStore {
         }
 
         const nextPosition = mode === 'before' ? position : position + 1;
-        // Delete assets before the FK clears message_id. Object deletion must wait for commit.
-        const orphaned = await client.query<{ object_key: string }>(
-          `DELETE FROM media_assets
-          WHERE room_id = $1 AND message_id IN (
-            SELECT id FROM room_messages WHERE room_id = $1 AND position >= $2
-          ) RETURNING object_key`,
-          [roomId, nextPosition],
-        );
-        orphanedObjectKeys = orphaned.rows.map(row => row.object_key);
-        await client.query('DELETE FROM room_messages WHERE room_id = $1 AND position >= $2', [roomId, nextPosition]);
+        orphanedObjectKeys = await this.deleteMessageSuffix(client, roomId, nextPosition);
 
         // A replacement must either queue successfully or roll back the entire edit and deletion.
         if (assistant && history) {
@@ -3785,8 +3858,9 @@ export class PostgresStore implements DurableRoomStore {
       throw new Error('Invalid atomic code-agent turn start');
     }
 
+    let orphanedObjectKeys: string[] = [];
     try {
-      return await this.transaction(async client => {
+      const result = await this.transaction(async client => {
         const room = await client.query<RoomRow>(
           `SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1 FOR UPDATE`,
           [input.roomId],
@@ -3798,6 +3872,18 @@ export class PostgresStore implements DurableRoomStore {
           const next = await this.personalAgentQueueState(client, room.rows[0]);
           if (next.blocked || next.id !== (input.queuedMessageId ?? null)) return { outcome: 'busy' as const };
           continuation = next.continuation;
+        }
+
+        const change = input.personalReplacement;
+        let replacement;
+        if (change) {
+          if (!room.rows[0].personal_agent_owner_id || input.personalChoice || input.queuedMessageId) {
+            return { outcome: 'invalid_replacement' as const };
+          }
+          replacement = await this.personalReplacementTarget(client, room.rows[0], change);
+          if (!replacement || (replacement.hasImages && input.turn.backend === 'codex')) {
+            return { outcome: 'invalid_replacement' as const };
+          }
         }
 
         if (input.personalChoice) {
@@ -3855,7 +3941,18 @@ export class PostgresStore implements DurableRoomStore {
         if (!leaseRow) return { outcome: 'busy' as const };
 
         let materializedPrompt: Message | undefined;
-        if (queuedMessage && input.queuedMessageId) {
+        if (replacement) {
+          const saved = await client.query<MessageRow>(
+            `UPDATE room_messages SET turn_id = $3, content = COALESCE($4, content),
+                updated_at = CASE WHEN $4::text IS NULL THEN updated_at ELSE $5 END,
+                ui_payload = CASE WHEN $4::text IS NULL THEN ui_payload END
+              WHERE room_id = $1 AND id = $2 RETURNING ${MESSAGE_COLUMNS}`,
+            [input.roomId, replacement.id, input.turn.id, replacement.edit, input.now],
+          );
+          if (!saved.rows[0]) throw new Error('Missing personal prompt during replacement');
+          materializedPrompt = mapMessage(saved.rows[0]);
+          orphanedObjectKeys = await this.deleteMessageSuffix(client, input.roomId, replacement.cut);
+        } else if (queuedMessage && input.queuedMessageId) {
           const nextPosition = await client.query<{ position: number | string }>(
             `SELECT COALESCE(MAX(position), -1) + 1 AS position
             FROM room_messages
@@ -3952,12 +4049,14 @@ export class PostgresStore implements DurableRoomStore {
         const updatedRoom = await client.query<RoomRow>(
           `UPDATE rooms
           SET code_agent_status = 'running',
+            code_agent_session_id = CASE WHEN $4 THEN NULL ELSE code_agent_session_id END,
+            code_agent_last_turn_id = CASE WHEN $4 THEN NULL ELSE code_agent_last_turn_id END,
             code_agent_workspace_revision_id = COALESCE(code_agent_workspace_revision_id, $3),
             last_activity_at = GREATEST(last_activity_at, $2::timestamptz),
             updated_at = clock_timestamp()
           WHERE id = $1
           RETURNING ${ROOM_COLUMNS}`,
-          [input.roomId, input.now, workspaceParentRevisionId],
+          [input.roomId, input.now, workspaceParentRevisionId, Boolean(replacement)],
         );
         if (!updatedRoom.rows[0]) throw new Error('Failed to mark code-agent room running');
 
@@ -3975,6 +4074,9 @@ export class PostgresStore implements DurableRoomStore {
           ...(choicePrompt ? { choicePrompt } : {}),
         };
       });
+      // Object storage must not hold up the first heartbeat of the new lease.
+      if (orphanedObjectKeys.length) void this.deleteOrphanedMediaObjects(orphanedObjectKeys);
+      return result;
     } catch (error) {
       this.logger.error('Error starting atomic PostgreSQL code-agent turn', {
         error,

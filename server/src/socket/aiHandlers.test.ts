@@ -858,7 +858,8 @@ describe('AI socket handlers', () => {
     await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'answer', newContent: 'overwrite' }, record);
     await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'message-1', newContent: choice }, record);
     await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'choice', newContent: 'normal text' }, record);
-    assert.deepEqual(replies.map(reply => reply.success), [false, false, false, false, false]);
+    await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'message-1', newContent: ' \n ' }, record);
+    assert.deepEqual(replies.map(reply => reply.success), [false, false, false, false, false, false]);
     assert.deepEqual(store.truncateBeforeCalls, []);
     assert.deepEqual(store.editAndTruncateCalls, []);
     assert.deepEqual(io.roomEmits, []);
@@ -1636,24 +1637,57 @@ describe('AI socket handlers', () => {
     });
   }
 
-  it('does not announce or start a personal retry or edit blocked by the room transaction', async () => {
+  it('passes the original personal retry or edit target to the session without changing history at the socket', async () => {
+    const calls: unknown[] = [];
+    const original = [
+      message({ turnId: 'original' }),
+      message({ id: 'answer', messageType: 'ai', clientId: 'ai_assistant', status: 'complete', turnId: 'original' }),
+      message({ id: 'legacy' }),
+    ];
     const { socket, store, io } = createHarness({
       currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
-      codeAgentSessionService: { startTurn: async () => assert.fail('history change was refused') },
+      messages: original,
+      headers: roomtalkOriginHeaders,
+      codeAgentSessionService: {
+        startTurn: async (input, ack) => {
+          calls.push(input);
+          ack(input.personalReplacement?.kind === 'retry'
+            ? { success: true, messageId: 'new-answer' }
+            : { success: false, error: 'Task is paused' });
+        },
+      },
     });
-    store.messages.push(message({ id: 'answer', messageType: 'ai', clientId: 'ai_assistant', status: 'complete' }));
-    const blocked = async () => ({ room: store.rooms[0], messages: store.messages, targetFound: true, blocked: true });
-    store.truncateBeforeMessage = blocked;
-    store.updateMessageAndTruncateAfter = blocked;
-    const replies: any[] = [];
-    await socket.invoke('ask_ai', { roomId: 'room-1', retryForMessageId: 'answer' }, (ack: unknown) => replies.push(ack));
-    await socket.invoke('edit_message_and_ask_ai', { roomId: 'room-1', messageId: 'message-1', newContent: 'other' },
-      (ack: unknown) => replies.push(ack));
-    assert.equal(replies.length, 2);
-    for (const reply of replies) {
-      assert.equal(reply.success, false);
-      assert.match(reply.error, /task/i);
+    const request = {
+      roomId: 'room-1', model: selectedModel.id, maxContextMessages: 0, turnId: 'untrusted',
+      codexModel: 'gpt-6.1-terra', codexReasoningEffort: 'xhigh', codexPermissionMode: 'fullAccess', codexServiceTier: 'priority',
+    };
+    const replies: unknown[] = [];
+    const record = (ack: unknown) => replies.push(ack);
+    await socket.invoke('ask_ai', { ...request, retryForMessageId: 'answer' }, record);
+    await socket.invoke('edit_message_and_ask_ai', { ...request, messageId: 'message-1', expectedTurnId: 'original', newContent: 'other' }, record);
+    await socket.invoke('edit_message_and_ask_ai', { ...request, messageId: 'legacy', expectedTurnId: null, newContent: 'renewed' }, record);
+    for (const expectedTurnId of ['old', null, undefined]) {
+      await socket.invoke('edit_message_and_ask_ai', { ...request, messageId: 'message-1', expectedTurnId, newContent: 'late edit' }, record);
+      assert.deepEqual(replies.pop(), { success: false, error: 'This message has changed. Refresh before editing.' });
     }
+    const turn = {
+      roomId: 'room-1', clientId: 'client-1', selectedModel, maxContextMessages: 0,
+      codexRunSettings: { model: 'gpt-6.1-terra', reasoningEffort: 'xhigh', permissionMode: 'fullAccess', serviceTier: 'priority' },
+      clientOrigin: 'https://room.ruit.me', serverOrigin: 'https://room.ruit.me',
+    };
+    assert.deepEqual(calls, [
+      { ...turn, personalReplacement: { kind: 'retry', messageId: 'answer', turnId: 'original' } },
+      { ...turn, personalReplacement: { kind: 'edit', messageId: 'message-1', turnId: 'original', content: 'other' } },
+      { ...turn, personalReplacement: { kind: 'edit', messageId: 'legacy', content: 'renewed' } },
+    ]);
+    assert.deepEqual(replies, [
+      { success: true, messageId: 'new-answer' },
+      { success: false, error: 'Task is paused' },
+      { success: false, error: 'Task is paused' },
+    ]);
+    assert.deepEqual(store.truncateBeforeCalls, []);
+    assert.deepEqual(store.editAndTruncateCalls, []);
+    assert.deepEqual(store.messages, original);
     assert.deepEqual(io.roomEmits, []);
   });
 

@@ -1909,6 +1909,7 @@ export const requestEditMessageAndAIResponse = (data: {
   roomId: string;
   messageId: string;
   newContent: string;
+  expectedTurnId?: string | null;
   systemPrompt?: string;
   roleName?: string;
   model?: string;

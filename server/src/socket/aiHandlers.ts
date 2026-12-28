@@ -456,6 +456,7 @@ type AIRequestData = {
 type EditMessageAndAskAIData = AIRequestData & {
   messageId: string;
   newContent: string;
+  expectedTurnId?: string | null;
 };
 
 type SendMessageAndAskAIData = AIRequestData & {
@@ -1250,7 +1251,7 @@ export function registerAIHandlers({
     });
   };
 
-  const submittedTurnInput = (data: SendMessageAndAskAIData, clientId: string, promptMessage?: Message): CodeAgentTurnInput => ({
+  const submittedTurnInput = (data: AIRequestData, clientId: string, promptMessage?: Message): CodeAgentTurnInput => ({
     ...buildCodeAgentTurnInput({
       roomId: data.roomId,
       clientId,
@@ -1412,6 +1413,16 @@ export function registerAIHandlers({
         });
         if (!retryAuth.ok) {
           callback?.({ success: false, error: retryAuth.message });
+          return;
+        }
+        if (room.personalAgentOwnerId) {
+          await codeAgentSessionService.startTurn({
+            ...submittedTurnInput(data, clientId),
+            personalReplacement: {
+              kind: 'retry', messageId: retryTarget.id,
+              ...(retryTarget.turnId ? { turnId: retryTarget.turnId } : {}),
+            },
+          }, callback);
           return;
         }
         requestedMode = retryTarget.codeAgentMode as CodeAgentRunnerMode | undefined;
@@ -1685,6 +1696,26 @@ export function registerAIHandlers({
     });
     if (!editAuth.ok) {
       callback?.({ success: false, error: editAuth.message });
+      return;
+    }
+    if (room.personalAgentOwnerId) {
+      if (!data.newContent.trim()) {
+        callback?.({ success: false, error: 'Message content is required' });
+        return;
+      }
+      // The prompt ID survives regeneration. Compare the turn seen when editing
+      // began, then recheck it under the room lock in beginCodeAgentTurn.
+      if (data.expectedTurnId !== (targetMessage.turnId ?? null)) {
+        callback?.({ success: false, error: 'This message has changed. Refresh before editing.' });
+        return;
+      }
+      await codeAgentSessionService.startTurn({
+        ...submittedTurnInput(data, clientId),
+        personalReplacement: {
+          kind: 'edit', messageId: targetMessage.id, content: data.newContent,
+          ...(targetMessage.turnId ? { turnId: targetMessage.turnId } : {}),
+        },
+      }, callback);
       return;
     }
 

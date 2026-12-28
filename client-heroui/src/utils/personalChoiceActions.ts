@@ -167,11 +167,13 @@ export function confirmedJevSelection(
     const item = message as Record<string, unknown>;
     if (item.role === "user") {
       pending = null;
-      if (typeof item.content === "string") {
-        const action = actionFromText(item.content);
-        if (action?.panelId === panelId && panelForAction(messages.slice(0, index), action))
-          pending = action.optionId;
-      }
+      if (item.deliveryStatus === "pending" || item.deliveryStatus === "failed" || typeof item.content !== "string") continue;
+      const action = actionFromText(item.content);
+      if (action?.panelId !== panelId || (item.threadId !== undefined && item.threadId !== action.threadId)
+        || !panelForAction(messages.slice(0, index), action)) continue;
+      // The server binds a validated choice to its new turn before the assistant replies.
+      if (typeof item.turnId === "string" && item.turnId) confirmed = action.optionId;
+      else pending = action.optionId;
     }
     if (
       pending &&

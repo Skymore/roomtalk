@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { createRoomRecord, createUserMessage } from '../services/messageDomain';
+import type { MediaObjectStorage } from '../services/mediaObjectStorage';
+import { getMediaThumbnailObjectKey } from '../services/mediaThumbnail';
 import { PersonalAgentScheduler } from '../services/personalAgentScheduler';
 import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 import type { PersonalGoogleAction, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { encodeJevAction } from '../services/personalChoices/domain';
 import { createPostgresPool } from './postgresPool';
 import { PostgresPool, PostgresStore } from './postgresStore';
+import type { CodeAgentTurnStartInput, PersonalAgentHistoryReplacement } from './store';
 import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
 const url = isolatedPostgresTestUrl();
@@ -128,6 +131,7 @@ describe('personal agent round continuations', { skip: !url }, () => {
     assert.ok(await store.appendMessage(prompt));
     assert.ok(await store.appendMessage(reply));
     return {
+      reply,
       retry: () => store.truncateBeforeMessage(roomId, reply.id),
       edit: (text = 'Edited trip request') => store.updateMessageAndTruncateAfter(roomId, prompt.id, text),
     };
@@ -138,7 +142,7 @@ describe('personal agent round continuations', { skip: !url }, () => {
     it('preserves history on retry and edit while blocked by ' + state, async () => {
       const source = await round(['unanswered', 'answered', 'summary'].includes(state) ? ['City?'] : [], 'side', state === 'answered');
       const { roomId, turn } = source;
-      const { retry, edit } = await history(roomId, turn.id);
+      const { retry, edit, reply } = await history(roomId, turn.id);
       if (state === 'answered' || state === 'summary') {
         await source.answer(0, 'Seattle');
         if (state === 'answered') await source.complete();
@@ -150,6 +154,9 @@ describe('personal agent round continuations', { skip: !url }, () => {
 
       const before = await source.messages(), head = await store.readRoomEventHead(roomId);
       const results = [await retry(), await edit()];
+      const replacement = await store.beginCodeAgentTurn({ ...turnInput(roomId),
+        personalReplacement: { kind: 'retry', messageId: reply.id, turnId: turn.id } });
+      assert.equal(replacement.outcome, 'busy');
       assert.deepEqual(await source.messages(), before);
       assert.equal(await store.readRoomEventHead(roomId), head);
       for (const result of results) {
@@ -301,13 +308,167 @@ describe('personal agent round continuations', { skip: !url }, () => {
     }
   });
 
-  function begin(roomId: string, queuedMessageId?: string, turnId: string = randomUUID()) {
+  function turnInput(roomId: string, queuedMessageId?: string, turnId: string = randomUUID()): CodeAgentTurnStartInput {
     const now = new Date().toISOString();
     const placeholder = { id: randomUUID(), roomId, turnId, clientId: 'ai_assistant', timestamp: now, content: '',
       messageType: 'ai' as const, status: 'streaming' as const, aiStreamOwnerId: 'worker', aiStreamFence: 0 };
-    return store.beginCodeAgentTurn({ roomId, queuedMessageId, ownerId: 'worker', now, leaseTtlMs: 60000, placeholder,
-      turn: { id: turnId, roomId, status: 'running', startedAt: now, updatedAt: now, backend: 'codex-app-server', assistantName: 'Agent' } });
+    return { roomId, queuedMessageId, ownerId: 'worker', now, leaseTtlMs: 60000, placeholder,
+      turn: { id: turnId, roomId, status: 'running', startedAt: now, updatedAt: now, backend: 'codex-app-server', assistantName: 'Agent' } };
   }
+
+  function begin(roomId: string, queuedMessageId?: string, turnId?: string) {
+    return store.beginCodeAgentTurn(turnInput(roomId, queuedMessageId, turnId));
+  }
+
+  async function replacementHistory() {
+    const { roomId, turn: { id: turnId }, messages, review } = await round();
+    await pool.query("UPDATE rooms SET code_agent_session_id='old-session', code_agent_last_turn_id='old-turn' WHERE id=$1", [roomId]);
+    await history(roomId);
+    const image = async () => {
+      const photo = createUserMessage({ roomId, id: randomUUID(), clientId: owner, content: randomUUID() });
+      assert.ok(await store.appendMediaMessageWithAsset(photo, { id: photo.content, roomId, messageId: photo.id,
+        objectKey: photo.id, kind: 'image', byteSize: 7, mimeType: 'image/png', uploadedByClientId: owner, createdAt: photo.timestamp }));
+      return photo.id;
+    };
+    const photo = await image();
+    const prompt = { ...createUserMessage({ roomId, clientId: owner, id: randomUUID(), content: 'Plan a trip',
+      clientMessageId: randomUUID() }), turnId, codeAgentImageMessageIds: [photo] };
+    assert.ok(await store.appendMessage(prompt));
+    const first = { roomId, clientId: 'ai_assistant', id: randomUUID(), messageType: 'ai' as const,
+      turnId, timestamp: prompt.timestamp, status: 'complete' as const, content: 'Looking up options' };
+    const last = { ...first, id: randomUUID(), content: 'Original reply' };
+    assert.ok(await store.appendMessage(first));
+    for (const messageType of ['tool_call', 'tool_result'] as const) {
+      assert.ok(await store.appendMessage({ ...first, id: randomUUID(), messageType, toolName: 'search', toolCallId: 'lookup' }));
+    }
+    assert.ok(await store.appendMessage(last));
+    const tail = await image();
+    const snapshot = async () => ({
+      room: await store.getRoomById(roomId), rows: await messages(), head: await store.readRoomEventHead(roomId),
+      turns: await store.readRoomAgentTurns(roomId), leased: await store.hasActiveCodeAgentRoomLease(roomId, new Date().toISOString()),
+      photo: await store.getMediaAssetByMessageId(photo), tail: await store.getMediaAssetByMessageId(tail),
+    });
+    const reject = async (...attempts: PersonalAgentHistoryReplacement[]) => {
+      const before = await snapshot();
+      for (const personalReplacement of attempts) {
+        const result = await store.beginCodeAgentTurn({ ...turnInput(roomId), personalReplacement });
+        assert.equal(result.outcome, 'invalid_replacement', JSON.stringify(personalReplacement));
+      }
+      assert.deepEqual(await snapshot(), before);
+    };
+    const retry = { kind: 'retry' as const, messageId: last.id, turnId };
+    const edit = { kind: 'edit' as const, messageId: prompt.id, turnId, content: 'Revised trip' };
+    return { roomId, prompt, first, photo, tail, messages, snapshot, retry, edit, reject, review };
+  }
+
+  for (const target of ['first', 'last', 'edit'] as const) {
+    it('atomically replaces all answer segments and tools from ' + target, async () => {
+      const { roomId, prompt, first, photo, tail, messages, snapshot, retry, edit } = await replacementHistory();
+      const removed: string[] = [];
+      const writer = new PostgresStore(pool, logger as any, {
+        async deleteMediaObject(key: string) { removed.push(key); },
+      } as MediaObjectStorage);
+      const personalReplacement = target === 'edit' ? edit : target === 'first' ? { ...retry, messageId: first.id } : retry;
+      const request = { ...turnInput(roomId), personalReplacement };
+      const before = await snapshot();
+      assert.equal(before.room?.codeAgentSessionId, 'old-session');
+      assert.equal(before.room.codeAgentLastTurnId, 'old-turn');
+      await assert.rejects(writer.beginCodeAgentTurn({ ...request, placeholder: { ...request.placeholder, id: prompt.id } }),
+        { code: '23505', constraint: 'room_messages_pkey' });
+      assert.deepEqual(await snapshot(), before);
+      assert.deepEqual(removed, []);
+
+      const result = await writer.beginCodeAgentTurn(request);
+      assert.equal(result.outcome, 'started');
+      assert.equal(result.lease.fence, 1);
+      assert.equal(result.room.codeAgentSessionId, undefined);
+      assert.equal(result.room.codeAgentLastTurnId, undefined);
+      const rows = await messages();
+      assert.deepEqual(rows.slice(0, 3), before.rows.slice(0, 3));
+      assert.deepEqual(rows.slice(3).map(row => row.id), [prompt.id, request.placeholder.id]);
+      assert.deepEqual(result.materializedPrompt, rows[3]);
+      assert.equal(rows[3].turnId, request.turn.id);
+      assert.equal(rows[3].content, target === 'edit' ? edit.content : prompt.content);
+      assert.equal(rows[3].clientMessageId, prompt.clientMessageId);
+      assert.deepEqual(rows[3].codeAgentImageMessageIds, [photo]);
+      assert.ok(await store.getMediaAssetByMessageId(photo));
+      assert.equal(await store.getMediaAssetByMessageId(tail), null);
+      assert.deepEqual(removed, [tail, getMediaThumbnailObjectKey(tail)]);
+    });
+  }
+
+  it('rejects stale targets, blank edits and retries missing their own prompt', async () => {
+    const { roomId, edit, retry, reject } = await replacementHistory();
+    await reject({ ...edit, turnId: randomUUID() }, { ...retry, turnId: undefined }, { ...retry, messageId: randomUUID() },
+      { ...edit, content: '   ' }, { ...edit, content: choice }, { ...retry, messageId: edit.messageId });
+    assert.ok((await store.deleteMessageById(roomId, edit.messageId))?.deleted);
+    await reject(retry);
+  });
+
+  it('binds a legacy prompt to its replacement without editing its text or timestamps', async () => {
+    const { roomId, turn, messages } = await round();
+    const { reply } = await history(roomId, turn.id, '  Indented request\n');
+    const [original] = await messages();
+    const request = turnInput(roomId);
+    const result = await store.beginCodeAgentTurn({ ...request,
+      personalReplacement: { kind: 'retry', messageId: reply.id, turnId: turn.id } });
+    assert.equal(result.outcome, 'started');
+    assert.deepEqual(result.materializedPrompt, { ...original, turnId: request.turn.id });
+  });
+
+  it('refuses a missing, foreign or discarded prompt image', async () => {
+    const { edit, retry, photo, tail, reject } = await replacementHistory();
+    await pool.query("UPDATE room_messages SET client_id='other' WHERE id=$1", [photo]);
+    await reject(retry, edit);
+    for (const imageId of [randomUUID(), tail]) {
+      await pool.query('UPDATE room_messages SET code_agent_image_message_ids=$2::jsonb WHERE id=$1',
+        [edit.messageId, JSON.stringify([imageId])]);
+      await reject(retry, edit);
+    }
+  });
+
+  const fiveMiB = 5 * 1024 * 1024;
+  for (const [mime, bytes] of [['image/png', fiveMiB + 1], ['image/x-livp', fiveMiB]] as const) {
+    it(`preserves history when the runner cannot use ${mime} at ${bytes} bytes`, async () => {
+      const { roomId, photo, retry, edit, reject } = await replacementHistory();
+      const setImage = (type: string, size: number) => pool.query(
+        'UPDATE media_assets SET mime_type=$2, byte_size=$3 WHERE message_id=$1', [photo, type, size]);
+      await setImage(mime, bytes);
+      await reject(retry, edit);
+      await setImage('image/png', fiveMiB);
+      const result = await store.beginCodeAgentTurn({ ...turnInput(roomId), personalReplacement: retry });
+      assert.equal(result.outcome, 'started');
+      assert.deepEqual(result.materializedPrompt?.codeAgentImageMessageIds, [photo]);
+    });
+  }
+
+  for (const protectedInput of ['choice', 'summary', 'legacy summary']) {
+    it('never replaces history across a later ' + protectedInput, async () => {
+      const { roomId, edit, retry, reject, review } = await replacementHistory();
+      const later = scheduler().createQueuedMessage(owner, roomId, protectedInput === 'choice' ? choice : 'Summary');
+      const turnId = randomUUID();
+      assert.ok(await store.appendMessage({ ...later, turnId, codeAgentQueuedInput: protectedInput === 'summary'
+        ? { ...later.codeAgentQueuedInput!, state: 'started', turnId, personalAgentContinuation: true } : undefined }));
+      if (protectedInput === 'legacy summary') await review('succeeded', { taskContinuationMessageId: later.id });
+      await reject(retry, edit, { ...edit, messageId: later.id, turnId });
+    });
+  }
+
+  it('only starts one replacement when two devices edit the same prompt', async () => {
+    const { roomId, edit, messages } = await replacementHistory();
+    const attempt = () => store.beginCodeAgentTurn({ ...turnInput(roomId), personalReplacement: edit });
+    const results = await Promise.all([attempt(), attempt()]);
+    assert.deepEqual(results.map(result => result.outcome).sort(), ['busy', 'started']);
+    const winner = results.find(result => result.outcome === 'started')!;
+    const { lease, placeholder } = winner;
+    assert.deepEqual((await messages()).slice(3).map(row => row.turnId), [lease.turnId, lease.turnId]);
+    assert.equal((await store.finishCodeAgentTurn({ claim: lease, outcome: 'complete', completedAt: new Date().toISOString(),
+      finalMessageId: placeholder.id, expectedMessageOwnership: { ownerId: lease.ownerId, fence: 0 },
+      message: { ...placeholder, content: 'Done', status: 'complete' } })).outcome, 'applied');
+    await store.releaseCodeAgentRoomLease(roomId, lease.turnId, lease.ownerId, lease.fence);
+    assert.equal((await attempt()).outcome, 'invalid_replacement');
+    assert.equal((await messages()).at(-1)?.content, 'Done');
+  });
 
   async function start(roomId: string, queuedMessageId?: string, turnId?: string) {
     const started = await begin(roomId, queuedMessageId, turnId);

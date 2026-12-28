@@ -1440,7 +1440,7 @@ export const MessagePage: React.FC = () => {
         return <PersonalAgentView
           selectedRoomId={personalChatId}
           conversationSelection={personalChatSelection}
-          conversation={currentRoom?.personalAgentOwnerId && personalChatId === currentRoom.id ? ((openThreads,openComputer,openWorkspace) => <PersonalAgentConversation key={currentRoom.id}
+          conversation={currentRoom?.personalAgentOwnerId && personalChatId === currentRoom.id ? ((openThreads,openComputer,openWorkspace,active) => <PersonalAgentConversation key={currentRoom.id} active={active}
           room={currentRoom} clientId={clientId} username={username} roomPermissions={roomPermissions}
           isRoomSessionReady={isCurrentRoomSessionReady} canUseRetainedRoomAccess={canUseRetainedRoomAccess}
           ensureRoomSessionReady={ensureRoomSessionReadyForOperation} messageSyncRequestId={roomSession.messageSyncRequestId}

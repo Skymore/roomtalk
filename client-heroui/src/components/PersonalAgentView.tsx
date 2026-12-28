@@ -27,7 +27,7 @@ import type { Room } from '../utils/types';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
 interface PersonalAgentViewProps {
-  conversation?: (openThreads:()=>void,openComputer:(tab?:'Desktop')=>void,openWorkspace:PersonalWorkspaceOpener)=>React.ReactNode;
+  conversation?: (openThreads:()=>void,openComputer:(tab?:'Desktop')=>void,openWorkspace:PersonalWorkspaceOpener,active:boolean)=>React.ReactNode;
   selectedRoomId?:string|null;
   conversationSelection?: number;
   clientId: string;
@@ -170,6 +170,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const mainRoom = rooms.find(room => room.id === snapshot?.profile.mainRoomId);
   React.useEffect(()=>{if(mainRoom && !selectedRoomId && !selectingMain.current){selectingMain.current=true;(onMainRoomSelect || onRoomSelect)(mainRoom);}},[mainRoom,selectedRoomId,onMainRoomSelect,onRoomSelect]);
   const activeTask=rooms.find(room=>room.personalAgentTaskStatus==='waiting_input' || room.personalAgentTaskStatus==='waiting_review') || rooms.find(room=>room.personalAgentTaskStatus==='running');
+  const questionRoomId = activeTask?.personalAgentTaskStatus === 'waiting_input' ? activeTask.id : undefined;
   const agentStatus=activeTask?activeTask.personalAgentTaskStatus==='waiting_review'?t('personalSourceReadyReview',{title:activeTask.name}):activeTask.personalAgentTaskStatus==='waiting_input'?t('personalSourceNeedsInput',{title:activeTask.name}):activeTask.personalAgentTaskPlan?.find(step=>step.status==='in_progress')?.step || t('personalAgentThinking'):rooms.some(room=>room.personalAgentTaskStatus==='queued' && room.personalAgentTaskKind)?t('personalSourcePickingUp'):null;
 
   const isConnected = connection?.status === 'connected';
@@ -221,7 +222,10 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           <Button isIconOnly variant="light" className="size-11" aria-label={t('personalAgentConversations')} onPress={()=>setThreadsOpen(true)}>
             <Menu size={20} aria-hidden="true"/>
           </Button>
-          <button type="button" className="flex h-12 min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left" onClick={()=>setTab('activity')} aria-label={t('personalSourceOpenActivity',{name:snapshot.profile.name})}>
+          <button type="button" className="flex h-12 min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left"
+            onClick={()=>questionRoomId ? setTaskId(questionRoomId) : setTab('activity')}
+            aria-haspopup={questionRoomId ? 'dialog' : undefined}
+            aria-label={questionRoomId && agentStatus ? agentStatus : t('personalSourceOpenActivity',{name:snapshot.profile.name})}>
             <AgentAvatar color={snapshot.profile.avatar} className="size-9 shrink-0"/>
             <span className="min-w-0">
               <span className="block truncate text-base font-semibold">{snapshot.profile.name}</span>
@@ -242,11 +246,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
             </Button>}
           <h2 className="text-[23px] font-semibold leading-tight [overflow-wrap:anywhere]">{t(tab==='activity'?'personalAgentActivity':tab==='ideas'?'personalAgentIdeas':tab==='goals'?'personalAgentGoals':tab==='apps'?'personalAgentApps':tab==='mail'?'personalGoogleMail':tab==='calendar'?'personalGoogleCalendar':tab==='files'?'personalAgentFiles':tab==='tracking'?'personalAgentTracking':'personalAgentPersonalityMemory')}</h2>
         </div>}
-        {conversation && tab === 'chats' ? <div className="h-full min-h-0">{conversation(()=>setThreadsOpen(true),tab=>{setComputerTab(tab);setComputerOpen(true);},(target,detail)=>{
+        {conversation && <div key={selectedRoomId} hidden={tab!=='chats'} className="h-full min-h-0">{conversation(()=>setThreadsOpen(true),tab=>{setComputerTab(tab);setComputerOpen(true);},(target,detail)=>{
           setInitialMail(target==='mail' && typeof detail!=='string' ? detail : undefined);
           setMemoryId(target==='memory' && typeof detail==='string' ? detail : undefined);
           setTab(target);
-        })}</div> : <div className="space-y-5">
+        },tab==='chats')}</div>}
+        {(!conversation || tab!=='chats') && <div className="space-y-5">
         {tab === 'apps' && <section className="space-y-5">
           <Input variant="bordered" aria-label={t('personalAgentSearchApps')} placeholder={t('personalAgentSearchApps')}
             startContent={<Search className="shrink-0 text-default-500" size={17} aria-hidden="true"/>} value={appSearch} onValueChange={setAppSearch}/>

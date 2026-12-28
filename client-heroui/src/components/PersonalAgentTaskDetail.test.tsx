@@ -457,6 +457,17 @@ describe('OpenMuse task detail layout',()=>{
     expect(approve.closest('article')?.textContent).toContain('Email today');
     expect(screen.getByText('personalGoogleAction_executing')).toBeTruthy();
   });
+  it('shows a pending question once when the timeline only repeats its status',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.requests=[{id:'question',roomId:'task',turnId:'run',question:'Departure city',fields:[],createdAt:now}];
+    data.messages=[];
+    data.hasMore=false;
+    api.readPersonalAgentTask.mockResolvedValue(data);open();await screen.findByText('Departure city');
+    expect(screen.getByText('personalTaskWaitingInput')).toBeTruthy();
+    expect(screen.queryByTestId('personal-task-timeline')).toBeNull();
+    expect(screen.getByRole('button',{name:'personalTaskContinue'})).toBeTruthy();
+  });
   it('does not present a request for missing information as a completed outcome',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='waiting_input';data.messages.at(-1)!.content='Which departure city should I use?';
     data.requests=[{id:'question',roomId:'task',turnId:'run',question:'Departure city',fields:[],createdAt:now}];

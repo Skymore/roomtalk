@@ -17,6 +17,7 @@ import { acknowledgeTextDraft, useRoomTextDraft } from '../hooks/useRoomTextDraf
 import { sameDelivery } from '../utils/messageState';
 
 export const PersonalAgentConversation: React.FC<{
+  active?: boolean;
   room: Room; clientId: string; username: string; roomPermissions: RoomPermissions | null;
   isRoomSessionReady: boolean; canUseRetainedRoomAccess: boolean; ensureRoomSessionReady: EnsureRoomSessionReady;
   messageSyncRequestId?: number; onRoomUpdated: (room: Room) => void; onRoomDeleted: (roomId: string) => void;
@@ -40,12 +41,18 @@ export const PersonalAgentConversation: React.FC<{
   const running = room.codeAgentStatus === 'running';
   const canSend = props.canUseRetainedRoomAccess && Boolean(props.roomPermissions?.canPost && props.roomPermissions?.canUseCodeAgent);
   const failedChoice = React.useRef<{content:string;id:string}>();
+  // Keep only unresolved sends in this conversation while other tabs unmount its message list.
+  const outbox = React.useRef(new Map<string, Message>());
   const pending = React.useRef<{message:Message; resolve:(message:Message)=>void}>();
   const onDelivery = React.useCallback((messages: Message[]) => {
-    const waiting = pending.current;
-    if (!waiting) return;
-    const saved = messages.find(message => sameDelivery(waiting.message, message));
-    if (saved) waiting.resolve(saved);
+    if (!outbox.current.size) return;
+    for (const saved of messages) {
+      const id = saved.clientMessageId;
+      const local = id && outbox.current.get(id);
+      if (!local || !sameDelivery(local, saved)) continue;
+      outbox.current.delete(id);
+      if (pending.current?.message.clientMessageId === id) pending.current.resolve(saved);
+    }
   }, []);
 
   const deliver = async (message:Message, retry = false) => {
@@ -54,7 +61,9 @@ export const PersonalAgentConversation: React.FC<{
     // An event can confirm the same delivery before the socket ACK or its timeout.
     const received = new Promise<Message>(resolve => { pending.current = {message, resolve}; });
     setSending(true);
-    list.current?.addOptimisticMessage({...message, deliveryStatus:'pending', deliveryError:undefined}, retry);
+    const sendingMessage: Message = {...message, deliveryStatus:'pending', deliveryError:undefined};
+    outbox.current.set(id, sendingMessage);
+    list.current?.addOptimisticMessage(sendingMessage, retry);
     const submit = async () => {
       await ensureRoomSessionReady(room.id);
       if (!mounted.current || pending.current?.message !== message) return;
@@ -71,6 +80,7 @@ export const PersonalAgentConversation: React.FC<{
       if (!saved) return;
       // A replay can retain the accepted turn after its AI placeholder is gone.
       if (!sameDelivery(message, saved)) throw new Error(t('errorSendingMessage'));
+      outbox.current.delete(id);
       acknowledgeTextDraft(clientId, room.id, [saved]);
       list.current?.replaceOptimisticMessage(id, saved);
       list.current?.scrollToBottom();
@@ -80,6 +90,7 @@ export const PersonalAgentConversation: React.FC<{
         : code === 'PERSONAL_TASK_CANCELLED' ? 'personalSendCancelled'
         : code === 'PERSONAL_TASK_ERROR' ? 'personalSendFailed' : undefined;
       const error = !key && failure instanceof Error ? failure : new Error(t(key ?? 'errorSendingMessage'));
+      outbox.current.set(id, {...message, deliveryStatus:'failed', deliveryError:error.message});
       list.current?.markOptimisticMessageFailed(id, error.message);
       if (choice) throw error;
     } finally {
@@ -153,11 +164,12 @@ export const PersonalAgentConversation: React.FC<{
   return <section className="flex h-full min-h-0 w-full flex-col bg-background" data-testid="personal-agent-conversation">
     {room.personalAgentThreadKind!=='main' && <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-divider"><p className="min-w-0 flex-1 truncate text-sm font-medium">{room.name}</p><Button isIconOnly size="sm" variant="light" className="size-11" aria-label={t('personalTaskDetail')} onPress={()=>setTaskOpen(true)}><ListChecks/></Button></header>}
     <div className="relative flex min-h-0 flex-1 flex-col pt-4">
-      <MessageList key={room.id} ref={list} roomId={room.id} room={room} currentRoom={room} presentation="personal-agent" onSendPersonalChoice={sendChoice} onSendPersonalPrompt={canSend && !sending && !running ? content=>void sendChoice(content).catch(error=>showError(error.message)) : undefined} onOpenPersonalWorkspace={props.onOpenWorkspace} onRetryPersonalMessage={retry} onPersonalDelivery={onDelivery} onOpenPersonalComputer={()=>props.onComputer('Desktop')}
+      {props.active !== false && <MessageList key={room.id} ref={list} roomId={room.id} room={room} currentRoom={room} presentation="personal-agent" onSendPersonalChoice={sendChoice} onSendPersonalPrompt={canSend && !sending && !running ? content=>void sendChoice(content).catch(error=>showError(error.message)) : undefined} onOpenPersonalWorkspace={props.onOpenWorkspace} onRetryPersonalMessage={retry} onPersonalDelivery={onDelivery} onOpenPersonalComputer={()=>props.onComputer('Desktop')}
+        initialPersonalDeliveries={Array.from(outbox.current.values())}
         onOpenPersonalTask={room.personalAgentThreadKind==='main' ? ()=>setTaskOpen(true) : undefined}
         roomPermissions={props.roomPermissions} isRoomSessionReady={props.isRoomSessionReady} canUseRetainedRoomAccess={props.canUseRetainedRoomAccess}
         ensureRoomSessionReady={ensureRoomSessionReady} messageSyncRequestId={props.messageSyncRequestId} onRoomUpdated={props.onRoomUpdated}
-        onRoomDeleted={props.onRoomDeleted} onRoomAccessDenied={props.onRoomAccessDenied} onOpenWorkspaceFile={path => void openFile(path)} />
+        onRoomDeleted={props.onRoomDeleted} onRoomAccessDenied={props.onRoomAccessDenied} onOpenWorkspaceFile={path => void openFile(path)} />}
     </div>
     <div className="mx-auto w-full max-w-3xl shrink-0 pb-1.5 pt-2">
       {attachments.length > 0 && <div className="mb-2 flex max-h-24 flex-wrap gap-2 overflow-y-auto">{attachments.map(item => <span key={item.id} className="flex max-w-full items-center rounded-lg bg-default-100 pl-3 text-xs"><span className="truncate">{item.mediaAsset?.filename || t('attachment')}</span><button type="button" className="grid size-10 shrink-0 place-items-center" aria-label={t('remove')} onClick={() => setAttachments(previous => previous.filter(entry => entry.id !== item.id))}><X size={16} /></button></span>)}</div>}

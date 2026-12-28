@@ -897,7 +897,7 @@ test('imports a real fillable PDF and downloads a distinct saved copy on mobile'
   await openPersonalAgent(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await openFiles(page);
-  await page.locator('input[type="file"]').setInputFiles({ name: 'real-form.pdf', mimeType: 'application/pdf', buffer: original });
+  await page.getByLabel('Import PDF', { exact: true }).setInputFiles({ name: 'real-form.pdf', mimeType: 'application/pdf', buffer: original });
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('Full name', { exact: true })).toBeVisible();
   await dialog.getByLabel('Full name', { exact: true }).fill('Actual PDF User');
@@ -1605,6 +1605,18 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await expect(remove).toBeEnabled();
   expect(await readTask()).toMatchObject({ room: { personalAgentTaskStatus: 'waiting_input' }, turns: [{ id: turnId }] });
   await editor.fill('Keep this draft');
+  const insideDialog = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog]') &&
+    !document.activeElement?.closest('[aria-hidden=true]')));
+  const status = page.getByRole('button', { name: /^Needs your input · / });
+  await expect(status).toHaveAttribute('aria-haspopup', 'dialog');
+  await status.press('Enter');
+  await expect(page.getByRole('heading', { name: question, exact: true })).toBeVisible();
+  await expect.poll(insideDialog).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(status).toBeFocused();
+  await expect(editor).toHaveText('Keep this draft');
+  await expect(removeLater).toBeEnabled();
   const bell = page.getByRole('button', { name: 'Updates for you', exact: true });
   await bell.click();
   const item = page.getByTestId('personal-pending-item').filter({ hasText: question });
@@ -1619,8 +1631,6 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await page.getByRole('button', { name: 'Continue task', exact: true }).press('Enter');
   await expect.poll(async () => (await (await request.get(`${root}/pending`, { headers })).json()).total).toBe(0);
   await expect(page.getByRole('heading', { name: question, exact: true })).toHaveCount(0);
-  const insideDialog = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog]') &&
-    !document.activeElement?.closest('[aria-hidden=true]')));
   await expect.poll(insideDialog).toBe(true);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeVisible();

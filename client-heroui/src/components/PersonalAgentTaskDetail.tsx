@@ -296,6 +296,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     if (entries) entries.push(message);
     else timeline.set(message.turnId, [message]);
   }
+  const onlyWaitingStatus = status === 'waiting_input' && detail?.turns.length === 1 && !detail.hasMore && !timeline.size;
   const cancelled=status==='cancelled',paused=status==='paused';
   const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
     if (busy || (action === 'retry' && !detail?.canRetry)) return;
@@ -387,12 +388,12 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
       <PersonalAgentTaskArtifacts clientId={clientId} detail={detail} turnId={selected?.turnId}/>}
     {detail && status && <>
       {sources.length>0 && <section className="space-y-3.5" data-testid="personal-task-sources"><h3 className="text-sm font-semibold">{t('personalTaskSources')}</h3>{sources.map(source=><div key={source.url} className="space-y-1 border-l-2 border-secondary pl-3"><p className="break-words text-xs font-semibold">{source.title || source.url}</p>{source.excerpt && <p className="whitespace-pre-wrap break-words text-xs text-default-500">{source.excerpt}</p>}<a href={source.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center rounded-full bg-content2 px-4 py-2 text-xs font-semibold">{t('personalTaskOpenSource')}</a></div>)}</section>}
-      <section className="space-y-4" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
+      {!onlyWaitingStatus && <section className="space-y-4" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
         {oldest && <Button size="sm" variant="light" isLoading={!!before} onPress={()=>setBefore(oldest)}>{t('personalTaskMoreHistory')}</Button>}
         {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3.5"><div className="text-xs text-default-500"><time>{new Date(turn.startedAt).toLocaleString()}</time> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</div>
           {timeline.get(turn.id)?.map(message=><p key={message.id} className="whitespace-pre-wrap break-words text-sm text-default-500">{message.content}</p>)}
         </article>)}
         {!detail.turns.length && <p className="text-sm text-default-500">{t('personalTaskTimelineEmpty')}</p>}
-      </section></>}
+      </section>}</>}
   </div></ModalBody></ModalContent></Modal>{review && <PersonalAgentGoogleReview clientId={clientId} actionId={review.id} onClose={()=>setReview(undefined)} onDone={()=>void load()}/>}</>;
 };

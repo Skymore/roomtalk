@@ -161,7 +161,7 @@ test("the transcript shows the trusted option label instead of the action payloa
   assert.equal(displayJevUserMessage(action, []), "Choice unavailable");
 });
 
-test("a replayed choice is confirmed only after a server continuation", () => {
+test("a legacy choice without a turn still waits for a server continuation", () => {
   const action = selectionText(panel, "explore");
   const history = [
     { role: "assistant", toolCalls: [{ id: "tool-1", name: "present_choices" }] },
@@ -176,6 +176,32 @@ test("a replayed choice is confirmed only after a server continuation", () => {
     ),
     "explore",
   );
+});
+
+test("a turn-bound selection needs the original tool receipt, thread, version and option", () => {
+  const call = { role: "assistant", toolCalls: [{ id: "ask", name: "present_choices" }] };
+  const result = { role: "tool", toolCallId: "ask", content: { panel } };
+  const saved = { role: "user", threadId: panel.threadId, turnId: "answer", content: selectionText(panel, "explore") };
+  const selected = (...rows: unknown[]) => confirmedJevSelection(rows, panel.id);
+  assert.equal(selected(call, result, saved), "explore");
+  assert.equal(selected(call, result, { ...saved, deliveryStatus: "sent" }), "explore");
+  assert.equal(selected(result, saved), null);
+  assert.equal(selected(call, { ...result, toolCallId: "other" }, saved), null);
+  assert.equal(selected(call, result, { ...saved, threadId: "other" }), null);
+  assert.equal(selected(call, result, { ...saved, content: selectionText({ ...panel, candidateSetVersion: 2 }, "explore") }), null);
+  assert.equal(selected(call, result, { ...saved, content: saved.content.replace("explore", "other") }), null);
+});
+
+test("a pending or failed choice cannot be confirmed by unrelated later assistant text", () => {
+  for (const deliveryStatus of ["pending", "failed"]) {
+    const history = [
+      { role: "assistant", toolCalls: [{ id: "ask", name: "present_choices" }] },
+      { role: "tool", toolCallId: "ask", content: { panel } },
+      { role: "user", content: selectionText(panel, "explore"), deliveryStatus, turnId: "answer" },
+      { role: "assistant", content: "Another update." },
+    ];
+    assert.equal(confirmedJevSelection(history, panel.id), null);
+  }
 });
 
 /*

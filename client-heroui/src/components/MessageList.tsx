@@ -27,6 +27,7 @@ import {
   editMessageContent,
   getMessageById,
   markOptimisticMessageFailed,
+  mergeLocalDeliveries,
   replaceMessage,
   replaceOptimisticMessage,
   sameDelivery,
@@ -57,6 +58,33 @@ const AI_COMPLETION_ANNOUNCEMENT_MAX_CHARACTERS = 160;
 const ignoreReply = () => {};
 
 const EMPTY_PERSONAL_CHOICE_MESSAGES:Message[]=[];
+
+function PersonalQueuedText({text}: {text: string}) {
+  const preview = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  React.useLayoutEffect(() => {
+    const node = preview.current;
+    if (!node) return;
+    if (expanded) {
+      node.scrollIntoView({ block: 'end', inline: 'nearest' });
+      return;
+    }
+    const measure = () => setClipped(node.scrollHeight > node.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [clipped, expanded, text]);
+  const content = <span ref={preview} className={expanded ? 'block' : 'line-clamp-2'}>{text}</span>;
+  return <div className="min-w-0 flex-1 whitespace-pre-wrap text-sm text-default-600 [overflow-wrap:anywhere]">
+    {clipped ? <button type="button" className="flex min-h-11 w-full items-center justify-between gap-1 text-left"
+      aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {content}<ChevronDown size={16} aria-hidden="true" className={expanded ? 'shrink-0 rotate-180' : 'shrink-0'}/>
+    </button> : content}
+  </div>;
+}
 
 type MessageTimelineItem =
   | { kind: 'message'; message: Message }
@@ -164,6 +192,7 @@ interface MessageListProps {
   onOpenPersonalComputer?:()=>void;
   onOpenPersonalTask?:()=>void;
   onPersonalDelivery?: (messages: Message[]) => void;
+  initialPersonalDeliveries?: Message[];
   onSendPersonalChoice?:PersonalChoiceSender;
   onOpenPersonalWorkspace?:PersonalWorkspaceOpener;
   onRetryPersonalMessage?:(message:Message)=>void;
@@ -222,6 +251,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   onOpenPersonalComputer,
   onOpenPersonalTask,
   onPersonalDelivery,
+  initialPersonalDeliveries,
   onSendPersonalChoice,
   onOpenPersonalWorkspace,
   onRetryPersonalMessage,
@@ -250,7 +280,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   // parent so these run per room).
   const [liveMessages, updateMessages] = useState<Message[]>(() => {
     const cached = readMemoryRoomMessageWindow(roomId);
-    return cached ? sortMessages(cached.messages.filter(msg => msg.roomId === roomId)) : [];
+    const rows = cached ? sortMessages(cached.messages.filter(msg => msg.roomId === roomId)) : [];
+    return initialPersonalDeliveries?.length ? mergeLocalDeliveries(roomId, rows, initialPersonalDeliveries) : rows;
   });
   const [liveTurns, setAgentTurns] = useState<RoomAgentTurn[]>(() => (
     readMemoryRoomMessageWindow(roomId)?.turns || []
@@ -1012,12 +1043,13 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
         roomId,
         messageId,
         newContent,
+        ...((codeAgentRoom || room)?.personalAgentOwnerId ? { expectedTurnId: messageToEdit?.turnId ?? null } : {}),
         ...getAIRequestSettingsForRoom(),
       });
     } catch (error) {
       notifyActionError(t('errorEditingMessage', { error: error instanceof Error ? error.message : t('unknownError') }));
     }
-  }, [ensureRoomOperationReady, roomId, getAIRequestSettingsForRoom, notifyActionError, t]);
+  }, [ensureRoomOperationReady, roomId, codeAgentRoom, room, messageToEdit, getAIRequestSettingsForRoom, notifyActionError, t]);
 
   const handleConfirmDelete = useCallback(async () => {
     if (!retainedRoomAccessRef.current || !messageToDelete) return;
@@ -1589,8 +1621,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
                 const text = message.content.startsWith(jevActionPrefix)
                   ? displayJevUserMessage(message.content, personalChoiceTranscript(personalChoiceMessages)) : message.content;
                 return <div key={message.id} className="flex items-center gap-2" data-testid="personal-pending-message">
-                  <p className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-default-500">{text}</p>
-                  <button type="button" className="grid size-11 shrink-0 place-items-center rounded-lg text-default-500 hover:bg-content2 disabled:opacity-50"
+                  <PersonalQueuedText text={text}/>
+                  <button type="button" className="grid size-11 shrink-0 self-end place-items-center rounded-lg text-default-500 hover:bg-content2 disabled:opacity-50"
                     aria-label={t('personalQueueRemove',{message:text})} onClick={()=>void handleCancelQueuedMessage(message.id)}
                     disabled={!canUseRetainedRoomAccess || !roomPermissions?.canPost || message.clientId!==clientId || message.codeAgentQueuedInput?.state!=='queued'}>
                     <X size={16} aria-hidden="true"/>

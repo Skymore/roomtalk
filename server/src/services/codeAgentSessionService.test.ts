@@ -3282,6 +3282,51 @@ describe('CodeAgentSessionService', () => {
     assert.equal(JSON.stringify(observability.events).includes('ROOMTALK_TEST_SECRET'), false);
   });
 
+  it('confirms a committed personal replacement before loading the retained context without the old session', async () => {
+    const question = { ...userMessage('Revised question'), turnId: 'turn-1' };
+    const store = new BlockingContextStore(room({
+      personalAgentOwnerId: 'client-1', codeAgentBackend: 'hermes-agent',
+      sandboxId: 'existing', sandboxStatus: 'ready', codeAgentSessionId: 'old-thread',
+    }), [{ ...userMessage('Earlier context'), id: 'previous' }, question]);
+    store.personalAgentProfiles = personalTaskStore().personalAgentProfiles;
+    const replacement = { kind: 'edit' as const, messageId: question.id, content: question.content, turnId: 'old' };
+    const begin = store.beginCodeAgentTurn.bind(store);
+    store.beginCodeAgentTurn = async input => {
+      assert.deepEqual(input.personalReplacement, replacement);
+      return { ...await begin(input), materializedPrompt: question };
+    };
+    const runner = new FakeCodeAgentRunnerClient([acpFinalEvent('hermes-agent', 'New answer')]);
+    const { service, emitter } = createService({ store, runner, backend: 'hermes-agent' });
+    const acks: unknown[] = [];
+    const turn = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel, personalReplacement: replacement },
+      response => acks.push(response));
+    await Promise.race([store.contextReadStarted, turn]);
+    assert.deepEqual(acks, [{ success: true, messageId: 'ai-1' }]);
+    assert.equal(store.contextReadOptions?.beforeMessageId, question.id);
+    assert.equal(emitter.roomEmits.filter(item => item.event === 'message_history_invalidated').length, 1);
+    store.releaseContextRead();
+    assert.equal((await turn).success, true);
+    assert.equal(acks.length, 1);
+    assert.equal(runner.requests[0].sessionId, null);
+    assert.match(runner.requests[0].prompt, /Revised question/);
+    assert.deepEqual(runner.requests[0].priorMessages?.map(message => message.content), ['Earlier context']);
+  });
+
+  it('does not invalidate personal history or emit an acceptance when a replacement cannot commit', async () => {
+    const store = personalTaskStore();
+    store.upsertFailures = 1;
+    const { service, emitter, sandboxService } = createService({ store });
+    const acks: boolean[] = [];
+    const result = await service.startTurn({
+      roomId: 'room-1', clientId: 'client-1', selectedModel,
+      personalReplacement: { kind: 'retry', messageId: 'original-answer' },
+    }, response => acks.push(response.success));
+    assert.equal(result.success, false);
+    assert.deepEqual(acks, [false]);
+    assert.deepEqual(sandboxService.startedRunnerCommands, []);
+    assert.equal(emitter.roomEmits.some(item => item.event === 'message_history_invalidated'), false);
+  });
+
   it('acknowledges a durable preparing turn before paged context loading completes', async () => {
     const prompt = userMessage('inspect the latest changes');
     const store = new BlockingContextStore(room(), [prompt]);
