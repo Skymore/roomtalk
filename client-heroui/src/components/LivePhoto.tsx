@@ -14,9 +14,9 @@ interface Props {
   className?: string;
 }
 
-export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, coverOnly, className }: Props) {
+export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, coverOnly = false, className }: Props) {
   const { t } = useTranslation();
-  const [urls, setUrls] = React.useState<{ cover: string; video: string }>();
+  const [urls, setUrls] = React.useState<{ cover: string; video?: string }>();
   const [playing, setPlaying] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const video = React.useRef<HTMLVideoElement>(null);
@@ -30,13 +30,15 @@ export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, cover
     const { signal } = controller;
     const objectUrls: string[] = [];
     setUrls(undefined);
+    setPlaying(false);
     setFailed(false);
     void (async () => {
       const { readLivePhoto, displayCover } = await import('../utils/livePhoto');
       const response = await fetch(src, { signal });
       if (!response.ok) throw new Error('Live Photo unavailable');
       const original = await response.blob();
-      const parts = await readLivePhoto(original);
+      if (signal.aborted) return;
+      const parts = await readLivePhoto(original, undefined, coverOnly);
       if (signal.aborted) return;
       if (assetId && !src.startsWith('blob:')) {
         void cacheMediaBlob({ assetId, roomId, kind: 'image', blob: original, mimeType: LIVE_PHOTO_MIME })
@@ -45,8 +47,9 @@ export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, cover
       const still = await displayCover(parts.cover);
       if (signal.aborted) return;
       const cover = URL.createObjectURL(still);
-      const video = URL.createObjectURL(parts.video);
-      objectUrls.push(cover, video);
+      objectUrls.push(cover);
+      const video = parts.video && URL.createObjectURL(parts.video);
+      if (video) objectUrls.push(video);
       setUrls({ cover, video });
     })().catch(() => {
       if (signal.aborted) return;
@@ -57,7 +60,7 @@ export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, cover
       controller.abort();
       objectUrls.forEach(url => URL.revokeObjectURL(url));
     };
-  }, [src, assetId, roomId]);
+  }, [src, assetId, roomId, coverOnly]);
 
   const stop = React.useCallback(() => {
     window.clearTimeout(timer.current);
@@ -66,6 +69,7 @@ export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, cover
   }, []);
 
   React.useEffect(() => {
+    if (coverOnly) return;
     window.addEventListener('blur', stop);
     document.addEventListener('visibilitychange', stop);
     return () => {
@@ -73,7 +77,7 @@ export function LivePhoto({ src, assetId, roomId, onOpen, onLoad, onError, cover
       window.removeEventListener('blur', stop);
       document.removeEventListener('visibilitychange', stop);
     };
-  }, [stop]);
+  }, [coverOnly, stop]);
 
   const play = async (allowMuted: boolean) => {
     const player = video.current;

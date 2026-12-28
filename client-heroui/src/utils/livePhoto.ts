@@ -4,8 +4,11 @@ import { MAX_LIVE_PHOTO_BYTES } from './imageInput';
 const stillPattern = /\.(heic|heif|jpe?g|png)$/i;
 const motionPattern = /\.(mov|mp4)$/i;
 
-export async function readLivePhoto(file: Blob, maxBytes = MAX_LIVE_PHOTO_BYTES) {
+export function readLivePhoto(file: Blob, maxBytes?: number): Promise<{ video: Blob; cover: Blob }>;
+export function readLivePhoto(file: Blob, maxBytes: number | undefined, coverOnly: boolean): Promise<{ video?: Blob; cover: Blob }>;
+export async function readLivePhoto(file: Blob, maxBytes = MAX_LIVE_PHOTO_BYTES, coverOnly = false) {
   const reader = new ZipReader(new BlobReader(file), { useWebWorkers: false });
+  let hasMotion = false;
   let video: Blob | undefined;
   let cover: Blob | undefined;
   try {
@@ -15,12 +18,13 @@ export async function readLivePhoto(file: Blob, maxBytes = MAX_LIVE_PHOTO_BYTES)
       const isMotion = motionPattern.test(entry.filename);
       if (!isMotion && !stillPattern.test(entry.filename)) continue;
       if (!entry.uncompressedSize || entry.uncompressedSize > maxBytes) throw new Error('Invalid component size');
-      if (isMotion && !video) {
-        video = await entry.getData(new BlobWriter(ext === 'mov' ? 'video/quicktime' : 'video/mp4'));
+      if (isMotion && !hasMotion) {
+        hasMotion = true;
+        if (!coverOnly) video = await entry.getData(new BlobWriter(ext === 'mov' ? 'video/quicktime' : 'video/mp4'));
       } else if (!isMotion && !cover) {
         cover = await entry.getData(new BlobWriter('image/' + (ext === 'jpg' ? 'jpeg' : ext)));
       }
-      if (video && cover) return { video, cover };
+      if (hasMotion && cover) return { video, cover };
     }
     throw new Error('Missing Live Photo component');
   } finally {

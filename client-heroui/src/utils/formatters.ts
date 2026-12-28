@@ -13,6 +13,23 @@ const resolveLocale = (language?: string): string => {
   return LANGUAGE_LOCALES[baseLanguage] || language || 'en-US';
 };
 
+// Reuse ICU formatters across rows and streaming updates, but calculate
+// relative dates on each render so labels change at local midnight.
+let activeFormats: {
+  locale: string;
+  time?: Intl.DateTimeFormat;
+  weekday?: Intl.DateTimeFormat;
+  yesterday?: string;
+  dateTime?: Intl.DateTimeFormat;
+  date?: Intl.DateTimeFormat;
+};
+
+const formatsFor = (language?: string) => {
+  const locale = resolveLocale(language);
+  if (activeFormats?.locale !== locale) activeFormats = { locale };
+  return activeFormats;
+};
+
 export const formatTime = (timestamp: string, language?: string): string => {
   const date = new Date(timestamp);
   const now = new Date();
@@ -21,40 +38,28 @@ export const formatTime = (timestamp: string, language?: string): string => {
     return '';
   }
 
-  const locale = resolveLocale(language);
-  const timeFormatter = new Intl.DateTimeFormat(locale, {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const formats = formatsFor(language);
+  const { locale } = formats;
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const diffDay = Math.round((startOfToday.getTime() - startOfDate.getTime()) / 86_400_000);
 
-  // 今天内的消息显示时间
-  if (diffDay <= 0) {
-    return timeFormatter.format(date);
+  if (diffDay >= 7) {
+    formats.dateTime ??= new Intl.DateTimeFormat(locale, {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    });
+    return formats.dateTime.format(date);
   }
 
-  // 昨天的消息
+  formats.time ??= new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
+  const time = formats.time.format(date);
+  if (diffDay <= 0) return time;
   if (diffDay === 1) {
-    const relativeFormatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
-    return `${relativeFormatter.format(-1, 'day')} ${timeFormatter.format(date)}`;
+    formats.yesterday ??= new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(-1, 'day');
+    return `${formats.yesterday} ${time}`;
   }
-
-  // 7天内的消息显示星期几
-  if (diffDay < 7) {
-    const weekday = new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(date);
-    return `${weekday} ${timeFormatter.format(date)}`;
-  }
-
-  // 更早的消息显示完整日期
-  return new Intl.DateTimeFormat(locale, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  }).format(date);
+  formats.weekday ??= new Intl.DateTimeFormat(locale, { weekday: 'long' });
+  return `${formats.weekday.format(date)} ${time}`;
 };
 
 export const formatDate = (dateString: string | number | Date | undefined, language?: string): string => {
@@ -65,11 +70,13 @@ export const formatDate = (dateString: string | number | Date | undefined, langu
     return '';
   }
 
-  return new Intl.DateTimeFormat(resolveLocale(language), {
+  const formats = formatsFor(language);
+  formats.date ??= new Intl.DateTimeFormat(formats.locale, {
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',
-  }).format(date);
+  });
+  return formats.date.format(date);
 };
 
 export const formatUsdCost = (value?: number | null): string => {
