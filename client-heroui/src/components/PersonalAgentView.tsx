@@ -293,7 +293,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} onTask={setTaskId}/>}
 
         {tab === 'memory' && <section className="space-y-5">
-          <div id="personal-personality-memory" className="space-y-5">
+          <div id="personal-personality-memory" className="space-y-5 [&_button]:min-h-11">
             {memoryId && memoryLibrary}
             {!editingProfile ? <section className="space-y-3" data-testid="personal-agent-profile-summary">
               <ProfileDetails profile={snapshot.profile}>

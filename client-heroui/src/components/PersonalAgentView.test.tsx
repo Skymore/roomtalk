@@ -21,25 +21,34 @@ vi.mock('../utils/codexConnection', () => api);
 vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:({roomId}:{roomId:string})=><div data-testid="source-task-detail">{roomId}</div>}));
 vi.mock('react-i18next', () => { const t = (key: string) => key; return { useTranslation: () => ({ t, i18n: { language: 'en' } }) }; });
 vi.mock('@iconify/react', () => ({ Icon: () => <span /> }));
-vi.mock('@heroui/react', () => ({
-  Button: ({ children, onPress, isDisabled, type = 'button', ...props }: Record<string, any>) => <button type={type} disabled={isDisabled} onClick={onPress} aria-label={props['aria-label']}>{children}</button>,
-  Checkbox: ({ children, isSelected, isDisabled, onValueChange }: Record<string, any>) => <label><input type="checkbox" checked={isSelected} disabled={isDisabled} onChange={event => onValueChange(event.target.checked)} />{children}</label>,
-  Chip: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
-  Spinner: ({ label }: { label: string }) => <span>{label}</span>,
-  Input: ({ label, value, onValueChange, type, ...props }: Record<string, any>) => <label>{label}<input aria-label={label || props['aria-label']} value={value} type={type} onChange={event => onValueChange(event.target.value)} /></label>,
-  Textarea: ({ label, value, onValueChange, maxLength }: Record<string, any>) => <label>{label}<textarea aria-label={label} value={value} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>,
-  Dropdown: ({ children }: any) => <div>{children}</div>,
-  DropdownTrigger: ({ children }: any) => <div>{children}</div>,
-  DropdownMenu: ({ children }: any) => <div>{children}</div>,
-  DropdownItem: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button>,
-  Modal: ({ children, isOpen, onClose }: Record<string, any>) => isOpen ? <div role="dialog" onKeyDown={event=>{if(event.key==='Escape')onClose?.();}}>{children}</div> : null,
-  ModalContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  ModalHeader: ({ children }: { children: React.ReactNode }) => <h3>{children}</h3>,
-  ModalBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  ModalFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Select: ({ children, label, selectedKeys, onSelectionChange }: Record<string, any>) => <label>{label}<select aria-label={label} value={selectedKeys[0]} onChange={event => onSelectionChange(new Set([event.target.value]))}>{React.Children.map(children, child => React.isValidElement(child) ? React.cloneElement(child as React.ReactElement<any>, { value: String(child.key).replace(/^\.\$/, '') }) : child)}</select></label>,
-  SelectItem: ({ children, value }: Record<string, any>) => <option value={value}>{children}</option>,
-}));
+vi.mock('@heroui/react', async () => {
+  const {forwardRef} = await import('react');
+  return {
+    Button: forwardRef<HTMLButtonElement, Record<string, any>>(function Button({ children, onPress, isDisabled, type = 'button', ...props }, ref) {
+      return <button ref={ref} type={type} disabled={isDisabled} onClick={onPress} aria-label={props['aria-label']}>{children}</button>;
+    }),
+    Checkbox: ({ children, isSelected, isDisabled, onValueChange }: Record<string, any>) => <label><input type="checkbox" checked={isSelected} disabled={isDisabled} onChange={event => onValueChange(event.target.checked)} />{children}</label>,
+    Chip: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
+    Spinner: ({ label }: { label: string }) => <span>{label}</span>,
+    Input: forwardRef<HTMLInputElement, Record<string, any>>(function Input({ label, value, onValueChange, type, ...props }, ref) {
+      return <label>{label}<input ref={ref} aria-label={label || props['aria-label']} value={value} type={type} onChange={event => onValueChange(event.target.value)} /></label>;
+    }),
+    Textarea: forwardRef<HTMLTextAreaElement, Record<string, any>>(function Textarea({ label, value, onValueChange, maxLength }, ref) {
+      return <label>{label}<textarea ref={ref} aria-label={label} value={value} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>;
+    }),
+    Dropdown: ({ children }: any) => <div>{children}</div>,
+    DropdownTrigger: ({ children }: any) => <div>{children}</div>,
+    DropdownMenu: ({ children }: any) => <div>{children}</div>,
+    DropdownItem: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button>,
+    Modal: ({ children, isOpen, onClose }: Record<string, any>) => isOpen ? <div role="dialog" onKeyDown={event=>{if(event.key==='Escape')onClose?.();}}>{children}</div> : null,
+    ModalContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    ModalHeader: ({ children }: { children: React.ReactNode }) => <h3>{children}</h3>,
+    ModalBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    ModalFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    Select: ({ children, label, selectedKeys, onSelectionChange }: Record<string, any>) => <label>{label}<select aria-label={label} value={selectedKeys[0]} onChange={event => onSelectionChange(new Set([event.target.value]))}>{React.Children.map(children, child => React.isValidElement(child) ? React.cloneElement(child as React.ReactElement<any>, { value: String(child.key).replace(/^\.\$/, '') }) : child)}</select></label>,
+    SelectItem: ({ children, value }: Record<string, any>) => <option value={value}>{children}</option>,
+  };
+});
 
 const snapshot: PersonalAgentSnapshot = {
   ideas: [],
@@ -737,7 +746,7 @@ describe('PersonalAgentView', () => {
     await screen.findByText(entry.content);
     expect(api.readPersonalAgentMemory).toHaveBeenCalledWith('client-1', entry.id);
     expect(api.readPersonalAgentMemories).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'personalMemoryOpenSource'}));
+    fireEvent.click(screen.getByRole('button',{name:snapshot.rooms[0].name}));
     await screen.findByText('View memory');
     expect(callbacks.onRoomSelect).toHaveBeenCalledWith(snapshot.rooms[0]);
     openMemorySettings();

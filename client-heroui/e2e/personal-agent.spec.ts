@@ -576,7 +576,17 @@ test('keeps the loaded memory window in sync when another device deletes, edits,
   };
   await compare(50);
   const draft = library.getByLabel('Remember something about me',{exact:true});
+  // A duplicate outside the loaded page must still be correctable in place.
+  await page.setViewportSize({width:320,height:568});
+  await expect(rows.getByText('Journey 1',{exact:true})).toHaveCount(0);
+  await draft.fill('JOURNEY   1');
+  await library.getByRole('button',{name:'Remember',exact:true}).click();
+  const duplicate=library.getByText('Another memory has this title. Change the opening words.');
+  await expect(duplicate).toBeInViewport({ratio:0.98});
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue('JOURNEY   1');
   await draft.fill('Unsent note');
+  await expect(duplicate).toHaveCount(0);
   const [latest,previous] = await stored();
   const removed = await request.delete(endpoint+'/'+latest.id,{headers,data:{expectedUpdatedAt:latest.updatedAt}});
   expect(removed.ok()).toBe(true);
@@ -622,6 +632,39 @@ test('keeps the loaded memory window in sync when another device deletes, edits,
   await expect(rows).toContainText('Journey 103');
   await expect(search).toBeFocused();
   await expect(draft).toHaveValue('Unsent note');
+});
+
+test('corrects a duplicate memory title without replacing the original or losing the draft', async ({page,request})=>{
+  const headers=await signInToPersonalAgent(page);
+  const endpoint=serverURL+'/api/personal-agent/memories';
+  for(const title of ['Station Codes','Weekend plan']){
+    const res=await request.post(endpoint,{headers,data:{kind:'fact',title,content:title}});
+    expect(res.status()).toBe(201);
+  }
+  await page.setViewportSize({width:320,height:568});
+  await openMemorySettings(page);
+  const entry=page.getByTestId('personal-memory-entry').first();
+  await expect(entry).toContainText('Weekend plan');
+  await entry.getByRole('button',{name:'Edit',exact:true}).press('Enter');
+  const title=entry.getByLabel('Title',{exact:true});
+  const body=entry.getByLabel('Memory',{exact:true});
+  const submit=entry.getByRole('button',{name:'Save correction',exact:true});
+  const text='STATION   codes\nTake the train to Kyoto.';
+  await body.fill(text);
+  await submit.press('Enter');
+  await expect(entry.getByText('Another memory has this title. Change the first line or enter a title.')).toBeVisible();
+  await expect(body).toBeFocused();
+  await expect(body).toHaveValue(text);
+  await title.fill('station codes');
+  await submit.press('Enter');
+  await expect(entry.getByText('Another memory has this title. Choose a different title.')).toBeVisible();
+  await expect(title).toBeFocused();
+  await expect(body).toHaveValue(text);
+  await title.fill('Kyoto trains');
+  await submit.press('Enter');
+  await expect(entry.getByRole('button',{name:'Edit',exact:true})).toBeFocused();
+  const saved=await (await request.get(endpoint,{headers})).json();
+  expect(saved.memories).toMatchObject([{title:'Kyoto trains',content:text},{title:'Station Codes',content:'Station Codes'}]);
 });
 
 test('repairs an outdated memory title and keeps an unsaved profile when another device changes it', async ({page,request}) => {
@@ -1907,7 +1950,25 @@ test('opens source mail and memory cards from the personal chat with explicit to
     await expect(entry).toContainText('I travel to Nara by train.');
     await expect(entry).toHaveCount(1);
     await page.screenshot({path:'/tmp/roomtalk-openmuse-source-memory-mobile.png',fullPage:true});
-    await entry.getByRole('button',{name:'View conversation',exact:true}).click();
+    await entry.getByRole('button',{name:'Source inline cards',exact:true}).press('Enter');
+    await expect(page.getByTestId('personal-mail-tool-card')).toContainText('Source email card');
+    await expect(page.getByTestId('personal-memory-library')).toHaveCount(0);
+
+    // Return from the library while the home snapshot is still missing this side chat.
+    await openThreads(page);
+    await page.getByRole('dialog').getByRole('button',{name:'Main chat',exact:true}).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('personal-agent-conversation').getByRole('button',{name:'Track a website',exact:true})).toBeVisible();
+    const snapshot=await (await request.get(serverURL+'/api/personal-agent',{headers})).json();
+    expect(snapshot.rooms.some((room:Room)=>room.id===roomId)).toBe(true);
+    snapshot.rooms=snapshot.rooms.filter((room:Room)=>room.id!==roomId);
+    await page.route(url=>url.pathname==='/api/personal-agent',route=>route.fulfill({json:snapshot}));
+    await page.goto('/?personal=1');
+    await openMemorySettings(page);
+    await page.getByLabel('Search memories',{exact:true}).fill('Nara');
+    await expect(entry).toHaveCount(1);
+    await expect(entry).not.toContainText('Source inline cards');
+    await entry.getByRole('button',{name:'View conversation',exact:true}).press('Enter');
     await expect(page.getByTestId('personal-mail-tool-card')).toContainText('Source email card');
     await expect(page.getByTestId('personal-memory-library')).toHaveCount(0);
   }finally{await pool.end();}

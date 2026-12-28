@@ -20,6 +20,10 @@ const entry: Memory = {
 };
 const props = () => ({ clientId, rooms: [room], onRoomSelect: vi.fn(), showSuccess: vi.fn(), showError: vi.fn() });
 const page = (memories: Memory[], total = memories.length) => Response.json({ memories, total });
+const duplicate = () => Response.json({
+  code:'personal_memory_duplicate', error:'Choose a title or explicitly merge the related notes.',
+  existingMemory:{...entry, id:'elsewhere', content:'Other saved content'},
+}, {status:409});
 const request = vi.fn<(url: string, options: RequestInit) => Promise<Response>>();
 const params = (index: number) => new URL(request.mock.calls[index][0], 'http://test.invalid').searchParams;
 const body = (index: number) => JSON.parse(String(request.mock.calls[index][1].body));
@@ -52,6 +56,79 @@ afterEach(() => {
 });
 
 describe('PersonalAgentMemory', () => {
+  it('keeps a duplicate new memory editable and refocuses it on every rejected attempt', async () => {
+    const callbacks=props();
+    request.mockResolvedValueOnce(page([])).mockResolvedValueOnce(duplicate()).mockResolvedValueOnce(duplicate())
+      .mockResolvedValueOnce(Response.json({memory:entry}));
+    render(<PersonalAgentMemory {...callbacks}/>);
+    await screen.findByText('personalMemoryEmpty');
+    const field=screen.getByLabelText('personalMemoryRememberAboutMe') as HTMLInputElement;
+    const save=screen.getByRole('button',{name:'personalMemoryRemember'});
+    fill('personalMemoryRememberAboutMe','STATION   codes');
+    for (let attempt=0;attempt<2;attempt++){
+      save.focus();
+      fireEvent.click(save);
+      await waitFor(()=>expect(document.activeElement).toBe(field));
+      expect(screen.getByRole('alert').textContent).toBe('personalMemoryDuplicateStart');
+      expect(screen.getByRole('textbox',{description:'personalMemoryDuplicateStart'})).toBe(field);
+      expect(field.value).toBe('STATION   codes');
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(callbacks.showError).not.toHaveBeenCalled();
+      expect(screen.queryByText('Other saved content')).toBeNull();
+    }
+    fill('personalMemoryRememberAboutMe',entry.content);
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(save);
+    await screen.findByText(entry.content);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['title','firstLine'])('focuses the duplicate %s without losing the correction or its revision',async mode=>{
+    const title='STATION   codes',content=title+'\nKeep my draft',manual=mode==='title';
+    request.mockResolvedValueOnce(page([entry])).mockResolvedValueOnce(duplicate())
+      .mockResolvedValueOnce(Response.json({memory:{...entry,title:'Platform',content}}));
+    render(<PersonalAgentMemory {...props()}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'edit'}));
+    fill('personalMemoryTitle',manual?title:'');
+    fill('personalAgentMemory',content);
+    const field=screen.getByLabelText(manual?'personalMemoryTitle':'personalAgentMemory');
+    click('personalMemorySaveCorrection');
+    const hint=manual?'personalMemoryDuplicateTitle':'personalMemoryDuplicateFirstLine';
+    expect((await screen.findByRole('alert')).textContent).toBe(hint);
+    expect(document.activeElement).toBe(field);
+    expect(screen.getByRole('textbox',{description:new RegExp(hint)})).toBe(field);
+    expect((screen.getByLabelText('personalAgentMemory') as HTMLTextAreaElement).value).toBe(content);
+    expect(request).toHaveBeenCalledTimes(2);
+    fill('personalMemoryTitle','Platform');
+    expect(screen.queryByRole('alert')).toBeNull();
+    click('personalMemorySaveCorrection');
+    await waitFor(()=>expect(screen.queryByLabelText('personalMemoryTitle')).toBeNull());
+    expect(body(2)).toMatchObject({title:'Platform',content,expectedUpdatedAt:now});
+  });
+
+  it('leaves focus elsewhere and handles a version conflict after correcting a duplicate',async()=>{
+    const pending=delayed();
+    const latest={...entry,content:'New elsewhere',updatedAt:'2026-12-28T13:00:00Z'};
+    request.mockResolvedValueOnce(page([entry])).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json({error:'Conflict',code:'personal_memory_conflict'},{status:409}))
+      .mockResolvedValueOnce(page([latest]));
+    render(<><PersonalAgentMemory {...props()}/><button>Other action</button></>);
+    await correct('My text');
+    const other=screen.getByText('Other action');
+    other.focus();
+    await act(async()=>pending.finish(duplicate()));
+    await screen.findByText('personalMemoryDuplicateFirstLine');
+    expect(document.activeElement).toBe(other);
+    fill('personalAgentMemory','My correction');
+    click('personalMemorySaveCorrection');
+    await screen.findByText('personalEditConflict');
+    expect(screen.getByDisplayValue('My correction')).toBeTruthy();
+    expect(screen.getByText(latest.content)).toBeTruthy();
+    click('cancel');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByDisplayValue('My correction')).toBeNull();
+  });
+
   it('replaces the generated first-line title when correcting a newly remembered fact', async () => {
     const corrected = '我住在杭州\n周末去西湖';
     request.mockResolvedValueOnce(page([])).mockResolvedValueOnce(Response.json({memory: entry}))
@@ -267,7 +344,7 @@ describe('PersonalAgentMemory', () => {
     render(<PersonalAgentMemory {...callbacks}/>);
     await screen.findByText(entry.content);
     await wake();
-    click('personalMemoryOpenSource');
+    click(room.name);
     await act(async()=>old.finish(new Response('',{status:403})));
     await act(async()=>lookup(room));
     expect(callbacks.onRoomSelect).not.toHaveBeenCalled();
@@ -281,7 +358,7 @@ describe('PersonalAgentMemory', () => {
     request.mockResolvedValueOnce(page([{...entry,sourceRoomId:room.id}])).mockResolvedValueOnce(page([]));
     render(<PersonalAgentMemory {...callbacks}/>);
     await screen.findByText(entry.content);
-    click('personalMemoryOpenSource');
+    click(room.name);
     await wake();
     await act(async()=>lookup(room));
     expect(callbacks.onRoomSelect).toHaveBeenCalledWith(room);
@@ -368,6 +445,49 @@ describe('PersonalAgentMemory', () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it('looks up missing sources only on demand, without exposing their labels or identifiers', async () => {
+    const callbacks = props();
+    const side = {...room, id:'missing-from-home', name:'New side chat'};
+    const provenance = [
+      {label:'Private source', roomId:'removed-room', recordedAt:now},
+      {label:side.name, roomId:side.id, recordedAt:'2026-10-01T12:00:00Z'},
+    ];
+    request.mockResolvedValueOnce(page([{...entry, provenance}]));
+    getRoomById.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Timeout')).mockResolvedValueOnce(side);
+    render(<PersonalAgentMemory {...callbacks}/>);
+    const buttons = await screen.findAllByRole('button', {name:'personalMemoryOpenSource'});
+    expect(buttons).toHaveLength(2);
+    expect(getRoomById).not.toHaveBeenCalled();
+    expect(screen.queryByText('personalMemorySourceUnavailable')).toBeNull();
+    buttons.forEach((button,index) => {
+      const source = provenance[index];
+      expect(document.body.textContent).not.toContain(source.label);
+      expect(document.body.textContent).not.toContain(source.roomId);
+      const description = document.getElementById(button.getAttribute('aria-describedby')!);
+      expect(description?.querySelector('time')?.dateTime).toBe(source.recordedAt);
+    });
+    fireEvent.click(buttons[0]);
+    await screen.findByText('personalMemorySourceUnavailable');
+    click('personalMemoryOpenSource');
+    await waitFor(() => expect(callbacks.showError).toHaveBeenCalledWith('errorLoading'));
+    expect(callbacks.onRoomSelect).not.toHaveBeenCalled();
+    click('personalMemoryOpenSource');
+    await waitFor(() => expect(callbacks.onRoomSelect).toHaveBeenCalledWith(side));
+    expect(getRoomById.mock.calls).toEqual([['removed-room'], [side.id], [side.id]]);
+  });
+
+  it('ignores a late source when the search changes', async () => {
+    const callbacks = props();
+    let finish!: (room:Room) => void;
+    request.mockResolvedValueOnce(page([{...entry, sourceRoomId:room.id}])).mockResolvedValueOnce(page([]));
+    getRoomById.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+    render(<PersonalAgentMemory {...callbacks} rooms={[]}/>);
+    fireEvent.click(await screen.findByRole('button', {name:'personalMemoryOpenSource'}));
+    fill('personalMemorySearch', 'another topic');
+    await act(async () => finish(room));
+    expect(callbacks.onRoomSelect).not.toHaveBeenCalled();
+  });
+
   it('shows sources with their recorded times after editing and checks archive access before navigating', async () => {
     const callbacks = props();
     const archived = {...room, personalAgentArchivedAt:now};
@@ -386,20 +506,22 @@ describe('PersonalAgentMemory', () => {
     expect(screen.getByText('personalAgentArchivedChats')).toBeTruthy();
     expect(screen.getByText('personalMemorySourceUnavailable')).toBeTruthy();
     expect(Array.from(document.querySelectorAll('time')).map(time => time.dateTime)).toEqual([recordedAt, recordedAt, now]);
-    click('personalMemoryOpenSource');
+    expect(screen.queryByRole('button',{name:'personalMemoryOpenSource'})).toBeNull();
+    click(room.name);
     await waitFor(() => expect(callbacks.onRoomSelect).toHaveBeenCalledWith(archived));
     expect(getRoomById).toHaveBeenCalledWith(room.id);
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it.each([null, {...room, creatorId:'other'}, {...room, personalAgentOwnerId:'other'}])(
+  it.each([null, {...room, id:'another'}, {...room, creatorId:'other'}, {...room, personalAgentOwnerId:'other'}])(
     'does not open a deleted or reassigned room (%o)', async latest => {
       const callbacks = props();
       request.mockResolvedValueOnce(page([{...entry, sourceRoomId:room.id}]));
       getRoomById.mockResolvedValueOnce(latest);
       render(<PersonalAgentMemory {...callbacks}/>);
-      fireEvent.click(await screen.findByRole('button', {name:'personalMemoryOpenSource'}));
+      fireEvent.click(await screen.findByRole('button', {name:room.name}));
       await screen.findByText('personalMemorySourceUnavailable');
+      expect(screen.queryByText(room.name)).toBeNull();
       expect(callbacks.onRoomSelect).not.toHaveBeenCalled();
     },
   );
@@ -410,7 +532,7 @@ describe('PersonalAgentMemory', () => {
     request.mockResolvedValueOnce(page([{...entry, sourceRoomId:room.id}])).mockResolvedValueOnce(page([]));
     getRoomById.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
     const view = render(<PersonalAgentMemory {...callbacks}/>);
-    fireEvent.click(await screen.findByRole('button', {name:'personalMemoryOpenSource'}));
+    fireEvent.click(await screen.findByRole('button', {name:room.name}));
     if (mode === 'unmount') view.unmount();
     else {
       localStorage.setItem('clientId','new');
