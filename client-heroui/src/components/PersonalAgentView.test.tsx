@@ -266,6 +266,17 @@ describe('PersonalAgentView', () => {
     expect(bell.nextElementSibling).toBeNull();
   });
 
+  it('opens a read notification even when the home snapshot does not include the new task', async () => {
+    const notice = { id: 'notice', title: 'Trip', roomId: 'new-task', body: 'Done', kind: 'task_complete',
+      createdAt: snapshot.profile.createdAt, readAt: snapshot.profile.updatedAt };
+    api.readPersonalAgentNotifications.mockResolvedValue({ notifications: [notice], total: 1, unread: 0 });
+    render(<PersonalAgentView {...props()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'personalUpdates' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'personalUpdateViewTask' }));
+    expect((await screen.findByTestId('source-task-detail')).textContent).toBe(notice.roomId);
+    expect(api.markPersonalAgentNotificationRead).not.toHaveBeenCalled();
+  });
+
   it('retains failed notification reads and saves display preferences', async () => {
     const callbacks = props();
     const notice = { id: 'notice', title: 'Completed', body: 'Actual finished response', kind: 'task_complete', createdAt: snapshot.profile.createdAt };

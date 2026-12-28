@@ -6,7 +6,6 @@ import {
   answerPersonalAgentTaskInput, readPersonalAgentNotifications, readPersonalAgentPending,
   type PersonalAgentPendingItem,
 } from '../utils/personalAgent';
-import type { Room } from '../utils/types';
 import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
 import { PersonalAgentTaskDetailView } from './PersonalAgentTaskDetail';
 import { PersonalAgentUpdates } from './PersonalAgentUpdates';
@@ -15,7 +14,6 @@ import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 interface InboxProps {
   clientId: string;
   revision?: number;
-  rooms: Room[];
   onTask: (roomId: string) => void;
   onChange: () => void;
   showError: (message: string) => void;
@@ -23,7 +21,7 @@ interface InboxProps {
 
 const itemKey = (item: PersonalAgentPendingItem) => `${item.kind}:${item.id}`;
 
-export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError, revision}: InboxProps) {
+export function PersonalAgentInbox({clientId, onTask, onChange, showError, revision}: InboxProps) {
   const {t, i18n} = useTranslation();
   const [open, setOpen] = React.useState(false);
   const [unread, setUnread] = React.useState(0);
@@ -175,9 +173,9 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
             </div> : items.length > 0 && nextOffset.current < total &&
               <Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={() => void load(true)}>{t('loadMore')}</Button>}
           </section>}
-          <PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={open}
+          <PersonalAgentUpdates clientId={clientId} mode="list" enabled={open}
             showEmpty={!loading && !failed && total === 0} onUnreadChange={setUnread}
-            onRoomSelect={selected ? undefined : room => { close(); onTask(room.id); }} onOpenUpdates={() => {}} showError={showError}/>
+            onTask={selected ? undefined : roomId => { close(); onTask(roomId); }} onOpenUpdates={() => {}} showError={showError}/>
         </ModalBody>
       </ModalContent>
     </Modal>

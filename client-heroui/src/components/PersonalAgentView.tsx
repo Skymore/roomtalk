@@ -245,7 +245,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
             onPress={()=>{setComputerTab(undefined);setComputerOpen(true);}}>
             <Monitor size={20} aria-hidden="true"/>
           </Button>}
-          <PersonalAgentInbox clientId={clientId} rooms={rooms} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
+          <PersonalAgentInbox clientId={clientId} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
         </header>
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
         {tab!=='chats' && <div className="mb-4 flex min-h-11 items-center gap-2">

@@ -45,7 +45,7 @@ const task = (answered = false): PersonalAgentTaskDetail => ({
 const list = (...items:PersonalAgentPendingItem[]) => ({items,total:items.length});
 const mount = () => {
   const callbacks = {onChange:vi.fn(), onTask:vi.fn(), showError:vi.fn()};
-  render(<PersonalAgentInbox clientId="owner" rooms={[]} {...callbacks}/>);
+  render(<PersonalAgentInbox clientId="owner" {...callbacks}/>);
   const bell = screen.getByRole('button',{name:'personalUpdates'});
   return {...callbacks, bell};
 };
@@ -427,7 +427,7 @@ describe('Personal Agent pending items', () => {
     const notice={id:'notice',title:'Trip',body:'Which station?',roomId:'main',createdAt:time};
     api.readPersonalAgentPending.mockResolvedValue(list(input,review));
     api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],total:1,unread:1});
-    render(<PersonalAgentInbox clientId="owner" rooms={[task().room]} onTask={vi.fn()} onChange={vi.fn()} showError={vi.fn()}/>);
+    render(<PersonalAgentInbox clientId="owner" onTask={vi.fn()} onChange={vi.fn()} showError={vi.fn()}/>);
     fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
     const card=await screen.findByTestId('personal-update-card');
     const pending=await screen.findAllByTestId('personal-pending-item');
@@ -454,9 +454,8 @@ describe('Personal Agent pending items', () => {
     api.readPersonalAgentNotifications.mockImplementation(async (_owner,_unread,offset)=>({
       notifications:offset ? [second] : [first],total:2,unread:0,
     }));
-    const onTask=vi.fn();
-    render(<PersonalAgentInbox clientId="owner" rooms={[task().room]} onTask={onTask} onChange={vi.fn()} showError={vi.fn()}/>);
-    fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
     const receipt=await screen.findByTestId('personal-update-card');
     expect(within(receipt).getByText('personalNotificationRead')).toBeTruthy();
     expect(within(receipt).queryByRole('button')).toBeNull();
@@ -465,6 +464,120 @@ describe('Personal Agent pending items', () => {
     await waitFor(()=>expect(onTask).toHaveBeenCalledWith(second.roomId));
     expect(api.readPersonalAgentNotifications).toHaveBeenCalledWith('owner',false,1);
     expect(api.markPersonalAgentNotificationRead).not.toHaveBeenCalled();
+  });
+
+  const archive=Array.from({length:49},(_,i)=>({id:String(i),title:'Past '+i,createdAt:time,body:'',readAt:time}));
+  const boundary={id:'trip',title:'Trip',roomId:'main',createdAt:time,body:'Done'};
+  const tail={id:'tail',title:'Other',createdAt:time,body:''};
+
+  it('advances past overlapping rows and resets the offset on a new snapshot',async()=>{
+    const removed={...boundary,roomId:undefined,readAt:time};
+    api.readPersonalAgentNotifications.mockImplementation(async (_owner,_unread,offset)=>offset
+      ? {notifications:[removed,tail],total:52,unread:2}
+      : {notifications:[...archive,boundary],total:51,unread:2});
+    fireEvent.click(mount().bell);
+    fireEvent.click(await screen.findByRole('button',{name:'loadMore'}));
+    await screen.findByText('Other');
+    expect(screen.getAllByTestId('personal-update-card')).toHaveLength(51);
+    expect(screen.queryByRole('button',{name:'personalUpdateViewTask'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'loadMore'})).toBeNull();
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[tail],total:1,unread:1});
+    fireEvent.focus(window);
+    await waitFor(()=>expect(screen.getAllByTestId('personal-update-card')).toHaveLength(1));
+    expect(api.readPersonalAgentNotifications).toHaveBeenLastCalledWith('owner',false,0);
+  });
+
+  it.each(['manual','background','overlap'])('keeps a pending receipt consistent across the page boundary (%s)',async mode=>{
+    const background=mode!=='manual';
+    const removed={...boundary,roomId:undefined,readAt:time};
+    let refresh=false;
+    api.readPersonalAgentNotifications.mockImplementation(async (_owner,_unread,offset)=>{
+      if(!offset)return {notifications:[...archive,boundary],total:51,unread:2};
+      if(refresh && mode==='overlap')return {notifications:[removed,tail],total:52,unread:1};
+      return {notifications:[tail],total:51,unread:refresh ? 1 : 2};
+    });
+    let reply!: ()=>void;
+    api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{
+      reply=()=>resolve({notification:{...boundary,readAt:time}});
+    }));
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
+    const more=await screen.findByRole('button',{name:'loadMore'});
+    if(background){
+      fireEvent.click(more);
+      await screen.findByText(tail.title);
+    }
+    fireEvent.click(screen.getByRole('button',{name:'personalUpdateViewTask'}));
+    refresh=true;
+    if(background)fireEvent.focus(window);
+    else fireEvent.click(more);
+    await waitFor(()=>expect(api.readPersonalAgentNotifications).toHaveBeenCalledTimes(background ? 5 : 3));
+    if(mode!=='overlap')screen.getByRole('button',{name:'Close'}).focus();
+    await act(async()=>reply());
+    expect(onTask).not.toHaveBeenCalled();
+    expect(screen.getByText('personalNotificationsUnread 1')).toBeTruthy();
+    if(mode==='overlap')expect(screen.queryByRole('button',{name:'personalUpdateViewTask'})).toBeNull();
+  });
+
+  it('opens a new task once after a successful receipt, even if the home page is behind',async()=>{
+    const notice={id:'trip',title:'Trip',roomId:'new-room',createdAt:time,body:'Done'};
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],total:1,unread:1});
+    let reply!: ()=>void;
+    api.markPersonalAgentNotificationRead.mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(new Promise(resolve=>{reply=()=>resolve({notification:{...notice,readAt:time}});}));
+    const {bell,onTask,showError}=mount();
+    fireEvent.click(bell);
+    const button=await screen.findByRole('button',{name:'personalUpdateViewTask'});
+    fireEvent.click(button);
+    await waitFor(()=>expect(showError).toHaveBeenCalledWith('Offline'));
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onTask).not.toHaveBeenCalled();
+    await act(async()=>reply());
+    expect(api.markPersonalAgentNotificationRead).toHaveBeenCalledTimes(2);
+    expect(onTask).toHaveBeenCalledExactlyOnceWith(notice.roomId);
+  });
+
+  it.each(['receipt','refresh','reopen'])('keeps a deleted task out of the read notification (%s)',async when=>{
+    const notice={id:'trip',title:'Trip',roomId:'main',createdAt:time,body:'Done'};
+    const saved={...notice,readAt:time};
+    const removed={...saved,roomId:undefined};
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],total:1,unread:1});
+    let reply!: ()=>void;
+    api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{
+      reply=()=>resolve({notification:when==='receipt'?removed:saved});
+    }));
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
+    fireEvent.click(await screen.findByRole('button',{name:'personalUpdateViewTask'}));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[removed],total:1,unread:0});
+    if(when==='refresh'){
+      fireEvent.focus(window);
+      await screen.findByText('personalNotificationRead');
+    }
+    await act(async()=>reply());
+    expect(onTask).toHaveBeenCalledTimes(when==='reopen'?1:0);
+    if(when==='reopen'){
+      await waitFor(()=>expect(screen.queryByTestId('personal-update-card')).toBeNull());
+      fireEvent.click(bell);
+    }
+    await screen.findByText('personalNotificationRead');
+    expect(within(screen.getByTestId('personal-update-card')).queryByRole('button')).toBeNull();
+  });
+
+  it('keeps the read status without restoring a room lost on a later list refresh',async()=>{
+    const notice={id:'trip',title:'Trip',roomId:'main',createdAt:time,body:'Done'};
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],total:1,unread:1});
+    api.markPersonalAgentNotificationRead.mockResolvedValue({notification:{...notice,readAt:time}});
+    fireEvent.click(mount().bell);
+    fireEvent.click(await screen.findByRole('button',{name:'personalUpdateViewTask'}));
+    screen.getByTestId('personal-pending-item').focus();
+    await waitFor(()=>expect(screen.queryByText('personalNotificationNew')).toBeNull());
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[{...notice,roomId:undefined,readAt:time}],total:1,unread:0});
+    fireEvent.focus(window);
+    await screen.findByText('personalNotificationRead');
+    expect(within(screen.getByTestId('personal-update-card')).queryByRole('button')).toBeNull();
   });
 
   it('counts unread separately and marking a notification read preserves pending input',async()=>{
@@ -524,7 +637,7 @@ describe('Personal Agent pending items', () => {
     function InboxWithTask(){
       const [id,setId]=useState<string>();
       return <>
-        <PersonalAgentInbox clientId="owner" rooms={[task().room]} onChange={vi.fn()} onTask={setId} showError={vi.fn()}/>
+        <PersonalAgentInbox clientId="owner" onChange={vi.fn()} onTask={setId} showError={vi.fn()}/>
         {id && <PersonalAgentTaskDetailView clientId="owner" roomId={id} isOpen onClose={()=>setId(undefined)} onSubmit={vi.fn()}/>}
       </>;
     }
@@ -551,7 +664,7 @@ describe('Personal Agent pending items', () => {
     api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],unread:1,total:1});
     api.readPersonalAgentPending.mockResolvedValue(list(input));
     const onTask=vi.fn();
-    render(<PersonalAgentInbox clientId="owner" rooms={[{...task().room,id:notice.roomId}]}
+    render(<PersonalAgentInbox clientId="owner"
       onChange={vi.fn()} onTask={onTask} showError={vi.fn()}/>);
     fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
     const trigger=await screen.findByRole('button',{name:'personalUpdateViewTask'});

@@ -28,8 +28,20 @@ import {Button,Input,Modal,ModalContent,ModalHeader,ModalBody} from '@heroui/rea
 import {Check,ChevronRight,CircleStop,Globe,Pause,Plus} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {readPersonalAgentWatches,createPersonalAgentWatch,controlPersonalAgentWatch,type PersonalAgentWatch} from '../utils/personalAgent';
+import {PersonalSourceLink} from './PersonalInlineTools';
+
+export function PersonalWatchSummary({watch}:{watch:PersonalAgentWatch}){
+  const {t,i18n}=useTranslation();
+  return <div className="text-sm">
+    {/^https?:\/\//i.test(watch.url) ? <PersonalSourceLink url={watch.url}/> : <p>{watch.url}</p>}
+    <p>{t(watch.condition==='change'?'personalWatchChange':watch.condition==='contains'?'personalWatchContainsSummary':'personalWatchPriceSummary',{value:watch.value})}</p>
+    <p className="mt-2 text-xs text-default-600">{t('personalWatchSourceChecks',{minutes:watch.intervalMinutes,count:watch.checks})}</p>
+    <p className="mt-1 text-xs text-default-600">{t('personalWatchLastChecked',{time:watch.lastCheckedAt?new Date(watch.lastCheckedAt).toLocaleString(i18n.language):'—'})}</p>
+  </div>;
+}
+
 export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:string)=>void;showSuccess:(message:string)=>void;onTask:(id:string)=>void}>=({clientId,showError,onTask})=>{
-  const {t}=useTranslation();
+  const {t,i18n}=useTranslation();
   const [watches,setWatches]=React.useState<PersonalAgentWatch[]>([]),[total,setTotal]=React.useState(0);
   const [loading,setLoading]=React.useState(false),[busy,setBusy]=React.useState<string>(),[creating,setCreating]=React.useState(false);
   const [selected,setSelected]=React.useState<string>();
@@ -89,11 +101,9 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
       <Button type="submit" color="secondary" isLoading={busy==='create'} isDisabled={!title.trim()||!url.trim()||(condition!=='change'&&!value.trim())}>{t('personalWatchStart')}</Button>
     </form></ModalBody></ModalContent></Modal>
     <Modal isOpen={Boolean(watch)} onClose={()=>setSelected(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{watch?.title}</ModalHeader><ModalBody className="pb-6">{watch && <div className="space-y-2">
-      <p className="break-all text-sm text-default-600">{watch.url}</p>
       <p className="font-medium">{t(watch.status==='active'?'personalWatchActive':watch.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</p>
-      <p className="text-sm">{t(watch.condition==='change'?'personalWatchChange':watch.condition==='contains'?'personalWatchContainsSummary':'personalWatchPriceSummary',{value:watch.value})}</p>
-      <p className="text-xs text-default-600">{t('personalWatchSourceChecks',{minutes:watch.intervalMinutes,count:watch.checks})}</p><p className="text-xs text-default-600">{t('personalWatchLastChecked',{time:watch.lastCheckedAt?new Date(watch.lastCheckedAt).toLocaleString():'—'})}</p>
-      {watch.status==='active' && <p className="text-xs text-default-600">{t('personalWatchSourceNext',{time:watch.nextCheckAt?new Date(watch.nextCheckAt).toLocaleString():'—'})}</p>}
+      <PersonalWatchSummary watch={watch}/>
+      {watch.status==='active' && <p className="text-xs text-default-600">{t('personalWatchSourceNext',{time:watch.nextCheckAt?new Date(watch.nextCheckAt).toLocaleString(i18n.language):'—'})}</p>}
       {watch.lastExcerpt && <p className="line-clamp-5 whitespace-pre-wrap border-t border-divider pt-3 text-sm">{watch.lastExcerpt}</p>}
       {(error || watch.error) && <p role="alert" className="text-sm text-danger">{error || watch.error}</p>}
       {watch.status!=='stopped' && <div className="flex flex-wrap gap-2 border-t border-divider pt-3">

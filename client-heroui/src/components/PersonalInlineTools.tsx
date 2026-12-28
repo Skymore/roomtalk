@@ -24,7 +24,7 @@ SOFTWARE.
 Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 */
 import {useId} from 'react';
-import {Bookmark,ChevronRight,FileCheck2,ListChecks,LoaderCircle,Mail,Search,Target} from 'lucide-react';
+import {Bookmark,ChevronRight,ExternalLink,FileCheck2,ListChecks,LoaderCircle,Mail,Search,Target} from 'lucide-react';
 import {Spinner} from '@heroui/react';
 import {useTranslation} from 'react-i18next';
 import {z} from 'openmuse-zod';
@@ -71,6 +71,14 @@ export function PersonalMailToolCard({step,active,open}:{step:PersonalInlineStep
     {open && <ChevronRight size={16} aria-hidden className="shrink-0 text-default-500"/>}
   </button>;
 }
+export function PersonalSourceLink({url,title}:{url:string;title?:string|null}){
+  return <a href={url} target="_blank" rel="noopener noreferrer"
+    className="flex min-h-11 w-fit min-w-11 max-w-full items-center gap-1.5 rounded text-sm text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary">
+    <span className="min-w-0 underline underline-offset-2 [overflow-wrap:anywhere]">{title?.trim() || url}</span>
+    <ExternalLink size={14} className="shrink-0 text-default-600" aria-hidden="true"/>
+  </a>;
+}
+
 // OpenMuse search-tool-card.tsx: deduplicated real URLs, honest stopped/error/empty/truncated states.
 export function PersonalSearchToolCard({step,active}:{step:PersonalInlineStep;active:boolean}){
   const {t}=useTranslation(),failure=errorSchema.safeParse(step.result),parsed=searchSchema.safeParse(step.result);
@@ -88,7 +96,7 @@ export function PersonalSearchToolCard({step,active}:{step:PersonalInlineStep;ac
       <span>{t(status,{count:sources.length})}</span>
     </div>
     {!step.loading && parsed.success && <>
-      {sources.map(source=><a key={source.url} className="block py-1 text-foreground underline underline-offset-2" href={source.url} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a>)}
+      {sources.map(source=><PersonalSourceLink key={source.url} url={source.url} title={source.title}/>)}
       {parsed.data.truncated && <p className="text-xs text-default-600">{t('personalToolSearchTruncated')}</p>}
       {[...new Set(parsed.data.warnings)].map(warning=><p key={warning} className="text-xs text-default-600">{warning}</p>)}
     </>}

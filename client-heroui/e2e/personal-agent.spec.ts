@@ -134,7 +134,12 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     const update = page.getByTestId('personal-update-card');
     await expect(update).toContainText('Available for $90');
     await update.getByRole('button', { name: 'View task', exact: true }).press('Enter');
-    await expect(page.getByRole('dialog').getByText('Tracking', { exact: true })).toBeVisible();
+    const tracking = page.getByRole('dialog');
+    await expect(tracking.getByText('Tracking', { exact: true })).toBeVisible();
+    await expect(tracking.getByText('Page text changes', { exact: true })).toBeVisible();
+    await expect(tracking.getByRole('link')).toHaveAttribute('href', `http://127.0.0.1:${address.port}/`);
+    await expect(tracking).not.toContainText('Watch http');
+    await expect(tracking.getByTestId('personal-task-timeline')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Updates for you', exact: true })).toBeFocused();
@@ -1756,7 +1761,11 @@ test('opens source mail and memory cards from the personal chat with explicit to
     expect(firstPage.memories.map((item:{id:string})=>item.id)).not.toContain(memoryId);
     for(const [command,result] of [
       ['roomtalk google thread --id thread-inline --json',{success:true,tool:'PersonalGoogle',connectionId:'current',messages:[mail],truncated:false}],
-      ['roomtalk search web --objective public --query public --json',{success:true,tool:'PersonalSearch',results:[{url:'https://github.com/CopilotKit/openmuse',title:'Source fixture repository'},{url:'https://github.com/CopilotKit/openmuse',title:'Source fixture repository'}],warnings:[],truncated:false}],
+      ['roomtalk search web --objective public --query public --json',{success:true,tool:'PersonalSearch',results:[
+        {url:'https://rail.example/trains',title:'Previous schedule',excerpts:['Superseded departures']},
+        {url:'https://rail.example/map',title:'  '},
+        {url:'https://rail.example/trains',title:'Timetable',excerpts:['Next departure at 8:15.']},
+      ],warnings:[],truncated:false}],
       ['roomtalk memory save --file memory.json --json',{success:true,tool:'PersonalMemory',memory:{id:memoryId}}],
     ] as const){
       const callId=randomUUID(),common={clientId:'ai',roomId,turnId,timestamp:new Date().toISOString(),username:'Agent',status:'complete'};
@@ -1771,9 +1780,23 @@ test('opens source mail and memory cards from the personal chat with explicit to
       await store.appendMessage({...common,id:randomUUID(),content:'',messageType:'tool_result',toolCallId:callId,toolName:'shell',exitCode:0,isError:false});
     }
     await page.reload();await expect(page.getByTestId('personal-mail-tool-card')).toContainText('Source email card');
-    await expect(page.getByTestId('personal-search-tool-card').getByRole('link')).toHaveCount(1);
+    const checkSources = async (group: Locator) => {
+      await expect(group.getByRole('link')).toHaveCount(2);
+      const trains = group.getByRole('link',{name:'Timetable',exact:true});
+      await expect(trains).toHaveAttribute('href','https://rail.example/trains');
+      await expect(group.getByRole('link',{name:'https://rail.example/map',exact:true})).toBeVisible();
+      expect((await trains.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    };
+    await checkSources(page.getByTestId('personal-search-tool-card'));
     await expect(page.getByText('Results saved for 2 searches',{exact:true})).toHaveCount(1);
     await expect(page.getByTestId('personal-search-tool-card')).toHaveCount(2);
+    await page.getByRole('button',{name:'Task details',exact:true}).click();
+    const sources = page.getByTestId('personal-task-sources');
+    await checkSources(sources);
+    await expect(sources).toContainText('Next departure at 8:15.');
+    await expect(sources).not.toContainText('Superseded departures');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     const memoryLink=page.getByTestId('personal-server-tool-card');
     await expect(memoryLink).toHaveText('View Memory');
     const viewMemory=memoryLink.getByRole('button',{name:'View Memory',exact:true});
@@ -2363,11 +2386,17 @@ test.describe('personal updates across devices', () => {
     await expect(page.getByRole('dialog').filter({hasText:'Ride planning'}).getByRole('button',{name:'Join',exact:true})).toBeVisible();
   });
 
-  test('keeps a long update and its action on screen without dismissing pending questions', async ({page}) => {
+  test('keeps a long update actionable when the home snapshot is behind', async ({page,request}) => {
     const heading = 'TrainBookingReference'.repeat(5);
-    await prepare(page, true, heading);
+    const {roomId,headers,noticeId} = await prepare(page, true, heading);
     await page.setViewportSize({width:320,height:568});
-    // The fixture inserted the task directly, without a realtime update.
+    const snapshot = await (await request.get(root,{headers,params:{clientId:headers['X-Client-Id']}})).json();
+    snapshot.rooms = snapshot.rooms.filter((room: Room) => room.id !== roomId);
+    await page.route(url=>url.pathname==='/api/personal-agent', route=>route.fulfill({json:snapshot}));
+    const reads: string[] = [];
+    page.on('request',req=>{
+      if(req.method()==='POST' && req.url().endsWith(`/notifications/${encodeURIComponent(noticeId)}/read`)) reads.push(req.url());
+    });
     await page.goto('/?personal=1');
     const bell = page.getByRole('button',{name:'Updates for you',exact:true});
     await bell.press('Enter');
@@ -2387,6 +2416,26 @@ test.describe('personal updates across devices', () => {
     await expect(card).toBeVisible();
     await expect(badge).toHaveCount(0);
     await expect(page.getByTestId('personal-pending-item')).toHaveCount(2);
+    await view.press('Enter');
+    await expect(task.getByRole('heading',{name:question})).toBeVisible();
+    expect(reads).toHaveLength(1);
+  });
+
+  test('does not open a task removed while marking the notification read', async ({page}) => {
+    const {noticeId} = await prepare(page);
+    await page.goto('/?personal=1');
+    await page.getByRole('button',{name:'Updates for you',exact:true}).click();
+    const card = page.getByTestId('personal-update-card');
+    await page.route(`${root}/notifications/${encodeURIComponent(noticeId)}/read`, async route=>{
+      const response = await route.fetch();
+      const body = await response.json();
+      delete body.notification.roomId;
+      await route.fulfill({response,json:body});
+    });
+    await card.getByRole('button',{name:'View task',exact:true}).click();
+    await expect(card.getByText('Read',{exact:true})).toBeVisible();
+    await expect(card.getByRole('button')).toHaveCount(0);
+    await expect(page.getByRole('dialog',{name:title,exact:true})).toHaveCount(0);
   });
 
   test('submits only the chosen question from a narrow notification form', async ({page,request}) => {

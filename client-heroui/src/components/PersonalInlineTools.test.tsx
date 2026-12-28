@@ -29,6 +29,15 @@ it('carries the thread receipt connection into Mail, not an individual message f
  fireEvent.click(screen.getByRole('button',{name:'personalToolOpenMail'}));
  expect(open).toHaveBeenCalledExactlyOnceWith('mail',{...mail,connectionId:'thread-owner'});
 });
+it('keeps a readable link name for a search result with a blank title',()=>{
+ const url='https://example.org/'+ 'stock'.repeat(48);
+ const step=readPersonalInlineSteps(history('roomtalk search web --objective research --query public --json',{results:[{url,title:'   '}],warnings:[],truncated:false}))[0];
+ render(<PersonalSearchToolCard step={step} active={false}/>);
+ const link=screen.getByRole('link',{name:url});
+ expect(link.getAttribute('href')).toBe(url);
+ expect(link.getAttribute('target')).toBe('_blank');
+ expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+});
 it('deduplicates real search URLs, excludes unreadable unsafe results and reports paused/error states honestly',()=>{
  const step=readPersonalInlineSteps(history('roomtalk search web --objective research --query public --json',{results:[{url:'https://example.org/source',title:'Observed source'},{url:'https://example.org/source',title:'Observed source'}],warnings:['Bounded result','Bounded result'],truncated:true}))[0];
  const {rerender}=render(<PersonalSearchToolCard step={step} active={false}/>);

@@ -5,7 +5,8 @@ import type {PersonalAgentTaskDetail,PersonalGoogleAction} from '../utils/person
 
 const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),controlPersonalAgentTask:vi.fn(),readPersonalAgentAction:vi.fn(),personalGoogleRequest:vi.fn()}));
 vi.mock('../utils/personalAgent',async importOriginal=>({...await importOriginal<typeof import('../utils/personalAgent')>(),...api}));
-vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
+vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'zh'},t:(key:string,args?:Record<string,unknown>)=>
+  key.startsWith('personalWatch') && args ? [key,...Object.values(args)].join(' ').trim() : key})}));
 vi.mock('@iconify/react',()=>({Icon:()=>null}));
 vi.mock('./MarkdownContent',()=>({MarkdownContent:({content}:{content:string})=><div>{content}</div>}));
 vi.mock('./PersonalAgentFiles',()=>({PersonalAgentFiles:()=>null}));
@@ -38,6 +39,55 @@ function detail():PersonalAgentTaskDetail {
 beforeEach(()=>{localStorage.setItem('clientId','owner');vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(detail());});
 afterEach(()=>{cleanup();localStorage.clear();});
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
+
+it.each([
+  ['change','','personalWatchChange'],
+  ['contains','In stock','personalWatchContainsSummary In stock'],
+  ['price_below','90','personalWatchPriceSummary 90'],
+] as const)('shows the %s watch condition and a single page link instead of a generated prompt and empty runs',async(condition,value,summary)=>{
+  const url='http://127.0.0.1:8080/stock',prompt=`Watch ${url}. Notify me when it changes.`;
+  const data:PersonalAgentTaskDetail={
+    room:{...detail().room,name:'Stock',personalAgentTaskKind:'monitor',personalAgentTaskStatus:'scheduled'},
+    task:{kind:'monitor',prompt},watch:{id:'watch',roomId:'task',title:'Stock',url,condition,value,
+      intervalMinutes:15,status:'active',checks:2,failures:1,lastCheckedAt:now,lastExcerpt:'Available for $90',
+      error:'Latest check failed',createdAt:now,updatedAt:now},
+    turns:[],messages:[],actions:[],requests:[],hasMore:false,canRetry:false,
+  };
+  api.readPersonalAgentTask.mockResolvedValue(data);
+  open();
+  await screen.findByRole('heading',{name:'personalAgentTracking'});
+  expect(screen.queryByText(prompt)).toBeNull();
+  expect(screen.queryByTestId('personal-task-timeline')).toBeNull();
+  expect(screen.getByText(summary)).toBeTruthy();
+  expect(screen.getByText('personalWatchSourceChecks 15 2')).toBeTruthy();
+  const stamp=new Date(now).toLocaleString('zh');
+  expect(screen.getByText(stamp)).toBeTruthy();
+  expect(screen.getByText('personalWatchLastChecked '+stamp)).toBeTruthy();
+  expect(screen.getByText('Available for $90')).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toBe('Latest check failed');
+  expect(screen.getByRole('button',{name:'personalAgentPause'})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'personalTaskCancel'})).toBeTruthy();
+  expect(screen.getByRole('link',{name:url}).getAttribute('href')).toBe(url);
+  expect(screen.getAllByText(url)).toHaveLength(1);
+});
+
+it('opens the source title or URL directly and keeps the excerpt outside each link',async()=>{
+  const data=detail(), first=searchResult.results[0], url='https://example.org/'+ 'trip'.repeat(70);
+  data.messages[2].content=JSON.stringify({results:[first,{url,title:'   '}]});
+  api.readPersonalAgentTask.mockResolvedValue(data);
+  open();
+  const sources=within(await screen.findByTestId('personal-task-sources'));
+  expect(screen.getByText(data.task!.prompt)).toBeTruthy();
+  expect(sources.queryByText('personalTaskOpenSource')).toBeNull();
+  const links=sources.getAllByRole('link');
+  expect(links).toEqual([sources.getByRole('link',{name:first.title}),sources.getByRole('link',{name:url})]);
+  expect(links.map(link=>link.getAttribute('href'))).toEqual([first.url,url]);
+  expect(sources.getByText(first.excerpts[0]).closest('a')).toBeNull();
+  for(const link of links){
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  }
+});
 
 describe('task history refresh', () => {
   it('does not present an internal continuation as the user prompt on a partial page', async () => {
