@@ -23,13 +23,15 @@ COPY client-heroui/src ./src
 RUN npm run translate:i18n:dry \
   && npm run build
 
-FROM ${NODE_IMAGE} AS server-build
+FROM ${NODE_IMAGE} AS server-deps
 
 WORKDIR /app/server
 
 COPY server/package*.json ./
 RUN npm ci --no-audit --no-fund \
   && npm cache clean --force
+
+FROM server-deps AS server-build
 
 COPY server/tsconfig.json ./
 COPY server/src ./src
@@ -40,7 +42,8 @@ RUN npm run build \
   && mkdir -p dist/src/stickers/data \
   && cp src/stickers/data/catalog.json dist/src/stickers/data/catalog.json
 
-FROM server-build AS server-runtime-deps
+# Pruning only depends on the lockfile. Source edits can reuse this layer.
+FROM server-deps AS server-runtime-deps
 
 RUN npm prune --omit=dev --no-audit --no-fund \
   && npm cache clean --force

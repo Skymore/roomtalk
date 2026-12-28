@@ -8,6 +8,8 @@
 **/coverage
 client-heroui/e2e
 client-heroui/test-results
+client-heroui/src/**/*.test.ts
+client-heroui/src/**/*.test.tsx
 server/test-results
 server/src/**/*.test.ts
 
@@ -23,6 +25,9 @@ server/dist
 docs
 ops
 output
+runtime
+tmp
+.env.compose
 server/roomtalk_code_agent_runner
 server/scripts
 
