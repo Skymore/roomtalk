@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   answerPersonalAgentTaskInput: vi.fn(), personalGoogleRequest: vi.fn(), readPersonalAgentAction: vi.fn(),
 }));
 vi.mock('../utils/personalAgent', async importOriginal=>({...await importOriginal<typeof import('../utils/personalAgent')>(),...api}));
-vi.mock('react-i18next', () => ({useTranslation: () => ({t: (key: string, data?: {count?:number}) => data?.count ? [key, data.count].join(' ') : key})}));
+vi.mock('react-i18next', () => ({useTranslation: () => ({i18n:{language:'zh'},t: (key: string, data?: {count?:number}) => data?.count ? [key, data.count].join(' ') : key})}));
 vi.mock('@iconify/react', () => ({Icon: () => null}));
 vi.mock('./PersonalAgentTaskArtifacts', () => ({PersonalAgentTaskArtifacts: () => null}));
 vi.mock('./MarkdownContent', () => ({MarkdownContent: () => null}));
@@ -423,6 +423,50 @@ describe('Personal Agent pending items', () => {
     expect(screen.queryByTestId('personal-pending-item')).toBeNull();
   });
 
+  it('shows one action per pending item and formats both lists in the interface language',async()=>{
+    const notice={id:'notice',title:'Trip',body:'Which station?',roomId:'main',createdAt:time};
+    api.readPersonalAgentPending.mockResolvedValue(list(input,review));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],total:1,unread:1});
+    render(<PersonalAgentInbox clientId="owner" rooms={[task().room]} onTask={vi.fn()} onChange={vi.fn()} showError={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
+    const card=await screen.findByTestId('personal-update-card');
+    const pending=await screen.findAllByTestId('personal-pending-item');
+    expect(pending).toHaveLength(2);
+    expect(within(pending[0]).getByText('personalPendingAnswer')).toBeTruthy();
+    expect(within(pending[1]).getByText('personalPendingReview')).toBeTruthy();
+    expect(screen.queryByText('personalTaskInputNeeded')).toBeNull();
+    expect(screen.queryByText('personalGoogleNeedsReview')).toBeNull();
+    for (const row of [...pending,card]) {
+      const stamp=row.querySelector('time')!;
+      expect(stamp.dateTime).toBe(time);
+      expect(stamp.textContent).toBe(new Date(time).toLocaleString('zh'));
+    }
+    expect(within(card).getByRole('button',{name:'personalUpdateViewTask',description:notice.title})).toBeTruthy();
+    const body=within(card).getByText(notice.body);
+    expect(body.closest('button')).toBeNull();
+    fireEvent.click(body);
+    expect(api.markPersonalAgentNotificationRead).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a task from a read-only receipt when paging through notices',async()=>{
+    const first={id:'first',title:'Recorded',createdAt:time,body:'',readAt:time};
+    const second={id:'second',title:'Next trip',createdAt:time,body:'New dates',readAt:time,roomId:'main'};
+    api.readPersonalAgentNotifications.mockImplementation(async (_owner,_unread,offset)=>({
+      notifications:offset ? [second] : [first],total:2,unread:0,
+    }));
+    const onTask=vi.fn();
+    render(<PersonalAgentInbox clientId="owner" rooms={[task().room]} onTask={onTask} onChange={vi.fn()} showError={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
+    const receipt=await screen.findByTestId('personal-update-card');
+    expect(within(receipt).getByText('personalNotificationRead')).toBeTruthy();
+    expect(within(receipt).queryByRole('button')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'loadMore'}));
+    fireEvent.click(await screen.findByRole('button',{name:'personalUpdateViewTask',description:second.title}));
+    await waitFor(()=>expect(onTask).toHaveBeenCalledWith(second.roomId));
+    expect(api.readPersonalAgentNotifications).toHaveBeenCalledWith('owner',false,1);
+    expect(api.markPersonalAgentNotificationRead).not.toHaveBeenCalled();
+  });
+
   it('counts unread separately and marking a notification read preserves pending input',async()=>{
     const notice = {id:'notice',kind:'task_input',title:'Question',createdAt:time,body:'Check the request'};
     api.readPersonalAgentPending.mockResolvedValue(list(input));
@@ -465,6 +509,8 @@ describe('Personal Agent pending items', () => {
     expect(screen.queryByText('personalNotificationCaughtUp')).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'retry'}));
     await screen.findByText('personalNotificationCaughtUp');
+    expect(screen.queryByText('personalNotificationEmptyHint')).toBeNull();
+    expect(screen.queryByText('notifications')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

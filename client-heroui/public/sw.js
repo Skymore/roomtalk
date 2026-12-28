@@ -77,6 +77,37 @@ const deliver = async (client, reply, notificationId) => {
   return result !== 'busy';
 };
 
+const canNavigate = async page => (await askPage(page, { type: 'room_navigation_ready' })) === 'ready';
+
+const openRoom = async (pages, href) => {
+  for (const page of pages) {
+    if (page.url !== href) continue;
+    try {
+      await page.focus();
+      return;
+    } catch {
+      // The matching tab closed since matchAll.
+    }
+  }
+
+  const candidates = pages.filter(page => page.url !== href && 'navigate' in page);
+  const ready = await Promise.all(candidates.map(canNavigate));
+  for (const [index, page] of candidates.entries()) {
+    if (!ready[index]) continue;
+    try {
+      await page.focus();
+      // A task may have opened while focus was pending. Navigation unloads
+      // the whole page, so require a fresh confirmation even on the first tab.
+      if (!await canNavigate(page)) continue;
+      await page.navigate(href);
+      return;
+    } catch {
+      // A closing tab may reject either focus or navigation.
+    }
+  }
+  return self.clients.openWindow(href);
+};
+
 const openNotification = async (targetUrl, notificationId) => {
   const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   // Published sites also live on this origin. Only reuse RoomTalk tabs.
@@ -96,6 +127,9 @@ const openNotification = async (targetUrl, notificationId) => {
     return self.clients.openWindow(targetUrl.href);
   }
 
+  if (targetUrl.origin === self.location.origin && targetUrl.pathname === '/' && targetUrl.searchParams.get('room')) {
+    return openRoom(chatWindows, targetUrl.href);
+  }
   const client = chatWindows.find(tab => tab.url === targetUrl.href) || chatWindows[0];
   if (!client) return self.clients.openWindow(targetUrl.href);
   await client.focus();

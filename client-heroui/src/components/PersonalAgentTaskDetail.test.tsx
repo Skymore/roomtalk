@@ -230,6 +230,7 @@ describe('OpenMuse task detail layout',()=>{
     api.readPersonalAgentTask.mockResolvedValue(data);
     open();
     const [city,date]=await screen.findAllByLabelText('personalTaskAnswer');
+    expect(document.querySelectorAll('form[data-personal-answer]')).toHaveLength(2);
     fireEvent.change(date,{target:{value:'Tomorrow'}});
     expect(screen.getAllByLabelText('personalTaskAnswer')[1]).toBe(date);
     fireEvent.change(city,{target:{value:'Vancouver'}});
@@ -268,6 +269,7 @@ describe('OpenMuse task detail layout',()=>{
     await act(async()=>finish());
     expect(document.activeElement === close).toBe(true);
     expect(within(screen.getByTestId('personal-saved-answer')).getByText('Toronto')).toBeTruthy();
+    expect(document.querySelector('[data-personal-answer]')).toBeNull();
     expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
     expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull();
   });
@@ -282,12 +284,14 @@ describe('OpenMuse task detail layout',()=>{
     api.readPersonalAgentTask.mockResolvedValueOnce(data).mockRejectedValue(new Error('Offline'));
     render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={onSubmit}/>);
     fireEvent.change(await screen.findByLabelText('Name'),{target:{value:'Alex'}});
+    expect(document.querySelector('form[data-personal-answer]')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox',{name:'Member'}));
     fireEvent.click(screen.getByRole('button',{name:'personalTaskContinue'}));
     const saved=within(await screen.findByTestId('personal-saved-answer'));
     expect(saved.getByText('Lee')).toBeTruthy();
     expect(saved.getByText('personalTaskUnchecked')).toBeTruthy();
     const local=within(screen.getByTestId('personal-answer-draft'));
+    expect(document.querySelector('[data-personal-answer]')).toBe(screen.getByTestId('personal-answer-draft'));
     expect(local.getByText('Alex')).toBeTruthy();
     expect(local.getByText('personalTaskChecked')).toBeTruthy();
     expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull();

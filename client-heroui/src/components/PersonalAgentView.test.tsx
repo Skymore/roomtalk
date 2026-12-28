@@ -237,7 +237,7 @@ describe('PersonalAgentView', () => {
     const bell = await screen.findByRole('button', { name: 'personalUpdates' });
     fireEvent.click(bell);
     fireEvent.click(await screen.findByRole('button', { name: 'personalUpdateRead' }));
-    await screen.findByRole('button', { name: 'personalNotificationRead' });
+    await screen.findByText('personalNotificationRead');
     await act(async () => finish({ unread: 1 }));
     expect(bell.nextElementSibling).toBeNull();
   });
@@ -279,10 +279,9 @@ describe('PersonalAgentView', () => {
     expect(screen.getByTestId('personal-update-card')).toBeTruthy();
     api.markPersonalAgentNotificationRead.mockResolvedValue({ notification: { ...notice, readAt: snapshot.profile.updatedAt } });
     fireEvent.click(screen.getByRole('button', { name: 'personalUpdateRead' }));
-    await screen.findByRole('button',{name:'personalNotificationRead'});
-    expect(screen.getByTestId('personal-update-card')).toBeTruthy();
+    await screen.findByText('personalNotificationRead');
+    expect(within(screen.getByTestId('personal-update-card')).queryByRole('button')).toBeNull();
     expect(bell.nextElementSibling).toBeNull();
-    expect((screen.getByRole('button', { name: 'personalNotificationRead' }) as HTMLButtonElement).disabled).toBe(true);
     openMemorySettings();
     fireEvent.click(screen.getByLabelText('personalShowUpdates'));
     api.updatePersonalAgentProfile.mockResolvedValue({ profile: { ...snapshot.profile, showUpdates: false, pushEnabled: true } });

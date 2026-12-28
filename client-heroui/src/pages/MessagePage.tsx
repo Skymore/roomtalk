@@ -224,6 +224,12 @@ export const MessagePage: React.FC = () => {
       if (event.origin !== window.location.origin || localStorage.getItem("clientId") !== clientId) return;
       const { type, notificationId: id } = event.data ?? {};
       const open = activeNotification.current;
+      if (type === "room_navigation_ready") {
+        // Task forms can also be open from the inbox, outside the notification dialog.
+        const busy = open || document.querySelector("[data-personal-answer]");
+        event.ports[0]?.postMessage(busy ? "busy" : "ready");
+        return;
+      }
       if (type === "personal_agent_notification_ready") {
         // An older worker still expects its original idle/open response.
         event.ports[0]?.postMessage(event.data.confirm ? { confirm: true, open } : open ? { open } : "accepted");

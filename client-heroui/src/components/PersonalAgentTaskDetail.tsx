@@ -42,7 +42,7 @@ interface SubmitInput { (request:PersonalAgentInputRequest,answer:Answer):Promis
 
 function AnswerSummary({answer, draft = false, question}: {answer: Answer; draft?: boolean; question?: string}) {
   const {t}=useTranslation();
-  return <div data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'} className="select-text space-y-1 whitespace-pre-wrap rounded-xl bg-content1 p-3 text-sm">
+  return <div data-personal-answer={draft || undefined} data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'} className="select-text space-y-1 whitespace-pre-wrap rounded-xl bg-content1 p-3 text-sm">
     <h4 className="font-medium">{question || t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>
     {answer.text && <p>{answer.text}</p>}
     {!!Object.keys(answer.fields).length && <dl>{Object.entries(answer.fields).map(([name,value])=>
@@ -98,7 +98,7 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
     setDraft(next);
   };
   const editField=(name:string,value:string|boolean)=>edit({...answer,fields:{...answer.fields,[name]:value}});
-  return <form ref={attachForm} aria-labelledby={questionId} className="space-y-2.5 [overflow-wrap:anywhere]" onSubmit={event=>{
+  return <form data-personal-answer ref={attachForm} aria-labelledby={questionId} className="space-y-2.5 [overflow-wrap:anywhere]" onSubmit={event=>{
     event.preventDefault();
     if(busy || disabled)return;
     keepAnswerFocus(event.currentTarget);

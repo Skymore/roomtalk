@@ -2225,7 +2225,7 @@ test.describe('personal updates across devices', () => {
   const title = 'Plan a train journey';
   test.setTimeout(75000);
 
-  const prepare = async (page: Page, withQuestions = true) => {
+  const prepare = async (page: Page, withQuestions = true, noticeTitle = 'Train planning question') => {
     const clientId = await seedClient(page.context(), uniqueName('personal-updates'));
     await openRoomsPage(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
@@ -2249,7 +2249,7 @@ test.describe('personal updates across devices', () => {
         VALUES ($1,$2,$3,$4,$5,'[]'), ($6,$2,$3,$4,'What time?', '[]')`,
         [requestId, clientId, roomId, turnId, question, randomUUID()]);
       await store.savePersonalAgentNotification({id: noticeId, clientId, eventKey: noticeId, roomId,
-        kind: 'task_input', title: 'Train planning question', body: question, createdAt: now});
+        kind: 'task_input', title: noticeTitle, body: question, createdAt: now});
       return {headers, roomId, turnId, requestId, noticeId};
     } finally { await pool.end(); }
   };
@@ -2322,6 +2322,73 @@ test.describe('personal updates across devices', () => {
     await expect(page.getByText('This item is no longer available.', {exact:true})).toBeVisible();
   });
 
+  test('opens a room notification elsewhere until the pending answer is closed', async ({page,context,request}) => {
+    const {headers} = await prepare(page);
+    const room = await request.post(`${serverURL}/api/clients/${headers['X-Client-Id']}/rooms`, {
+      headers, data: {name:'Ride planning', type:'chat', description:''},
+    });
+    expect(room.ok()).toBe(true);
+    const url = `/?room=${encodeURIComponent((await room.json()).id)}`;
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+    });
+    await page.goto('/?personal=1');
+    await page.getByRole('button',{name:'Updates for you',exact:true}).click();
+    await page.getByTestId('personal-pending-item').filter({hasText:question}).click();
+    const dialog = page.getByRole('dialog',{name:title,exact:true});
+    const draft = dialog.getByRole('textbox');
+    await draft.fill('Union Station');
+
+    const worker = context.serviceWorkers().find(item => item.url().endsWith('/sw.js'))!;
+    const clickRoom = () => worker.evaluate(async path => {
+      // Emulate the OS click and window activation. Keep the real worker, ports and navigation.
+      const scope = self as unknown as ServiceWorkerGlobalScope & {WindowClient:{prototype:WindowClient}};
+      const opened: string[] = [];
+      scope.WindowClient.prototype.focus = async function() { return this; };
+      scope.clients.openWindow = async url => { opened.push(String(url)); return null; };
+      let done: Promise<unknown> | undefined;
+      scope.dispatchEvent(Object.assign(new Event('notificationclick'), {
+        notification:{data:{url:path}, close() {}},
+        waitUntil(promise: Promise<unknown>) { done = promise; },
+      }));
+      await done;
+      return opened;
+    }, url);
+    expect(await clickRoom()).toEqual([new URL(url,page.url()).href]);
+    await expect(draft).toHaveValue('Union Station');
+    await dialog.getByRole('button',{name:'Close',exact:true}).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await clickRoom()).toEqual([]);
+    await expect(page.getByRole('dialog').filter({hasText:'Ride planning'}).getByRole('button',{name:'Join',exact:true})).toBeVisible();
+  });
+
+  test('keeps a long update and its action on screen without dismissing pending questions', async ({page}) => {
+    const heading = 'TrainBookingReference'.repeat(5);
+    await prepare(page, true, heading);
+    await page.setViewportSize({width:320,height:568});
+    // The fixture inserted the task directly, without a realtime update.
+    await page.goto('/?personal=1');
+    const bell = page.getByRole('button',{name:'Updates for you',exact:true});
+    await bell.press('Enter');
+    const card = page.getByTestId('personal-update-card').filter({hasText:heading});
+    const badge = card.getByText('New',{exact:true});
+    await expect(badge).toBeVisible();
+    expect(await card.evaluate(row => row.scrollWidth <= row.clientWidth)).toBe(true);
+    const view = card.getByRole('button',{name:'View task',exact:true});
+    await expect(view).toBeVisible();
+    expect((await view.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await view.press('Enter');
+    const task = page.getByRole('dialog',{name:title,exact:true});
+    await expect(task.getByRole('heading',{name:question})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(bell).toBeFocused();
+    await bell.press('Enter');
+    await expect(card).toBeVisible();
+    await expect(badge).toHaveCount(0);
+    await expect(page.getByTestId('personal-pending-item')).toHaveCount(2);
+  });
+
   test('submits only the chosen question from a narrow notification form', async ({page,request}) => {
     const {noticeId,roomId,headers} = await prepare(page);
     await page.setViewportSize({width:320,height:568});
@@ -2335,6 +2402,8 @@ test.describe('personal updates across devices', () => {
     const submit = time.getByRole('button', {name:'Continue task',exact:true});
     expect((await submit.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     expect(await dialog.evaluate(node=>node.scrollWidth <= node.clientWidth)).toBe(true);
+    // press() skips actionability checks. Revalidation can disable the button as the sheet opens.
+    await submit.click({trial:true});
     const sent = page.waitForResponse(response=>response.request().method()==='POST' &&
       response.url().startsWith(`${root}/tasks/${roomId}/inputs/`));
     await submit.press('Enter');

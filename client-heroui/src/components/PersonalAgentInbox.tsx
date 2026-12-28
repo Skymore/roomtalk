@@ -24,7 +24,7 @@ interface InboxProps {
 const itemKey = (item: PersonalAgentPendingItem) => `${item.kind}:${item.id}`;
 
 export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError, revision}: InboxProps) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
   const [open, setOpen] = React.useState(false);
   const [unread, setUnread] = React.useState(0);
   const [total, setTotal] = React.useState(0);
@@ -145,37 +145,35 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
       </Button>
       {(unread > 0 || total > 0) && <span aria-hidden="true" className="pointer-events-none absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full bg-secondary"/>}
     </div>
-    <Modal ref={dialog} isOpen={open} onClose={close} scrollBehavior="inside">
-      <ModalContent className="personal-agent-theme">
-        <ModalHeader>{t('personalUpdates')}</ModalHeader>
-        <ModalBody className="gap-5 pb-6">
-          {(items.length > 0 || failed || loading) && <section className="space-y-2" aria-label={t('personalPending')}>
+    <Modal ref={dialog} isOpen={open} onClose={close} scrollBehavior="inside"
+      classNames={{closeButton:'flex size-11 items-center justify-center'}}>
+      <ModalContent className="personal-agent-theme rounded-xl shadow-none">
+        <ModalHeader className="pe-14">{t('personalUpdates')}</ModalHeader>
+        <ModalBody className="gap-5 pb-5 [overflow-wrap:anywhere]">
+          {(items.length > 0 || failed || loading) && <section className="space-y-1" aria-label={t('personalPending')}>
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               {t('personalPending')}
-              {items.length > 0 && <span className="rounded-full bg-secondary/10 px-2 py-0.5 text-xs text-secondary">{total}</span>}
+              {items.length > 0 && <span className="text-xs text-secondary">{total}</span>}
             </h3>
-            {items.map(item => {
-              const label = t(item.kind === 'input' ? 'personalTaskInputNeeded' : 'personalGoogleNeedsReview');
-              const title = item.title.trim() || label;
-              return <button key={itemKey(item)} type="button" data-testid="personal-pending-item" data-kind={item.kind} data-item-id={item.id}
-                className="flex w-full items-center gap-2 rounded-2xl bg-content2 p-3 text-left hover:bg-default-200"
+            <div className="divide-y divide-divider">
+              {items.map(item => <button key={itemKey(item)} type="button" data-testid="personal-pending-item" data-kind={item.kind} data-item-id={item.id}
+                className="flex min-h-11 w-full items-center gap-3 py-2.5 text-left text-sm hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary"
                 onClick={event => { trigger.current = event.currentTarget; setSelected(item); }}>
-                <span className="min-w-0 flex-1 space-y-1">
-                  {title !== label && <span className="block text-xs text-default-500">{label}</span>}
-                  <span className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere]">{title}</span>
-                  <time dateTime={item.createdAt} className="block text-xs text-default-500">{new Date(item.createdAt).toLocaleString()}</time>
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="block font-medium">{item.title.trim() || t(item.kind === 'input' ? 'personalTaskInputNeeded' : 'personalGoogleNeedsReview')}</span>
+                  <time dateTime={item.createdAt} className="block text-xs text-default-600">{new Date(item.createdAt).toLocaleString(i18n.language)}</time>
                 </span>
-                <span className="max-w-[40%] shrink-0 rounded-full bg-secondary/10 px-3 py-2 text-center text-xs font-semibold text-secondary">
+                <span className="max-w-[40%] shrink-0 px-1 text-center font-medium text-secondary">
                   {t(item.kind === 'input' ? 'personalPendingAnswer' : 'personalPendingReview')}
                 </span>
-              </button>;
-            })}
+              </button>)}
+            </div>
             {loading && !items.length && <Spinner size="sm" label={t('personalAgentLoading')}/>}
             {failed ? <div className="flex flex-wrap items-center gap-2 text-sm">
               <p role="alert" className="text-danger">{t('personalPendingLoadFailed')}</p>
-              <Button size="sm" onPress={() => void load()}>{t('retry')}</Button>
+              <Button className="min-h-11 rounded-lg" onPress={() => void load()}>{t('retry')}</Button>
             </div> : items.length > 0 && nextOffset.current < total &&
-              <Button size="sm" variant="light" isLoading={loading} onPress={() => void load(true)}>{t('loadMore')}</Button>}
+              <Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={() => void load(true)}>{t('loadMore')}</Button>}
           </section>}
           <PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={open}
             showEmpty={!loading && !failed && total === 0} onUnreadChange={setUnread}

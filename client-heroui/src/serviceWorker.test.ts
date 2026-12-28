@@ -14,6 +14,12 @@ const tab = (path: string) => ({
 });
 const ready = { confirm: true, open: null };
 const probe = 'personal_agent_notification_ready';
+const roomProbe = { type: 'room_navigation_ready' };
+const roomPage = (reply = 'ready') => {
+  const page = tab('/');
+  page.postMessage.mockImplementation((_message, ports) => ports[0].postMessage(reply));
+  return page;
+};
 const respond = (page: ReturnType<typeof tab>, delivery = 'accepted') => {
   page.postMessage.mockImplementation((message, ports) => {
     ports[0].postMessage(message.type === probe ? ready : delivery);
@@ -169,9 +175,59 @@ describe('opening a push notification', () => {
     const target = tab('/?room=2');
     const clients = await clickNotification([current, target], '/?room=2');
     expect(target.focus).toHaveBeenCalledOnce();
+    expect(target.postMessage).not.toHaveBeenCalled();
+    expect(current.postMessage).not.toHaveBeenCalled();
     expect(current.navigate).not.toHaveBeenCalled();
     expect(target.navigate).not.toHaveBeenCalled();
     expect(clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('checks the page again after focus and leaves a newly opened task alone', async () => {
+    const first = roomPage(), other = roomPage();
+    first.focus.mockImplementation(() => {
+      first.postMessage.mockImplementation((_message, ports) => ports[0].postMessage('busy'));
+    });
+    const clients = await clickNotification([first, other], '/?room=2');
+    for (const page of [first, other]) {
+      expect(page.postMessage.mock.calls.map(([message]) => message)).toEqual([roomProbe, roomProbe]);
+      expect(page.postMessage.mock.invocationCallOrder[0]).toBeLessThan(page.focus.mock.invocationCallOrder[0]);
+      expect(page.postMessage.mock.invocationCallOrder[1]).toBeGreaterThan(page.focus.mock.invocationCallOrder[0]);
+    }
+    expect(first.navigate).not.toHaveBeenCalled();
+    expect(other.navigate).toHaveBeenCalledExactlyOnceWith(origin + '/?room=2');
+    expect(clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('opens the room separately when no page confirms, including an old or silent page', async () => {
+    const pages = [roomPage('busy'), roomPage('accepted'), tab('/'), tab('/p/site/')];
+    const clients = await clickNotification(pages, '/?room=2');
+    for (const page of pages) {
+      expect(page.navigate).not.toHaveBeenCalled();
+      expect(page.focus).not.toHaveBeenCalled();
+    }
+    expect(pages.at(-1)!.postMessage).not.toHaveBeenCalled();
+    expect(clients.openWindow).toHaveBeenCalledExactlyOnceWith(origin + '/?room=2');
+  });
+
+  it('skips closing windows without losing the original room link', async () => {
+    const exact = tab('/?room=2'), closed = roomPage(), last = roomPage();
+    exact.focus.mockRejectedValue(new Error('closed'));
+    closed.navigate.mockRejectedValue(new Error('closed'));
+    last.focus.mockRejectedValue(new Error('closed'));
+    const clients = await clickNotification([closed, exact, last], '/?room=2');
+    expect(exact.focus).toHaveBeenCalledOnce();
+    expect(closed.navigate).toHaveBeenCalledExactlyOnceWith(origin + '/?room=2');
+    expect(last.navigate).not.toHaveBeenCalled();
+    expect(clients.openWindow).toHaveBeenCalledExactlyOnceWith(origin + '/?room=2');
+  });
+
+  it('does not navigate when focus succeeds but the second check times out', async () => {
+    const page = tab('/');
+    page.postMessage.mockImplementationOnce((_message, ports) => ports[0].postMessage('ready'));
+    const clients = await clickNotification([page], '/?room=2');
+    expect(page.focus).toHaveBeenCalledOnce();
+    expect(page.navigate).not.toHaveBeenCalled();
+    expect(clients.openWindow).toHaveBeenCalledExactlyOnceWith(origin + '/?room=2');
   });
 
   it('leaves a published site alone when no chat tab is open', async () => {

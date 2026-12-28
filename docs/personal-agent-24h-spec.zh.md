@@ -415,3 +415,20 @@
 - [窗口列表](https://developer.mozilla.org/en-US/docs/Web/API/Clients/matchAll)按最近使用顺序选择同源 RoomTalk 根页面。无目标的可用性询问与[聚焦](https://developer.mozilla.org/en-US/docs/Web/API/WindowClient/focus)均有时间差。最终接收时页面同步认领通知，不等 React 完成渲染。相同 ID 复用，已有其他 ID 时拒绝，不切换表单、不查第二个目标、不标已读。关闭后释放，恢复原来的焦点、聊天和文字。冷启动期间遵循同一规则。
 - 用 [MessagePort](https://developer.mozilla.org/en-US/docs/Web/API/Client/postMessage)确认接收。明确拒绝后第二条通知仍应去其他可用页面或[原深链](https://developer.mozilla.org/en-US/docs/Web/API/Clients/openWindow)。旧页面、关闭的窗口、超时和迟到回复都要验证，不因一次超时在两个窗口打开同一内容。整个处理纳入 [waitUntil](https://developer.mozilla.org/en-US/docs/Web/API/ExtendableEvent/waitUntil)。保持账号和来源校验，普通聊天、发布站点和已读时机不变。
 - 同一任务的两个问题各有一层大色块，题目下又重复“你的回答”，按钮只有 32 像素高。改为按问题分组，保留题目、必填状态、[可访问标签](https://www.w3.org/WAI/tutorials/forms/labels/)、独立提交、PDF 字段名、异端冲突提示和草稿。提交按钮[至少 44 像素](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html)。用相同数据在 320、390 和 1280 像素宽度核查，另验长文本、键盘及多题只提交当前答案。
+
+### PA-05 与 PA-07 填写任务时收到房间消息
+
+**证据**　在 390 像素宽的 Chromium 里，从待办或个人通知打开同一任务并填写出发站。点击普通房间通知后，原标签被[导航到房间](https://developer.mozilla.org/en-US/docs/Web/API/WindowClient/navigate)，取消加入也找不回答案。含文本与复选框的 PDF 问题同样丢稿。空闲页能正常确认加入，另一条个人通知未清空原稿。
+
+**普通房间通知**
+
+- 优先聚焦地址完全匹配的 RoomTalk 页面。需要改变地址时，保住正在打开的个人通知、任务答题表单及异端回答后仍显示的本地草稿。以页面当前状态判断，不能只看地址或聚焦前的回复。任务已关闭或空闲时保留原有页面复用与入房确认。无需把答案写入存储或发给其他窗口。
+- 页面正在处理任务或无法确认时，仍可用其他空闲窗口或[打开原房间链接](https://developer.mozilla.org/en-US/docs/Web/API/Clients/openWindow)。覆盖旧页、静默页、聚焦失败、关闭和等待聚焦时才开始作答。不得导航到发布站点，不改变普通聊天以外的链接处理和个人通知的回执规则。验证真正的房间确认框及加入，模拟系统点击，不发送推送。
+
+**给你的动态**
+
+1. 中文待办同时显示“需要你提供信息”和“补充信息”，下方通知另套底色卡片和小按钮。两条待办各高 84 像素，通知高 156 像素，按钮高 32 像素。用题目、时间和一个明确动作排成行。保留两组计数、空标题类型、未读与已读状态，正文可选择。时间按[界面语言](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat)显示，保留完整日期时间。
+2. 两组都确认为空时仅保留一句当前状态。任一组加载中或失败时不误报全部处理完。保留重试、分页、审阅与回答入口。阅读通知不会完成待办，迟到的回执不能打断新操作。[键盘激活与焦点](https://www.w3.org/WAI/ARIA/apg/patterns/button/)跟随打开和关闭的内容。可操作区域至少 44 像素高。
+3. 320、390、1280 像素宽时，连续英文标题曾分别溢出 672、602、544 像素，挤走未读标记。按[窄屏重排](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)和[长词折行](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/overflow-wrap)核对同组中文、长英文与空态，标题和未读状态可见，无横向溢出。
+
+**回归中发现**　窄屏答题用例在任务复查期间对禁用的提交按钮按了回车，未产生提交请求。[Playwright 的按键操作](https://playwright.dev/docs/actionability)不等待按钮可用。验收时先检查按钮已稳定且可操作，再按一次回车。保留复查期间的禁用、未提交的另一题和服务端落库断言。

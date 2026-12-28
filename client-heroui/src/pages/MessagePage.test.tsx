@@ -544,6 +544,14 @@ const dispatchPageShow = (persisted = true) => {
   window.dispatchEvent(event);
 };
 
+const checkRoomNavigation = (worker: EventTarget) => {
+  const postMessage = vi.fn();
+  const event = new MessageEvent('message', { origin: window.location.origin, data: { type: 'room_navigation_ready' } });
+  Object.defineProperty(event, 'ports', { value: [{ postMessage }] });
+  worker.dispatchEvent(event);
+  return postMessage;
+};
+
 describe('MessagePage room session restore', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -729,6 +737,7 @@ describe('MessagePage room session restore', () => {
     try {
       localStorage.setItem('clientId', 'client-1');
       renderPage(['/?personal=1&notification=task%3A123']);
+      expect(checkRoomNavigation(worker)).toHaveBeenCalledExactlyOnceWith('busy');
       const current = await screen.findByText('task:123');
       fireEvent.click(current);
       const send = () => act(() => {
@@ -739,9 +748,29 @@ describe('MessagePage room session restore', () => {
       send();
       expect(screen.getByText('task:123')).toBe(current);
       fireEvent.click(screen.getByText('dismiss update'));
+      expect(checkRoomNavigation(worker)).toHaveBeenCalledExactlyOnceWith('ready');
       send();
       expect(await screen.findByText('task:456')).toBeTruthy();
     } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+    }
+  });
+
+  it('only reports whether a task form or a local copy of a conflicting reply needs the page', () => {
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, 'serviceWorker', { value: worker, configurable: true });
+    const answer = document.createElement('form');
+    try {
+      localStorage.setItem('clientId', 'client-1');
+      renderPage();
+      answer.setAttribute('data-personal-answer', '');
+      answer.textContent = 'private reply';
+      document.body.append(answer);
+      expect(checkRoomNavigation(worker)).toHaveBeenCalledExactlyOnceWith('busy');
+      answer.remove();
+      expect(checkRoomNavigation(worker)).toHaveBeenCalledExactlyOnceWith('ready');
+    } finally {
+      answer.remove();
       Reflect.deleteProperty(navigator, 'serviceWorker');
     }
   });
@@ -765,9 +794,11 @@ describe('MessagePage room session restore', () => {
       fireEvent.change(editor, { target: { value: 'unfinished note' } });
       const update = { type: 'personal_agent_notification', notificationId: 'task:1' };
       expect(send(update, 'https://other.example')).not.toHaveBeenCalled();
+      expect(send({ type: 'room_navigation_ready' }, 'https://other.example')).not.toHaveBeenCalled();
       expect(send({ ...update, notificationId: '' })).not.toHaveBeenCalled();
       localStorage.setItem('clientId', 'other');
       expect(send(update)).not.toHaveBeenCalled();
+      expect(checkRoomNavigation(worker)).not.toHaveBeenCalled();
       localStorage.setItem('clientId', 'client-1');
       expect(send({ type: 'personal_agent_notification_ready' })).toHaveBeenCalledWith('accepted');
       expect(screen.queryByRole('dialog')).toBeNull();
@@ -775,6 +806,7 @@ describe('MessagePage room session restore', () => {
       expect(send(probe)).toHaveBeenCalledWith({ confirm: true, open: null });
       act(() => {
         expect(send(update)).toHaveBeenCalledWith('accepted');
+        expect(checkRoomNavigation(worker)).toHaveBeenCalledExactlyOnceWith('busy');
         expect(send({ ...update, notificationId: 'task:2' })).toHaveBeenCalledWith('busy');
         expect(send(probe)).toHaveBeenCalledWith({ confirm: true, open: 'task:1' });
       });

@@ -25,7 +25,6 @@ Ported from OpenMuse NotificationsSheet in agent-ui.tsx (73a7149).
 */
 import React from 'react';
 import { Button, Spinner } from '@heroui/react';
-import { Icon } from '@iconify/react';
 import { useTranslation } from 'react-i18next';
 import { readPersonalAgentNotifications, markPersonalAgentNotificationRead, type PersonalAgentNotification } from '../utils/personalAgent';
 import type { Room } from '../utils/types';
@@ -37,7 +36,8 @@ export const PersonalAgentUpdates: React.FC<{
   onUnreadChange: (count: number) => void;
   onRoomSelect?: (room: Room)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
 }> = ({clientId,rooms,mode,enabled,showEmpty=true,onUnreadChange,onRoomSelect,onOpenUpdates,showError})=>{
-  const {t}=useTranslation();
+  const {t,i18n}=useTranslation();
+  const listId=React.useId();
   const [updates,setUpdates]=React.useState<PersonalAgentNotification[]>([]),[total,setTotal]=React.useState(0),[unread,setUnread]=React.useState(0);
   const [busy,setBusy]=React.useState<string>();
   const [loading,setLoading]=React.useState(true);
@@ -110,23 +110,46 @@ export const PersonalAgentUpdates: React.FC<{
     }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));return false;}finally{pendingRead.current=undefined;if(live.current)setBusy(undefined)}
   };
   if(!enabled||(mode==='banner'&&!updates.length))return null;
+  if(mode==='list' && showEmpty && !loading && !failed && !updates.length) {
+    return <p role="status" className="py-3 text-sm text-default-600">{t('personalNotificationCaughtUp')}</p>;
+  }
   const visible=mode==='banner' ? updates.slice(0,1) : updates;
-  return <section className="space-y-3" aria-label={t('personalUpdates')}>
-    {mode==='list'&&<h3 className="text-sm font-semibold">{t('notifications')}{unread>0 && <span className="ml-2 rounded-full bg-secondary/10 px-2 py-0.5 text-xs text-secondary">{t('personalNotificationsUnread',{count:unread})}</span>}</h3>}
+  return <section className="space-y-1" aria-label={t('notifications')}>
+    {mode==='list' && <h3 className="flex items-center gap-2 text-sm font-semibold">
+      {t('notifications')}
+      {unread>0 && <span className="text-xs text-secondary">{t('personalNotificationsUnread',{count:unread})}</span>}
+    </h3>}
     {loading&&!updates.length&&<Spinner size="sm" label={t('personalAgentLoading')}/>}
-    {failed&&<div className="flex flex-wrap items-center gap-2 text-sm"><p role="alert" className="text-danger">{t('personalNotificationsLoadFailed')}</p><Button size="sm" isLoading={loading} onPress={()=>void refresh()}>{t('retry')}</Button></div>}
-    {mode==='list'&&showEmpty&&!loading&&!failed&&!updates.length&&<div className="space-y-2 py-8 text-center"><Icon icon="lucide:bell" className="mx-auto h-6 w-6 text-default-400"/><p className="font-medium">{t('personalNotificationCaughtUp')}</p><p className="text-sm text-default-500">{t('personalNotificationEmptyHint')}</p></div>}
-    {mode==='list'&&!showEmpty&&!loading&&!failed&&!updates.length&&<p className="text-sm text-default-500">{t('personalNotificationsEmpty')}</p>}
-    {visible.map(notice=>{
-      const room=rooms.find(value=>value.id===notice.roomId);
-      return <article key={notice.id} className={`space-y-2 rounded-[22px] p-5 ${notice.readAt?'bg-content2':'bg-secondary/15'}`} data-testid="personal-update-card">
-      <div className="flex items-start justify-between gap-3"><h4 className="break-words font-semibold">{notice.title}</h4>{!notice.readAt && <span className="shrink-0 rounded-full bg-content1/60 px-2 py-1 text-xs dark:bg-black/20">{t('personalNotificationNew')}</span>}</div>
-      <p className="whitespace-pre-wrap break-words text-sm text-default-500">{notice.body}</p>
-      <time className="block text-xs text-default-500">{new Date(notice.createdAt).toLocaleString()}</time>
-      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy || (notice.readAt && !room))} onPress={event=>{void markRead(notice,event.target).then(navigate=>{if(navigate && room)onRoomSelect?.(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
-        {mode==='banner'&&unread>1&&<Button size="sm" variant="light" onPress={onOpenUpdates}>{t('personalUpdateMore',{count:unread-1})}</Button>}
-      </div>
-    </article>})}
-    {mode==='list'&&updates.length<total&&<Button variant="light" isLoading={loading} onPress={()=>void refresh(updates.length)}>{t('loadMore')}</Button>}
+    {failed && <div className="flex flex-wrap items-center gap-2 text-sm">
+      <p role="alert" className="text-danger">{t('personalNotificationsLoadFailed')}</p>
+      <Button className="min-h-11 rounded-lg" isLoading={loading} onPress={()=>void refresh()}>{t('retry')}</Button>
+    </div>}
+    {mode==='list'&&!loading&&!failed&&!updates.length&&<p className="py-2 text-sm text-default-600">{t('personalNotificationsEmpty')}</p>}
+    <div className="divide-y divide-divider">
+      {visible.map((notice,index)=>{
+        const room=rooms.find(value=>value.id===notice.roomId);
+        const titleId=`${listId}-title-${index}`;
+        return <article key={notice.id} className="flex items-start gap-3 py-2.5 text-sm [overflow-wrap:anywhere]" data-testid="personal-update-card">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-baseline gap-2">
+              <h4 id={titleId} className="min-w-0 font-medium">{notice.title}</h4>
+              {!notice.readAt && <span className="shrink-0 text-xs font-medium text-secondary">{t('personalNotificationNew')}</span>}
+            </div>
+            {notice.body && <p className="select-text whitespace-pre-wrap text-default-600">{notice.body}</p>}
+            <time dateTime={notice.createdAt} className="block text-xs text-default-600">{new Date(notice.createdAt).toLocaleString(i18n.language)}</time>
+          </div>
+          {notice.readAt && !room
+            ? <span className="px-1 text-xs text-default-600">{t('personalNotificationRead')}</span>
+            : <Button variant="light" color="secondary" className="h-auto min-h-11 min-w-11 max-w-[40%] shrink-0 whitespace-normal rounded-lg px-1 py-1"
+              aria-describedby={titleId} isDisabled={Boolean(busy)} onPress={event=>{
+                void markRead(notice,event.target).then(navigate=>{if(navigate && room)onRoomSelect?.(room);});
+              }}>
+              {t(room?'personalUpdateViewTask':'personalUpdateRead')}
+            </Button>}
+        </article>;
+      })}
+    </div>
+    {mode==='banner'&&unread>1&&<Button className="min-h-11 rounded-lg" variant="light" onPress={onOpenUpdates}>{t('personalUpdateMore',{count:unread-1})}</Button>}
+    {mode==='list'&&updates.length<total&&<Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={()=>void refresh(updates.length)}>{t('loadMore')}</Button>}
   </section>;
 };
