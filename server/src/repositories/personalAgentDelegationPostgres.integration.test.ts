@@ -7,8 +7,9 @@ import {PersonalAgentTaskService,PERSONAL_TASK_API_PATH} from '../services/perso
 import {createPostgresPool} from './postgresPool';
 import {PostgresStore} from './postgresStore';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
-const url=process.env.ROOM_EVENT_TEST_DATABASE_URL;
-if(url && !/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(url).pathname.slice(1)))throw Error('Delegation requires a test database');
+import { personalAgentSchedulerTestUrl } from '../testUtils/personalAgentSchedulerDatabase';
+
+const url = personalAgentSchedulerTestUrl();
 test('delegate retains complete task inputs and queued work after executor wake fails',{skip:!url},async()=>{
   const logger={info(){},warn(){},error(){},debug(){}};
   const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any);

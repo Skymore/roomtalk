@@ -6,11 +6,9 @@ import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 import type { PersonalGoogleAction, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { createPostgresPool } from './postgresPool';
 import { PostgresPool, PostgresStore } from './postgresStore';
+import { personalAgentSchedulerTestUrl } from '../testUtils/personalAgentSchedulerDatabase';
 
-const url = process.env.ROOM_EVENT_TEST_DATABASE_URL;
-if (url && !/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(url).pathname.slice(1))) {
-  throw Error('Personal agent round integration tests require a test database');
-}
+const url = personalAgentSchedulerTestUrl();
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
 
 describe('personal agent round continuations', { skip: !url }, () => {

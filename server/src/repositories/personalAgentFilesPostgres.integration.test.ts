@@ -6,8 +6,9 @@ import { PostgresStore, PostgresPool } from './postgresStore';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
 import {PersonalAgentTaskService} from '../services/personalAgentTasks';
 import { PersonalAgentFile } from '../types';
-const url=process.env.ROOM_EVENT_TEST_DATABASE_URL;
-if(url&&!/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(url).pathname.slice(1)))throw Error('Personal files require a test database');
+import { personalAgentSchedulerTestUrl } from '../testUtils/personalAgentSchedulerDatabase';
+
+const url = personalAgentSchedulerTestUrl();
 const logger={ info(){},warn(){},error(){},debug(){} },owner=`files-${randomUUID()}`,other=`files-other-${randomUUID()}`;
 describe('personal files PostgreSQL',{ skip: !url },()=>{
   let pool: PostgresPool,store: PostgresStore;
