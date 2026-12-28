@@ -139,7 +139,7 @@ export interface PersonalGoogleAction {
   status: 'awaiting_review' | 'executing' | 'denied' | 'expired' | 'succeeded' | 'failed' | 'outcome_unknown';
   createdAt: string; expiresAt: string; result?: string; error?: string;
 }
-export interface PersonalGoogleDraft extends EmailDraft { id: string; createdAt: string; }
+export interface PersonalGoogleDraft extends EmailDraft { id: string; createdAt: string; replyConnectionId?: string; }
 export interface PersonalGoogleRecord {
   clientId: string; kind: 'mail' | 'event' | 'draft' | 'action' | 'attachment' | 'activity'; id: string;
   data: Record<string, unknown>; connectionId?: string; updatedAt: string;

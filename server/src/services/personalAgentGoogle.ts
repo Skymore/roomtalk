@@ -51,14 +51,14 @@ export class PersonalAgentGoogleService {
   }
   async mail(clientId: string, query = 'in:inbox') {
     if (query.length > 4000) throw new RangeError('Mail search is too long');
-    const connection = await this.connection(clientId);
-    return {mail:await this.cacheMail(clientId,await this.google(clientId,connection.connectionId).listMail(query || 'in:inbox'),connection.connectionId)};
+    const { account, connectionId } = await this.connection(clientId);
+    return {account, connectionId, mail:await this.cacheMail(clientId,await this.google(clientId,connectionId).listMail(query || 'in:inbox'),connectionId)};
   }
   async thread(clientId: string, id: string) {
-    const connection = await this.connection(clientId);
-    const mail = await this.cacheMail(clientId,await this.google(clientId,connection.connectionId).getThread(id),connection.connectionId);
+    const { account, connectionId } = await this.connection(clientId);
+    const mail = await this.cacheMail(clientId,await this.google(clientId,connectionId).getThread(id),connectionId);
     if (!mail.length) throw new PersonalGoogleError('Mail thread not found',404);
-    return {mail:mail.sort((a,b)=>a.date.localeCompare(b.date))};
+    return {account, connectionId, mail:mail.sort((a,b)=>a.date.localeCompare(b.date))};
   }
   async message(clientId:string,id:string){
     const connection=await this.connection(clientId);
@@ -70,24 +70,33 @@ export class PersonalAgentGoogleService {
     return {mail};
   }
   async calendars(clientId: string) {
-    const connection = await this.connection(clientId);
-    return {calendars:await this.google(clientId,connection.connectionId).listCalendars()};
+    const { account, connectionId } = await this.connection(clientId);
+    return {account, connectionId, calendars:await this.google(clientId,connectionId).listCalendars()};
   }
   async events(clientId: string, raw: unknown) {
     const options = z.object({calendarId:z.string().min(1).max(1024).optional(),
       timeMin:z.iso.datetime({offset:true}).optional(),timeMax:z.iso.datetime({offset:true}).optional()}).parse(raw);
     if (options.timeMin && options.timeMax && (Date.parse(options.timeMax)<=Date.parse(options.timeMin) || Date.parse(options.timeMax)-Date.parse(options.timeMin)>366*86400000)) throw new RangeError('Choose a calendar range of at most 366 days');
-    const connection = await this.connection(clientId);
-    const events = await this.google(clientId,connection.connectionId).listEvents(options);
-    for (const event of events) await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,connection.connectionId);
-    return {events};
+    const { account, connectionId } = await this.connection(clientId);
+    const events = await this.google(clientId,connectionId).listEvents(options);
+    for (const event of events) await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,connectionId);
+    return {account, connectionId, events};
   }
   async drafts(clientId: string) { return {drafts:(await this.records(clientId,'draft')).map(item=>({...item.data as unknown as PersonalGoogleDraft,updatedAt:item.updatedAt}))}; }
   async saveDraft(clientId: string, raw: unknown) {
-    const value = emailDraftSchema.extend({id:z.string().uuid().optional(),expectedUpdatedAt:z.string().optional()}).parse(raw);
+    const value = emailDraftSchema.extend({id:z.string().uuid().optional(),expectedUpdatedAt:z.string().optional(),
+      replyConnectionId:z.string().min(1).optional()}).parse(raw);
     const existing = value.id ? (await this.records(clientId,'draft',value.id))[0] : undefined;
     if (value.id && !existing) throw new PersonalGoogleError('Draft not found',404);
     const {expectedUpdatedAt,id:requestedId,...draft} = value;
+    // A reply retains its original thread and grant, including an unknown
+    // grant on older drafts. Saving local text does not require Google access.
+    const previous = existing?.data as Partial<PersonalGoogleDraft> | undefined;
+    if (previous?.replyToMessageId || previous?.threadId) {
+      draft.replyToMessageId = previous.replyToMessageId;
+      draft.threadId = previous.threadId;
+      draft.replyConnectionId = previous.replyConnectionId;
+    } else if (!draft.replyToMessageId && !draft.threadId) delete draft.replyConnectionId;
     const id = requestedId ?? randomUUID();
     const saved = await this.put(clientId,'draft',id,{...draft,id,createdAt:existing?.data.createdAt ?? new Date().toISOString()},undefined,expectedUpdatedAt);
     return {draft:{...saved.data as unknown as PersonalGoogleDraft,updatedAt:saved.updatedAt}};
@@ -110,10 +119,27 @@ export class PersonalAgentGoogleService {
     await this.put(clientId,'attachment',reference,{fileId:result.file.id},connection.connectionId);
     return result;
   }
-  async propose(clientId: string, raw: unknown,source?:{roomId:string;turnId:string}) {
-    const input = proposalSchema.parse(raw), connection = await this.connection(clientId);
+  async propose(clientId: string, raw: unknown, source?:{roomId:string;turnId:string}, expectedConnectionId?: string) {
+    const connection = await this.connection(clientId);
+    if (expectedConnectionId !== undefined && connection.connectionId !== expectedConnectionId)
+      throw new PersonalGoogleError('Google connection changed. Check the account before preparing this action.',409);
+    const input = proposalSchema.parse(raw);
     let target: CalendarEvent | undefined, targetVersion: string | undefined;
-    if (input.kind === 'email.send') for (const id of input.data.attachmentIds) await this.files.get(clientId,id);
+    if (input.kind === 'email.send') {
+      const { replyToMessageId, threadId } = input.data;
+      if (replyToMessageId !== undefined || threadId !== undefined) {
+        // The editor's grant is not part of the parsed Gmail payload.
+        const { replyConnectionId } = (raw as { data: { replyConnectionId?: unknown } }).data;
+        const sameConnection = replyConnectionId === undefined || replyConnectionId === connection.connectionId;
+        const mail = sameConnection && replyToMessageId ? (await this.records(clientId,'mail',replyToMessageId))[0] : undefined;
+        if (!mail || mail.connectionId !== connection.connectionId || typeof mail.data.threadId !== 'string'
+          || !mail.data.threadId || (threadId !== undefined && mail.data.threadId !== threadId)) {
+          throw new PersonalGoogleError('Open the original message in the connected mailbox before replying.',409,'google_reply_unavailable');
+        }
+        input.data.threadId = mail.data.threadId;
+      }
+      for (const id of input.data.attachmentIds) await this.files.get(clientId,id);
+    }
     if (input.kind === 'calendar.update' || input.kind === 'calendar.delete') {
       const reviewed = await this.google(clientId,connection.connectionId).reviewEvent(input.data.calendarId,input.data.eventId);
       target = reviewed.event; targetVersion = reviewed.version;

@@ -140,7 +140,12 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json(await google().action(profile.clientId, req.params.id));
   }));
-  app.post('/api/personal-agent/actions',withProfile(async (req,res,profile)=>res.status(201).json(await google().propose(profile.clientId,req.body))));
+  app.post('/api/personal-agent/actions',withProfile(async (req,res,profile)=>{
+    const expected = req.body?.expectedConnectionId;
+    if (typeof expected !== 'string' || !expected.trim())
+      throw new PersonalGoogleError('Check the Google account before preparing this action.',409);
+    return res.status(201).json(await google().propose(profile.clientId,req.body,undefined,expected));
+  }));
   app.post('/api/personal-agent/actions/:id/decide',withProfile(async (req,res,profile)=>{
     const input = z.object({expectedUpdatedAt:z.string(),decision:z.enum(['approve','deny'])}).parse(req.body);
     const result=await google().decide(profile.clientId,req.params.id,input.expectedUpdatedAt,input.decision);

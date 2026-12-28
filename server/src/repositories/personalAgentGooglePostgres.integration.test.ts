@@ -27,6 +27,7 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     const url = new URL(request.url);
     if (url.pathname === '/token') return Response.json({access_token:'synthetic-access-token',refresh_token:'synthetic-refresh-token',expires_in:3600,scope:scopes});
     if (url.pathname.endsWith('/profile')) return Response.json({emailAddress:'owner@example.com'});
+    if (url.pathname.endsWith('/calendarList')) return Response.json({items:[]});
     if (url.pathname.endsWith('/revoke')) return new Response(null,{status:200});
     if (url.pathname.endsWith('/messages/send')) return Response.json({id:'sent-1',threadId:'thread-1'});
     if (url.pathname.endsWith('/events/event-1')) return Response.json(event);
@@ -264,6 +265,88 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
   });
 
   const email = { kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Private title', body: 'Private body' } };
+  it('labels a slow calendar response with its original grant after a reconnect', async () => {
+    await connect();
+    const { connectionId, account } = await auth.status(owner);
+    const result = await duringRequest('/calendarList', () => service.calendars(owner), connect);
+    assert.notEqual((await auth.status(owner)).connectionId, connectionId);
+    assert.deepEqual(result, { connectionId, account, calendars: [] });
+  });
+
+  it('rejects stale editors before looking up files or events even for the same mailbox', async t => {
+    await connect();
+    const original = (await auth.status(owner)).connectionId!;
+    await connect();
+    const current = (await auth.status(owner)).connectionId!;
+    assert.notEqual(original, current);
+    const get = t.mock.method(files, 'get', async () => ({ file: { name: 'Local.pdf' } }));
+    const before = await reviewCounts(), start = requests.length;
+    const attached = { ...email, data: { ...email.data, attachmentIds: ['local'] } };
+    const data = { calendarId: 'primary', eventId: event.id, title: 'Edited', start: event.start.dateTime, end: event.end.dateTime };
+    for (const proposal of [attached, { kind: 'calendar.create', data }, { kind: 'calendar.update', data }, { kind: 'calendar.delete', data }]) {
+      await assert.rejects(service.propose(owner, proposal, undefined, original), conflict);
+    }
+    assert.equal(get.mock.callCount(), 0);
+    assert.equal(requests.length, start);
+    assert.deepEqual(await reviewCounts(), before);
+    assert.equal((await service.propose(owner, attached, undefined, current)).action.connectionId, current);
+    assert.equal(get.mock.callCount(), 1);
+    await auth.disconnect(owner, current);
+    await assert.rejects(service.propose(owner, attached, undefined, current), conflict);
+    assert.equal(get.mock.callCount(), 1);
+  });
+
+  it('checks reply message and thread on the original connection, including tool proposals', async () => {
+    await connect();
+    const first = (await auth.status(owner)).connectionId!;
+    const { source, finish } = await runningSource();
+    const reply = { ...email, data: { ...email.data, replyToMessageId: 'message', threadId: 'thread' } };
+    const cache = (connectionId: string) => store.savePersonalGoogleRecord({ clientId: owner, kind: 'mail', id: 'message',
+      data: { id: 'message', threadId: 'thread' }, connectionId, updatedAt: new Date().toISOString() });
+    await cache(first);
+    await connect();
+    const current = (await auth.status(owner)).connectionId!, before = await reviewCounts(), start = requests.length;
+    await assert.rejects(service.propose(owner, reply, undefined, current), conflict);
+    await assert.rejects(service.propose(owner, reply, source), conflict);
+    await cache(current);
+    await assert.rejects(service.propose(owner, reply, undefined, first), conflict);
+    const draft = (replyConnectionId: string) => ({ ...reply, data: { ...reply.data, replyConnectionId } });
+    await assert.rejects(service.propose(owner, draft(first), undefined, current), conflict);
+    for (const refs of [{ threadId: 'wrong' }, { replyToMessageId: 'missing' }, { replyToMessageId: undefined }]) {
+      await assert.rejects(service.propose(owner, { ...reply, data: { ...reply.data, ...refs } }, source), conflict);
+    }
+    assert.deepEqual(await reviewCounts(), before);
+    const page = await service.propose(owner, draft(current), undefined, current);
+    assert.equal(page.action.data.threadId, 'thread');
+    assert.ok(!('replyConnectionId' in page.action.data));
+    const tool = await service.propose(owner, { ...email, data: { ...email.data, replyToMessageId: 'message' } }, source);
+    assert.equal(tool.action.data.threadId, 'thread');
+    assert.equal(tool.action.sourceTurnId, source.turnId);
+    assert.equal(requests.length, start);
+    await finish('complete');
+  });
+
+  it('keeps reply provenance through draft edits and never infers it for legacy or ordinary drafts', async () => {
+    await connect();
+    const first = (await auth.status(owner)).connectionId!;
+    await auth.disconnect(owner, first);
+    const reply = { ...email.data, replyToMessageId: 'message', threadId: 'thread', attachmentIds: ['personal-pdf'] };
+    const saved = (await service.saveDraft(owner, { ...reply, replyConnectionId: first })).draft;
+    assert.equal(saved.replyConnectionId, first);
+    const legacy = (await service.saveDraft(owner, reply)).draft;
+    const ordinary = (await service.saveDraft(owner, { ...email.data, replyConnectionId: first })).draft;
+    await connect();
+    const current = (await auth.status(owner)).connectionId!;
+    for (const draft of [saved, legacy, ordinary]) {
+      const edit = { ...draft, body: 'Edited', expectedUpdatedAt: draft.updatedAt, replyConnectionId: current };
+      const updated = (await service.saveDraft(owner, edit)).draft;
+      assert.equal(updated.replyConnectionId, draft === saved ? first : undefined);
+      assert.deepEqual(updated.attachmentIds, draft.attachmentIds);
+      assert.equal(updated.body, 'Edited');
+      assert.deepEqual((await service.drafts(owner)).drafts.find(item => item.id === draft.id), updated);
+    }
+  });
+
   const rejectWrite = async (t: TestContext, kind: 'action' | 'activity', status: string) => {
     await connect();
     // Only this file's schema is affected. Fail the real INSERT or UPDATE, not the provider.

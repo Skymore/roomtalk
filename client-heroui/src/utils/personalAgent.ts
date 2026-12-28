@@ -325,12 +325,13 @@ export interface PersonalCalendarEvent {
 }
 export interface PersonalEmailDraft {
   id?: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string;
-  attachmentIds: string[]; threadId?: string; replyToMessageId?: string; updatedAt?: string;
+  attachmentIds: string[]; threadId?: string; replyToMessageId?: string; replyConnectionId?: string; updatedAt?: string;
 }
+export interface PersonalGoogleSource { connectionId: string; account: string }
 export interface PersonalGoogleAction {
   id: string; title: string; kind: 'email.send' | 'calendar.create' | 'calendar.update' | 'calendar.delete';
   data: Record<string,unknown>; account: string; status: string; createdAt:string;updatedAt: string;
-  sourceRoomId?:string;sourceTurnId?:string;
+  sourceRoomId?:string;sourceTurnId?:string;connectionId?:string;
   target?: PersonalCalendarEvent; result?: string; error?: string; expiresAt: string;
 }
 export interface PersonalGoogleStatus {

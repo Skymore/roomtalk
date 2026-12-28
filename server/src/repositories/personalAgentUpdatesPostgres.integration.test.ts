@@ -29,6 +29,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
   const owner = 'updates-' + randomUUID(), other = 'other-' + randomUUID();
   const logger = new Logger('PersonalUpdatesTest');
   const signals: string[][] = [], pushes: string[] = [], sends: number[] = [];
+  const googleReads: string[] = [];
   let reviewWakes = 0;
   let server: Server, origin: string, roomId: string, foreignRoom: string, context: CodeAgentRoomContextService;
   let database: PostgresStore, store: CompositeRoomStore, notifications: PersonalAgentNotificationService;
@@ -60,10 +61,16 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     const credential = await store.rotatePersonalGoogleCredential(owner, 'test-generation');
     await store.savePersonalGoogleCredential({ ...credential, connectionId: 'test' }, credential.generation);
     const google = new PersonalAgentGoogleService(store, {
-      tokens: async () => ({ account: 'test@example.com', connectionId: 'test', scopes: ['https://www.googleapis.com/auth/gmail.send'] }),
+      tokens: async () => ({ account: 'test@example.com', connectionId: 'test', accessToken: 'private-token',
+        refreshToken: 'private-refresh', scopes: ['https://www.googleapis.com/auth/gmail.send'] }),
       accessToken: async () => 'synthetic',
     } as unknown as PersonalAgentGoogleAuth, {} as PersonalAgentFileService, async (input, init) => {
       const url = new Request(input, init).url;
+      const path = new URL(url).pathname;
+      googleReads.push(path);
+      if (path.endsWith('/messages')) return Response.json({ messages: [] });
+      if (path.endsWith('/threads/thread-1')) return Response.json({ id: 'thread-1', messages: [{ id: 'msg-1', threadId: 'thread-1' }] });
+      if (path.endsWith('/calendarList') || path.endsWith('/events')) return Response.json({ items: [] });
       if (url.endsWith('/profile')) return Response.json({ emailAddress: 'test@example.com' });
       if (!url.endsWith('/messages/send')) throw new Error('Unexpected Google request');
       sends.push(signals.length);
@@ -298,8 +305,36 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     assert.deepEqual(sends, []);
   });
 
+  it('returns the grant used by each mailbox and calendar read and rejects stale editor submissions before lookup', async () => {
+    for (const [path, key] of [['mail', 'mail'], ['mail/threads/thread-1', 'mail'], ['calendars', 'calendars'], ['calendar/events', 'events']]) {
+      const response = await request(path, owner, undefined, 'GET');
+      assert.equal(response.status, 200);
+      const body = await response.json() as Record<string, unknown>;
+      assert.deepEqual(Object.keys(body).sort(), ['account', 'connectionId', key].sort());
+      assert.deepEqual([body.account, body.connectionId], ['test@example.com', 'test']);
+      assert.ok(Array.isArray(body[key]));
+      assert.doesNotMatch(JSON.stringify(body), /private-|Token/);
+    }
+    const email = { kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Test', body: 'Draft' } };
+    const before = googleReads.length;
+    for (const expectedConnectionId of [undefined, null, '', false, 'old']) {
+      assert.equal((await request('actions', owner, { ...email, expectedConnectionId })).status, 409);
+    }
+    assert.equal((await request('actions', owner, { kind: 'calendar.delete', expectedConnectionId: 'old',
+      data: { calendarId: 'primary', eventId: 'event-1', title: 'Shared' } })).status, 409);
+    assert.equal(googleReads.length, before);
+    assert.deepEqual(signals, []);
+    const reply = { ...email, expectedConnectionId: 'test', data: { ...email.data, replyToMessageId: 'msg-1', threadId: 'thread-1' } };
+    const missing = await request('actions', owner, { ...reply, data: { ...reply.data, replyToMessageId: 'missing' } });
+    assert.equal(missing.status, 409);
+    assert.equal((await missing.json() as {code:string}).code, 'google_reply_unavailable');
+    assert.deepEqual(signals, []);
+    assert.equal((await request('actions', owner, reply)).status, 201);
+    assert.deepEqual(signals, [[owner]]);
+  });
+
   it('refreshes a standalone approval at execution and again after the receipt is durable', async () => {
-    const proposed = await request('actions', owner, { kind: 'email.send',
+    const proposed = await request('actions', owner, { kind: 'email.send', expectedConnectionId: 'test',
       data: { to: ['recipient@example.com'], subject: 'Report', body: 'Private content' } });
     assert.equal(proposed.status, 201);
     const { action } = await proposed.json() as { action: { id: string; updatedAt: string } };
@@ -329,7 +364,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     });
     const before = (await database.readPersonalGoogleRecords(owner, 'action')).length, wakes = reviewWakes;
     const email = { kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Report', body: 'Private content' } };
-    const page = await request('actions', owner, email);
+    const page = await request('actions', owner, { ...email, expectedConnectionId: 'test' });
     const tool = await fetch(origin + '/api/code-agent/room-context/personal-google', {
       method: 'PATCH', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
       body: JSON.stringify({ operation: 'propose', data: email }),

@@ -1019,9 +1019,9 @@ test('keeps one app entry, searches all tools and opens connected apps directly 
   await seedClient(context,uniqueName('apps-ui-owner'));
   let connected=false;
   await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected,connectionId:connected?'current':undefined,account:connected?'owner@example.com':undefined,canSend:false,canEditCalendar:false}}));
-  await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{mail:[]}}));
-  await page.route('**/api/personal-agent/calendars',route=>route.fulfill({json:{calendars:[]}}));
-  await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({json:{events:[]}}));
+  await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[]}}));
+  await page.route('**/api/personal-agent/calendars',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',calendars:[]}}));
+  await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',events:[]}}));
   await openRoomsPage(page);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Apps-navigation-ui-2026');
@@ -1144,8 +1144,8 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   const clientId = await seedClient(context,uniqueName('google-ui-owner'));
   const message = {id:'message-1',threadId:'thread-1',from:'sender@example.com',sender:'Sender',to:['owner@example.com'],subject:'Complete conversation',body:'The first actual fixture message.',date:'2026-10-06T10:00:00Z',unread:true,label:'Inbox',attachments:[]};
   await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,connectionId:'current',account:'owner@example.com',canSend:true,canEditCalendar:true}}));
-  await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{mail:[message]}}));
-  await page.route('**/api/personal-agent/mail/threads/thread-1',route=>route.fulfill({json:{mail:[message,{...message,id:'message-2',sender:'You',from:'owner@example.com',body:'A second message outside the inbox.',date:'2026-10-06T11:00:00Z'}]}}));
+  await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[message]}}));
+  await page.route('**/api/personal-agent/mail/threads/thread-1',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[message,{...message,id:'message-2',sender:'You',from:'owner@example.com',body:'A second message outside the inbox.',date:'2026-10-06T11:00:00Z'}]}}));
   let proposed:Record<string,unknown> | undefined;
   const attachment = {id:randomUUID(),name:'Journey.pdf',fields:[],pageCount:1,byteSize:40,source:'upload',createdAt:new Date().toISOString()};
   let firstReview = true;
@@ -1158,7 +1158,7 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
     }
     return route.fulfill({json:{files:[attachment],total:1}});
   });
-  const action = {id:randomUUID(),kind:'email.send',title:'Reviewed reply',account:'owner@example.com',status:'awaiting_review',updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+600000).toISOString(),data:{}};
+  const action = {id:randomUUID(),kind:'email.send',title:'Reviewed reply',connectionId:'current',account:'owner@example.com',status:'awaiting_review',updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+600000).toISOString(),data:{}};
   await page.route('**/api/personal-agent/actions',async route=>{
     if(route.request().method() === 'GET')return route.fulfill({json:{actions:[]}});
     proposed = route.request().postDataJSON();
@@ -1192,6 +1192,7 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   await page.getByLabel('To',{exact:true}).fill('first@example.com, second@example.com');
   await page.getByRole('button',{name:'Review email',exact:true}).click();
   await expect(page.getByRole('dialog').getByText('Review details',{exact:true})).toBeVisible();
+  expect(proposed!.expectedConnectionId).toBe('current');
   expect((proposed!.data as {to:string[]}).to).toEqual(['first@example.com','second@example.com']);
   expect((proposed!.data as {threadId:string}).threadId).toBe('thread-1');
   expect((proposed!.data as {attachmentIds:string[]}).attachmentIds).toEqual([attachment.id]);
@@ -1213,6 +1214,56 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   await page.screenshot({path:'/tmp/roomtalk-openmuse-mail-mobile.png',fullPage:true});
+});
+
+test('preserves a reply draft and blocks the old editor after switching Google accounts', async ({page,request})=>{
+  await page.setViewportSize({width:320,height:568});
+  const headers=await signInToPersonalAgent(page);
+  const root='/api/personal-agent';
+  const original={account:'editor.one@example.org',connectionId:'editor-1'};
+  let connection=original;
+  const mail={id:'shared-id',threadId:'same-thread',from:'sender@example.org',sender:'Riley',to:[original.account],
+    subject:'Lunch plans',body:'Meet at noon?',date:'2026-12-28T11:00:00Z',unread:true,label:'Inbox',attachments:[]};
+  const posts:string[]=[];
+  await page.route('**'+root+'/google',route=>route.fulfill({json:{...connection,configured:true,connected:true,canSend:true}}));
+  await page.route('**'+root+'/mail',route=>route.fulfill({json:{...connection,mail:[mail]}}));
+  await page.route('**'+root+'/mail/threads/same-thread',route=>route.fulfill({json:{...connection,mail:[mail]}}));
+  await page.route('**'+root+'/actions',route=>{
+    if(route.request().method()==='GET')return route.continue();
+    posts.push(route.request().postData()!);
+    return route.fulfill({status:409,json:{error:'Connection changed'}});
+  });
+  await page.getByRole('button',{name:'Apps',exact:true}).click();
+  await page.getByRole('button',{name:'Gmail',exact:true}).click();
+  await page.getByRole('button').filter({hasText:mail.subject}).click();
+  await page.getByRole('button',{name:'Write a reply',exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  const review=dialog.getByRole('button',{name:'Review email',exact:true});
+  const body=dialog.getByLabel('Message',{exact:true});
+  await expect(review).toBeEnabled();
+  await expect(dialog).toContainText(original.account);
+  await dialog.getByLabel('Cc',{exact:true}).fill('colleague@example.org');
+  await body.fill('Meet by the station');
+  connection={account:'editor.two@example.org',connectionId:'editor-2'};
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(review).toBeDisabled();
+  await expect(dialog).toContainText(original.account);
+  await expect(body).toHaveValue('Meet by the station');
+  await dialog.getByRole('button',{name:'Save draft',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  const result=await request.get(serverURL+root+'/drafts',{headers});
+  expect((await result.json()).drafts).toEqual([expect.objectContaining({replyConnectionId:'editor-1',
+    replyToMessageId:mail.id,threadId:mail.threadId,cc:['colleague@example.org'],body:'Meet by the station'})]);
+  await page.reload();
+  await page.getByRole('button',{name:'Apps',exact:true}).click();
+  await page.getByRole('button',{name:'Gmail',exact:true}).click();
+  await page.getByRole('button',{name:'Drafts',exact:true}).click();
+  await page.getByRole('button').filter({hasText:'Re: '+mail.subject}).click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(review).toBeDisabled();
+  await expect(body).toHaveValue('Meet by the station');
+  expect(posts).toHaveLength(0);
 });
 
 test('resumes a persisted PDF input request and replays a real computed finance result',async({page,context,request})=>{
@@ -1283,14 +1334,25 @@ test('ports calendar zone-aware editing and read-only choices with explicit Goog
   test.setTimeout(90000);
   await seedClient(context,uniqueName('calendar-ui-owner'));
   const event={id:'event-1',calendarId:'primary',title:'Calendar zone meeting',start:'2026-10-06T13:00:00-04:00',end:'2026-10-06T14:00:00-04:00',allDay:false,timeZone:'America/New_York',location:'Studio',description:'Confirmed fixture event',attendees:[]};
-  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,connectionId:'current',account:'owner@example.com',canSend:true,canEditCalendar:true}}));
-  await page.route('**/api/personal-agent/calendars',route=>route.fulfill({json:{calendars:[{id:'primary',name:'Work calendar',timeZone:'America/New_York',accessRole:'writer'},{id:'readonly',name:'Shared read only',timeZone:'UTC',accessRole:'reader'}]}}));
-  await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({json:{events:[event,{...event,id:'overlap',title:'Confirmed neighbor',start:'2026-10-06T14:00:00-04:00',end:'2026-10-06T15:00:00-04:00'}]}}));
+  let source={connectionId:'current',account:'owner@example.com'};
+  await page.route('**/api/personal-agent/google',route=>route.fulfill({json:{configured:true,connected:true,...source,canSend:true,canEditCalendar:true}}));
+  await page.route('**/api/personal-agent/calendars',route=>route.fulfill({json:{...source,calendars:[{id:'primary',name:'Work calendar',timeZone:'America/New_York',accessRole:'writer'},{id:'readonly',name:'Shared read only',timeZone:'UTC',accessRole:'reader'}]}}));
+  await page.route('**/api/personal-agent/calendar/events?**',route=>route.fulfill({json:{...source,events:[event,{...event,id:'overlap',title:'Confirmed neighbor',start:'2026-10-06T14:00:00-04:00',end:'2026-10-06T15:00:00-04:00'}]}}));
   let proposal:Record<string,unknown> | undefined;
+  const reviewId=randomUUID();
+  const decisions:string[]=[];
+  let proposals=0;
   await page.route('**/api/personal-agent/actions',async route=>{
     if(route.request().method()==='GET')return route.fulfill({json:{actions:[]}});
+    proposals++;
     proposal=route.request().postDataJSON();
-    return route.fulfill({status:201,json:{action:{id:randomUUID(),kind:proposal!.kind,title:'Updated meeting',data:proposal!.data,target:event,status:'awaiting_review',account:'owner@example.com',updatedAt:'2026-10-06T18:00:00.000Z',expiresAt:'2026-10-06T18:30:00.000Z'}}});
+    return route.fulfill({status:201,json:{action:{id:reviewId,kind:proposal!.kind,title:'Updated meeting',data:proposal!.data,target:event,status:'awaiting_review',...source,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+600000).toISOString()}}});
+  });
+  await page.route(`**/api/personal-agent/actions/${reviewId}/decide`,route=>{
+    decisions.push(route.request().postDataJSON().decision);
+    // Reconnect the same address while returning to edit the original proposal.
+    source={...source,connectionId:'reconnected'};
+    return route.fulfill({json:{action:{id:reviewId,status:'denied'}}});
   });
   await openRoomsPage(page);await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Calendar-ui-2026');await page.getByRole('button',{name:'Set password',exact:true}).click();
@@ -1306,11 +1368,27 @@ test('ports calendar zone-aware editing and read-only choices with explicit Goog
   await page.getByLabel('Title',{exact:true}).fill('Updated meeting');
   await page.getByRole('button',{name:'Review event',exact:true}).click();
   await expect(page.getByText('Review details',{exact:true})).toBeVisible();
+  expect(proposal!.expectedConnectionId).toBe('current');
   expect(proposal!.kind).toBe('calendar.update');
   expect((proposal!.data as {start:string}).start).toBe('2026-10-06T17:00:00.000Z');
   expect((proposal!.data as {eventId:string}).eventId).toBe('event-1');
   await expect(page.getByText('Current event',{exact:true})).toBeVisible();
-  await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).first().click();
+  await page.getByRole('dialog').getByRole('button',{name:'Edit',exact:true}).click();
+  const editor=page.getByRole('dialog');
+  await expect(editor.getByRole('alert')).toHaveText(/Google connection changed/);
+  await expect(editor.getByLabel('Title',{exact:true})).toHaveValue('Updated meeting');
+  await expect(editor).toContainText('owner@example.com');
+  await expect(editor.getByRole('button',{name:'Delete',exact:true})).toBeDisabled();
+  await expect(editor.getByRole('button',{name:'Review event',exact:true})).toBeDisabled();
+  for (const [width,height] of [[320,568],[390,844],[1280,800]]) {
+    await page.setViewportSize({width,height});
+    expect(await editor.evaluate(el=>el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await expect(editor.getByRole('alert')).toBeInViewport();
+  }
+  expect(decisions).toEqual(['deny']);
+  expect(proposals).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
   await page.getByRole('button',{name:/Shared read only/}).click();
   await expect(page.getByRole('button',{name:'New event',exact:true})).toBeDisabled();
   await page.setViewportSize({width:390,height:844});
@@ -1539,8 +1617,8 @@ test('opens source mail and memory cards from the personal chat with explicit to
   test.setTimeout(120000);
   const clientId=await seedClient(context,uniqueName('inline-source-owner'));
   const mail={id:'mail-inline',threadId:'thread-inline',from:'sender@example.com',sender:'Source fixture sender',to:['owner@example.com'],subject:'Source email card',body:'Complete fixture message body. '.repeat(25),date:'2026-10-06T10:00:00Z',unread:true,label:'Inbox',attachments:[]};
-  await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{mail:[mail]}}));
-  await page.route('**/api/personal-agent/mail/threads/thread-inline',route=>route.fulfill({json:{mail:[mail,{...mail,id:'second-mail',body:'Second complete thread message'}]}}));
+  await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[mail]}}));
+  await page.route('**/api/personal-agent/mail/threads/thread-inline',route=>route.fulfill({json:{connectionId:'current',account:'owner@example.com',mail:[mail,{...mail,id:'second-mail',body:'Second complete thread message'}]}}));
   await openRoomsPage(page);await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Personal-inline-test-2026');await page.getByRole('button',{name:'Set password',exact:true}).click();await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Connect Codex',exact:true}).click();await expect(page.getByText('Connected',{exact:true}).first()).toBeVisible({timeout:15000});

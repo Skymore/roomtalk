@@ -28,15 +28,18 @@ import React from 'react';
 import { Check, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner,Textarea } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
-import { PersonalCalendarChoice,PersonalCalendarEvent,PersonalGoogleAction,personalGoogleRequest } from '../utils/personalAgent';
+import { PersonalCalendarChoice,PersonalCalendarEvent,PersonalGoogleAction,PersonalGoogleSource,personalGoogleRequest } from '../utils/personalAgent';
 import { localDateTime,zonedInstant } from '../utils/personalAgentDateTime';
 import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
+import { usePersonalGoogleEditor } from './usePersonalGoogleEditor';
 
 const plusDays = (date:string,days:number) => {const value=new Date(`${date}T12:00:00Z`);value.setUTCDate(value.getUTCDate()+days);return value.toISOString().slice(0,10);};
 interface EventFields {
   id?:string;calendarId:string;title:string;startDate:string;startTime:string;endDate:string;endTime:string;
   allDay:boolean;timeZone:string;location:string;description:string;attendees:string;
 }
+type CalendarList = PersonalGoogleSource & {calendars:PersonalCalendarChoice[]};
+type CalendarEditor = EventFields & {source:PersonalGoogleSource; calendarName:string};
 function eventFields(event:PersonalCalendarEvent): EventFields {
   const start = event.allDay ? {date:event.start,time:'09:00'} : localDateTime(event.start,event.timeZone);
   const end = event.allDay ? {date:event.end,time:'10:00'} : localDateTime(event.end,event.timeZone);
@@ -45,44 +48,72 @@ function eventFields(event:PersonalCalendarEvent): EventFields {
 export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) => {
   const {t,i18n} = useTranslation();
   const [date,setDate] = React.useState(()=>localDateTime(new Date().toISOString(),Intl.DateTimeFormat().resolvedOptions().timeZone).date);
-  const [calendars,setCalendars] = React.useState<PersonalCalendarChoice[]>([]);
+  const [list,setList] = React.useState<CalendarList>();
+  const calendars = list?.calendars ?? [];
   const [calendarId,setCalendarId] = React.useState('primary');
   const [events,setEvents] = React.useState<PersonalCalendarEvent[]>([]);
   const [all,setAll] = React.useState(false);
-  const [busy,setBusy] = React.useState(false);
+  const [busy,setBusy] = React.useState(true);
+  const [saving,setSaving] = React.useState(false);
   const [error,setError] = React.useState('');
+  const [submitError,setSubmitError] = React.useState('');
   const [retry,setRetry] = React.useState(0);
-  const [editing,setEditing] = React.useState<EventFields>();
+  const [editing,setEditing] = React.useState<CalendarEditor>();
+  const editor = usePersonalGoogleEditor(clientId,editing?.source);
+  const editVersion = React.useRef(0);
   const [action,setAction] = React.useState<PersonalGoogleAction>();
   const selected = calendars.find(item=>item.id === calendarId),zone = selected?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const writable = Boolean(selected && ['owner','writer'].includes(selected.accessRole));
+  const writable = Boolean(list?.connectionId && selected && ['owner','writer'].includes(selected.accessRole));
+  const canSubmit = writable && editing?.calendarId === calendarId && editing.source.connectionId === list?.connectionId && editor.ready;
   React.useEffect(()=>{
     let active = true;
-    void personalGoogleRequest<{calendars:PersonalCalendarChoice[]}>(clientId,'/calendars').then(result=>{
-      if (!active) return;setCalendars(result.calendars);
+    setBusy(true);setList(undefined);setEvents([]);setError('');
+    void personalGoogleRequest<CalendarList>(clientId,'/calendars').then(result=>{
+      if (!active) return;
+      setList(result);
+      if (!result.calendars.length) setBusy(false);
       setCalendarId(current=>result.calendars.some(item=>item.id === current) ? current : result.calendars[0]?.id || 'primary');
-    }).catch(error=>{if(active)setError(error.message);});
+    }).catch(error=>{if(active){setError(error.message);setBusy(false);}});
     return ()=>{active=false;};
   },[clientId,retry]);
   React.useEffect(()=>{
-    let active = true;setBusy(true);setError('');
+    if (!list || !selected) return;
+    let active = true;setBusy(true);setError('');setEvents([]);
     void Promise.resolve().then(()=>{
       const query = new URLSearchParams({calendarId,timeMin:zonedInstant(date,'00:00',zone),timeMax:zonedInstant(plusDays(date,all ? 30 : 1),'00:00',zone)});
-      return personalGoogleRequest<{events:PersonalCalendarEvent[]}>(clientId,`/calendar/events?${query}`);
-    }).then(result=>{if(active)setEvents(result.events.sort((a,b)=>a.start.localeCompare(b.start)));})
+      return personalGoogleRequest<PersonalGoogleSource & {events:PersonalCalendarEvent[]}>(clientId,`/calendar/events?${query}`);
+    }).then(result=>{
+      if (!active) return;
+      if (!list.connectionId || result.connectionId!==list.connectionId || result.account!==list.account) {
+        setList(undefined);setBusy(false);setError('personalGoogleConnectionChanged');return;
+      }
+      setEvents(result.events.filter(event=>event.calendarId===calendarId).sort((a,b)=>a.start.localeCompare(b.start)));
+    })
       .catch(error=>{if(active){setEvents([]);setError(error.message);}}).finally(()=>{if(active)setBusy(false);});
     return ()=>{active=false;};
-  },[clientId,calendarId,date,all,zone,retry]);
+  },[clientId,list,selected,calendarId,date,all,zone]);
   const conflicts=React.useMemo(()=>{
-    if(!editing)return [];
+    if(!editing || editing.source.connectionId!==list?.connectionId || editing.calendarId!==calendarId)return [];
     try{
       const start=Date.parse(editing.allDay?editing.startDate:zonedInstant(editing.startDate,editing.startTime,editing.timeZone));
       const end=Date.parse(editing.allDay?editing.endDate:zonedInstant(editing.endDate,editing.endTime,editing.timeZone));
       return events.filter(item=>item.id!==editing.id && start<Date.parse(item.end) && end>Date.parse(item.start));
     }catch{return [];}
-  },[editing,events]);
+  },[editing,events,list,calendarId]);
+  const openEditor = (fields:EventFields, source:PersonalGoogleSource | undefined = list) => {
+    if (!source || !selected) return;
+    setSubmitError('');
+    setEditing({...fields,calendarName:selected.name,source:{connectionId:source.connectionId,account:source.account}});
+  };
+  const closeEditor = () => {
+    editVersion.current++;
+    setEditing(undefined);setSaving(false);setSubmitError('');
+    if (editor.notice) setRetry(value=>value+1);
+  };
   const propose = async (remove = false) => {
-    if (!editing) return;setBusy(true);setError('');
+    if (!editing || !canSubmit || saving) return;
+    const version = ++editVersion.current;
+    setSaving(true);setSubmitError('');
     try {
       const data = {calendarId:editing.calendarId,title:editing.title,
         start:editing.allDay ? editing.startDate : zonedInstant(editing.startDate,editing.startTime,editing.timeZone),
@@ -90,15 +121,19 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
         allDay:editing.allDay,timeZone:editing.timeZone,location:editing.location,description:editing.description,
         attendees:editing.attendees.split(/[,;\n]/).map(value=>value.trim()).filter(Boolean),...(editing.id ? {eventId:editing.id} : {})};
       const result = await personalGoogleRequest<{action:PersonalGoogleAction}>(clientId,'/actions','POST',{
+        expectedConnectionId:editing.source.connectionId,
         kind:remove ? 'calendar.delete' : editing.id ? 'calendar.update' : 'calendar.create',
         data:remove ? {calendarId:editing.calendarId,eventId:editing.id,title:editing.title} : data,
       });
-      setEditing(undefined);setAction(result.action);
-    } catch(error) {setError(error instanceof Error ? error.message : String(error));}
-    finally {setBusy(false);}
+      if (version===editVersion.current) {setEditing(undefined);setAction(result.action);}
+    } catch(error) {
+      if (version!==editVersion.current) return;
+      if ((error as {status?:number}).status===409) editor.invalidate();
+      else setSubmitError(error instanceof Error ? error.message : String(error));
+    } finally {if(version===editVersion.current)setSaving(false);}
   };
   const weekStart = plusDays(date,-new Date(`${date}T12:00:00Z`).getUTCDay());
-  const newEvent = () => {setError('');setEditing({calendarId,title:'',startDate:date,startTime:'09:00',endDate:date,endTime:'10:00',allDay:false,timeZone:zone,location:'',description:'',attendees:''});};
+  const newEvent = () => openEditor({calendarId,title:'',startDate:date,startTime:'09:00',endDate:date,endTime:'10:00',allDay:false,timeZone:zone,location:'',description:'',attendees:''});
   return <section className="space-y-3 [overflow-wrap:anywhere] [&_button]:min-h-11">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 items-center">
@@ -129,9 +164,9 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
         onPress={()=>setAll(upcoming)}>{t(upcoming ? 'personalGoogleUpcoming' : 'personalGoogleToday')}</Button>)}
       <Button isIconOnly className="ml-auto min-w-11 rounded-lg" variant="light" aria-label={t('refresh')} onPress={()=>setRetry(value=>value+1)}><RefreshCw size={16}/></Button>
     </div>
-    {busy && <Spinner />}{error && !editing && <p className="text-sm text-danger" role="alert">{error}</p>}
+    {busy && <Spinner />}{error && !editing && <p className="text-sm text-danger" role="alert">{error==='personalGoogleConnectionChanged'?t(error):error}</p>}
     <div className="divide-y divide-divider">{events.map(event=><button key={`${event.calendarId}:${event.id}`} type="button"
-      className="flex min-h-11 w-full items-start gap-3 py-3 text-left" onClick={()=>{setError('');setEditing(eventFields(event));}}>
+      className="flex min-h-11 w-full items-start gap-3 py-3 text-left" onClick={()=>openEditor(eventFields(event))}>
       <span className="w-24 text-xs leading-5 text-default-600">
         {all && <span className="block">{new Date(event.start).toLocaleDateString(i18n.language,{month:'short',day:'numeric',timeZone:event.allDay?'UTC':event.timeZone})}</span>}
         {event.allDay ? t('personalGoogleAllDay') : new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}
@@ -142,16 +177,44 @@ export const PersonalAgentCalendar: React.FC<{clientId:string}> = ({clientId}) =
       </span>
     </button>)}</div>
     {!busy && !error && !events.length && <p className="py-2 text-sm text-default-600">{t('personalGoogleNoEvents')}</p>}
-    <Modal isOpen={Boolean(editing)} onClose={()=>setEditing(undefined)} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t(editing?.id ? 'personalGoogleEditEvent' : 'personalGoogleNewEvent')}</ModalHeader><ModalBody className="gap-4">{editing && <>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleTitle')} value={editing.title} onValueChange={title=>setEditing({...editing,title})} />
-      <Checkbox isSelected={editing.allDay} onValueChange={allDay=>setEditing({...editing,allDay})}>{t('personalGoogleAllDay')}</Checkbox>
-      <div className="grid gap-3 sm:grid-cols-2"><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleStart')} value={editing.startDate} onValueChange={startDate=>setEditing({...editing,startDate})} /><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleEnd')} value={editing.endDate} onValueChange={endDate=>setEditing({...editing,endDate})} />{!editing.allDay && <><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleStartTime')} value={editing.startTime} onValueChange={startTime=>setEditing({...editing,startTime})} /><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleEndTime')} value={editing.endTime} onValueChange={endTime=>setEditing({...editing,endTime})} /></>}</div>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleTimeZone')} value={editing.timeZone} onValueChange={timeZone=>setEditing({...editing,timeZone})} />
-      <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleLocation')} value={editing.location} onValueChange={location=>setEditing({...editing,location})} />
-      <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoogleDescriptionField')} value={editing.description} onValueChange={description=>setEditing({...editing,description})} />
-      <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleAttendees')} value={editing.attendees} onValueChange={attendees=>setEditing({...editing,attendees})} />
-    {conflicts.length>0 && <section className="space-y-2 rounded-lg bg-warning/10 p-3"><h3 className="font-semibold">{t('personalGoogleTimeOverlaps')}</h3>{conflicts.map(event=><p key={event.id} className="text-sm text-default-600">{event.title} · {new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}–{new Date(event.end).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}</p>)}</section>}
-    </>}{error && <p className="break-words text-sm text-danger [overflow-wrap:anywhere]" role="alert">{error}</p>}</ModalBody><ModalFooter className="flex-wrap">{editing?.id && <Button color="danger" variant="light" isDisabled={!writable || busy} onPress={()=>void propose(true)}>{t('delete')}</Button>}<Button color="secondary" isLoading={busy} isDisabled={!writable} onPress={()=>void propose()}>{t('personalGoogleReviewEvent')}</Button></ModalFooter></ModalContent></Modal>
-    {action && <PersonalAgentGoogleReview clientId={clientId} action={action} onClose={()=>setAction(undefined)} onDone={()=>setRetry(value=>value+1)} onEdit={value=>{setAction(undefined);const data=value.data as unknown as PersonalCalendarEvent;setEditing(eventFields({...data,id:value.kind === 'calendar.update' ? String(value.data.eventId) : ''}));}} />}
+    <Modal ref={editor.dialog} isOpen={Boolean(editing)} onClose={closeEditor} size="2xl" scrollBehavior="inside">
+      <ModalContent className="personal-agent-theme max-h-[90dvh] rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
+        <ModalHeader className="flex-col gap-1 pr-12 text-base">
+          {t(editing?.id ? 'personalGoogleEditEvent' : 'personalGoogleNewEvent')}
+          {editing && <span className="max-h-20 overflow-y-auto text-sm font-normal text-default-600">
+            <span className="sr-only">{t('personalGoogleAccount')} </span>
+            <bdi>{editing.source.account}</bdi> · <bdi>{editing.calendarName}</bdi>
+          </span>}
+        </ModalHeader>
+        <ModalBody className="gap-4">{editing && <>
+          <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleTitle')} value={editing.title} onValueChange={title=>setEditing({...editing,title})} />
+          <Checkbox isSelected={editing.allDay} onValueChange={allDay=>setEditing({...editing,allDay})}>{t('personalGoogleAllDay')}</Checkbox>
+          <div className="grid gap-3 sm:grid-cols-2"><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleStart')} value={editing.startDate} onValueChange={startDate=>setEditing({...editing,startDate})} /><Input variant="bordered" labelPlacement="outside" type="date" label={t('personalGoogleEnd')} value={editing.endDate} onValueChange={endDate=>setEditing({...editing,endDate})} />{!editing.allDay && <><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleStartTime')} value={editing.startTime} onValueChange={startTime=>setEditing({...editing,startTime})} /><Input variant="bordered" labelPlacement="outside" type="time" label={t('personalGoogleEndTime')} value={editing.endTime} onValueChange={endTime=>setEditing({...editing,endTime})} /></>}</div>
+          <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleTimeZone')} value={editing.timeZone} onValueChange={timeZone=>setEditing({...editing,timeZone})} />
+          <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleLocation')} value={editing.location} onValueChange={location=>setEditing({...editing,location})} />
+          <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoogleDescriptionField')} value={editing.description} onValueChange={description=>setEditing({...editing,description})} />
+          <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleAttendees')} value={editing.attendees} onValueChange={attendees=>setEditing({...editing,attendees})} />
+          {conflicts.length>0 && <section className="space-y-2 rounded-lg bg-warning/10 p-3"><h3 className="font-semibold">{t('personalGoogleTimeOverlaps')}</h3>{conflicts.map(event=><p key={event.id} className="text-sm text-default-600">{event.title} · {new Date(event.start).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}–{new Date(event.end).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit',timeZone:event.timeZone})}</p>)}</section>}
+        </>}</ModalBody>
+        <ModalFooter className="flex-wrap items-center">
+          {editor.notice ? <div className="flex w-full items-center gap-2">
+            <p className="min-w-0 flex-1 text-sm font-normal text-danger" role="alert">{t(editor.notice)}</p>
+            <Button isIconOnly aria-label={t('retry')} variant="light" isLoading={editor.checking}
+              onPress={()=>void editor.refresh()}><RefreshCw size={16}/></Button>
+          </div> : submitError && <p className="max-h-20 w-full overflow-y-auto text-sm text-danger" role="alert">{submitError}</p>}
+          {editing?.id && <Button color="danger" variant="light" isDisabled={!canSubmit || saving}
+            onPress={()=>void propose(true)}>{t('delete')}</Button>}
+          <Button color="secondary" isLoading={saving} isDisabled={!canSubmit || saving}
+            onPress={()=>void propose()}>{t('personalGoogleReviewEvent')}</Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+    {action && <PersonalAgentGoogleReview clientId={clientId} action={action} onClose={()=>setAction(undefined)}
+      onDone={()=>setRetry(value=>value+1)} onEdit={value=>{
+        setAction(undefined);
+        const data=value.data as unknown as PersonalCalendarEvent;
+        openEditor(eventFields({...data,id:value.kind==='calendar.update'?String(value.data.eventId):''}),
+          {connectionId:value.connectionId ?? '',account:value.account});
+      }}/>}
   </section>;
 };

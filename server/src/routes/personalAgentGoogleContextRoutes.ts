@@ -41,8 +41,8 @@ export function registerPersonalAgentGoogleContextRoutes(app: Express,options: {
           output={messages:mail.slice(-20).map(message=>({...message,body:message.body.slice(0,12000)})),truncated:mail.length>20 || mail.some(message=>message.body.length>12000)};
           break;
         }
-        case 'calendars': output = await google.calendars(clientId); break;
-        case 'events': output = await google.events(clientId,{calendarId:input.calendarId,timeMin:input.timeMin,timeMax:input.timeMax}); break;
+        case 'calendars': output = {calendars:(await google.calendars(clientId)).calendars}; break;
+        case 'events': output = {events:(await google.events(clientId,{calendarId:input.calendarId,timeMin:input.timeMin,timeMax:input.timeMax})).events}; break;
         case 'drafts': output = await google.drafts(clientId); break;
         case 'actions': output = await google.actions(clientId); break;
         case 'save-draft': if (!write) throw new RangeError('Use a write operation'); output = await google.saveDraft(clientId,input.data); break;

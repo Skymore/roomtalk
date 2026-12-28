@@ -29,31 +29,50 @@ import { PersonalAgentAttachmentLookup } from './PersonalAgentAttachmentLookup';
 import { Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner,Textarea } from '@heroui/react';
 import { Paperclip, RefreshCw, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { personalGoogleRequest,PersonalMail,PersonalEmailDraft,PersonalGoogleAction,PersonalAgentFile,readPersonalAgentFiles } from '../utils/personalAgent';
+import { personalGoogleRequest,PersonalMail,PersonalEmailDraft,PersonalGoogleAction,PersonalAgentFile,PersonalGoogleSource,readPersonalAgentFiles } from '../utils/personalAgent';
 import { formatDate } from '../utils/formatters';
 import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
+import { usePersonalGoogleEditor } from './usePersonalGoogleEditor';
 
 const emptyDraft: PersonalEmailDraft = {to:[],cc:[],bcc:[],subject:'',body:'',attachmentIds:[]};
 const addresses = (value:string) => value.split(/[,;\n]/).map(value=>value.trim()).filter(Boolean);
 interface MailProps {clientId:string;showError:(message:string)=>void;onOpenFiles:()=>void;initialMail?:PersonalMail;onMailOpened?:()=>void}
+type MailResult = PersonalGoogleSource & {mail:PersonalMail[]};
 export const PersonalAgentMail = (props:MailProps) => <MailAccount key={props.clientId} {...props}/>;
 
 const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initialMail,onMailOpened}) => {
   const {t,i18n} = useTranslation();
-  const [mail,setMail] = React.useState<PersonalMail[]>();
+  const [inbox,setInbox] = React.useState<MailResult>();
   const [drafts,setDrafts] = React.useState<PersonalEmailDraft[]>();
   const [tab,setTab] = React.useState<'all'|'unread'|'drafts'>('all');
   const [query,setQuery] = React.useState('');
   const [busy,setBusy] = React.useState(false);
   const [thread,setThread] = React.useState<PersonalMail[]>();
   const [selected,setSelected] = React.useState<PersonalMail>();
+  const [threadSource,setThreadSource] = React.useState<PersonalGoogleSource>();
   const threadVersion = React.useRef(0);
   const [threadBusy,setThreadBusy] = React.useState(false);
   const [threadError,setThreadError] = React.useState('');
   const [editing,setEditing] = React.useState<PersonalEmailDraft>();
+  const [editorSource,setEditorSource] = React.useState<PersonalGoogleSource>();
+  const [replyUnavailable,setReplyUnavailable] = React.useState(false);
+  const editor = usePersonalGoogleEditor(clientId,editing && !replyUnavailable ? editorSource : undefined);
+  const editVersion = React.useRef(0);
   const [action,setAction] = React.useState<PersonalGoogleAction>();
   const [addressText,setAddressText] = React.useState({to:'',cc:'',bcc:''});
-  const openEditor = (draft:PersonalEmailDraft) => {setEditing(draft);setAddressText({to:draft.to.join(', '),cc:draft.cc.join(', '),bcc:draft.bcc.join(', ')});};
+  const openEditor = (draft:PersonalEmailDraft,original?:PersonalGoogleSource) => {
+    editVersion.current++;
+    const source = original ?? inbox;
+    const reply = draft.threadId || draft.replyToMessageId;
+    if (reply && original) draft = {...draft,replyConnectionId:original.connectionId};
+    const verified = !reply || (draft.threadId && draft.replyToMessageId && draft.replyConnectionId === source?.connectionId);
+    const bound = verified && source?.connectionId && source.account ? {connectionId:source.connectionId,account:source.account} : undefined;
+    setEditorSource(bound);
+    setReplyUnavailable(!!reply && !bound);
+    setEditing(draft);
+    setAddressText({to:draft.to.join(', '),cc:draft.cc.join(', '),bcc:draft.bcc.join(', ')});
+  };
+  const notice = replyUnavailable ? 'personalGoogleReplyUnavailable' : editorSource ? editor.notice : 'personalGoogleDraftOnly';
   const [files,setFiles] = React.useState<PersonalAgentFile[]>([]);
   const missing = editing?.attachmentIds.filter(id=>!files.some(file=>file.id===id && file.name.trim())) ?? [];
   const addFile = React.useCallback((file:PersonalAgentFile)=>{
@@ -63,29 +82,44 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
   const refresh = React.useCallback(async()=>{
     setBusy(true);setError('');
     const results = await Promise.allSettled([
-      personalGoogleRequest<{mail:PersonalMail[]}>(clientId,'/mail'),
+      personalGoogleRequest<MailResult>(clientId,'/mail'),
       personalGoogleRequest<{drafts:PersonalEmailDraft[]}>(clientId,'/drafts'),
       readPersonalAgentFiles(clientId),
     ]);
-    if (results[0].status === 'fulfilled') setMail(results[0].value.mail); else setError(results[0].reason.message);
+    if (results[0].status === 'fulfilled') setInbox(results[0].value);
+    else {setInbox(undefined);setError(results[0].reason.message);}
     if (results[1].status === 'fulfilled') setDrafts(results[1].value.drafts); else showError(results[1].reason.message);
     if (results[2].status === 'fulfilled') setFiles(results[2].value.files); else showError(results[2].reason.message);
     setBusy(false);
   },[clientId,showError]);
   React.useEffect(()=>{void refresh();},[refresh]);
-  React.useEffect(()=>()=>{threadVersion.current++;},[]);
+  React.useEffect(()=>()=>{threadVersion.current+=1;editVersion.current+=1;},[]);
   const closeThread = () => {
     threadVersion.current++;
-    setSelected(undefined);setThread(undefined);setThreadBusy(false);setThreadError('');
+    setSelected(undefined);setThread(undefined);setThreadSource(undefined);setThreadBusy(false);setThreadError('');
   };
-  const openThread = React.useCallback(async (message:PersonalMail) => {
+  const openThread = React.useCallback(async (message:PersonalMail,source?:PersonalGoogleSource) => {
     const version = ++threadVersion.current;
+    setThreadSource(source);
     setSelected(message);setThread([message]);setThreadBusy(true);setThreadError('');
     try {
-      const result = await personalGoogleRequest<{mail:PersonalMail[]}>(clientId,`/mail/threads/${encodeURIComponent(message.threadId)}`);
-      if (version === threadVersion.current) setThread(result.mail);
+      const {mail,connectionId,account} = await personalGoogleRequest<MailResult>(clientId,`/mail/threads/${encodeURIComponent(message.threadId)}`);
+      if (version !== threadVersion.current) return;
+      const messages = mail.filter(item=>item.threadId===message.threadId);
+      const actual = messages.find(item=>item.id===message.id);
+      if (!actual || !connectionId || !account || (source && (connectionId!==source.connectionId || account!==source.account))) {
+        setThread([]);
+        setThreadError('personalGoogleReplyUnavailable');
+        return;
+      }
+      setThreadSource({connectionId,account});
+      setSelected(actual);
+      setThread(messages);
     } catch(error) {
-      if (version === threadVersion.current) setThreadError(error instanceof Error ? error.message : String(error));
+      if (version === threadVersion.current) {
+        setThread([]);
+        setThreadError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       if (version === threadVersion.current) setThreadBusy(false);
     }
@@ -104,21 +138,33 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
     }
   };
   const saveDraft = async (review:boolean) => {
-    if (!editing || busy || (review && missing.length)) return;
+    if (!editing || busy || (review && (missing.length || !editor.ready))) return;
+    const version = editVersion.current;
     setBusy(true);setError('');
     try {
       if (review) {
-        const result = await personalGoogleRequest<{action:PersonalGoogleAction}>(clientId,'/actions','POST',{kind:'email.send',data:{...editing,to:addresses(addressText.to),cc:addresses(addressText.cc),bcc:addresses(addressText.bcc)}});
+        const result = await personalGoogleRequest<{action:PersonalGoogleAction}>(clientId,'/actions','POST',{expectedConnectionId:editorSource?.connectionId,kind:'email.send',data:{...editing,to:addresses(addressText.to),cc:addresses(addressText.cc),bcc:addresses(addressText.bcc)}});
+        if (version !== editVersion.current) return;
         setEditing(undefined);setAction(result.action);
       } else {
         const {updatedAt,...draft} = {...editing,to:addresses(addressText.to),cc:addresses(addressText.cc),bcc:addresses(addressText.bcc)};
         await personalGoogleRequest(clientId,'/drafts','POST',{...draft,...(updatedAt ? {expectedUpdatedAt:updatedAt} : {})});
-        setEditing(undefined);await refresh();
+        if (version === editVersion.current) setEditing(undefined);
+        await refresh();
       }
-    } catch(error) {setError(error instanceof Error ? error.message : String(error));}
+    } catch(error) {
+      if (version !== editVersion.current) return;
+      const failure = error as {status?:number;code?:string};
+      if (review && failure.status===409) {
+        // Rechecking the account cannot restore an unavailable message.
+        if (failure.code==='google_reply_unavailable') setReplyUnavailable(true);
+        editor.invalidate();
+      }
+      else setError(error instanceof Error ? error.message : String(error));
+    }
     finally {setBusy(false);}
   };
-  const items = mail?.filter(message=>(tab !== 'unread' || message.unread) && `${message.sender} ${message.subject} ${message.body}`.toLowerCase().includes(query.toLowerCase()));
+  const items = inbox?.mail.filter(message=>(tab !== 'unread' || message.unread) && `${message.sender} ${message.subject} ${message.body}`.toLowerCase().includes(query.toLowerCase()));
   const matchingDrafts = drafts?.filter(draft=>`${draft.to.join(' ')} ${draft.subject} ${draft.body}`.toLowerCase().includes(query.toLowerCase()));
   const empty = tab === 'drafts' ? matchingDrafts?.length === 0 : items?.length === 0;
   return <section className="space-y-3 [overflow-wrap:anywhere] [&_button]:min-h-11">
@@ -138,7 +184,7 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
         {tab === 'drafts' ? matchingDrafts?.map(draft=><button key={draft.id} type="button" className="block w-full py-3 text-left" onClick={()=>{setError('');openEditor(draft);}}>
           <span className="block text-sm font-medium">{draft.subject}</span>
           <span className="mt-1 block text-xs text-default-600">{draft.to.join(', ')}</span>
-        </button>) : items?.map(message=><button key={message.id} type="button" className="flex w-full gap-3 py-3 text-left" onClick={()=>void openThread(message)}>
+        </button>) : items?.map(message=><button key={message.id} type="button" className="flex w-full gap-3 py-3 text-left" onClick={()=>void openThread(message,inbox)}>
           <span className="min-w-0 flex-1">
             <span className="flex items-start justify-between gap-2">
               <span className={`min-w-0 text-sm ${message.unread ? 'font-semibold' : ''}`}>{message.sender}</span>
@@ -170,9 +216,15 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
           {files.find(file=>file.id === ref)?.name || decodeURIComponent(ref.split(':').slice(2).join(':')) || t('personalGoogleAttachments')}
         </Button>)}
       </article>)}
-      {threadError && <><p className="text-sm text-danger" role="alert">{threadError}</p>{selected && <Button onPress={()=>void openThread(selected)}>{t('retry')}</Button>}</>}
-    </ModalBody><ModalFooter><Button color="secondary" onPress={()=>{if (selected) {openEditor({...emptyDraft,to:[selected.from],subject:/^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,threadId:selected.threadId,replyToMessageId:selected.id});closeThread();setError('');}}}>{t('personalGoogleReply')}</Button></ModalFooter></ModalContent></Modal>
-    <Modal isOpen={Boolean(editing)} onClose={()=>setEditing(undefined)} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t(editing?.threadId ? 'personalGoogleReply' : 'personalGoogleCompose')}</ModalHeader><ModalBody className="gap-4">
+      {threadError && <><p className="text-sm text-danger" role="alert">{threadError==='personalGoogleReplyUnavailable'?t(threadError):threadError}</p>{selected && <Button onPress={()=>void openThread(selected,threadSource)}>{t('retry')}</Button>}</>}
+    </ModalBody><ModalFooter><Button color="secondary" isDisabled={threadBusy || !threadSource || !thread?.length} onPress={()=>{if (selected && threadSource) {openEditor({...emptyDraft,to:[selected.from],subject:/^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,threadId:selected.threadId,replyToMessageId:selected.id},threadSource);closeThread();setError('');}}}>{t('personalGoogleReply')}</Button></ModalFooter></ModalContent></Modal>
+    <Modal ref={editor.dialog} isOpen={Boolean(editing)} onClose={()=>{editVersion.current++;setEditing(undefined);}} size="2xl" scrollBehavior="inside"><ModalContent className="personal-agent-theme max-h-[90dvh] rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg">
+      <ModalHeader className="flex-col gap-1 pr-12 text-base">{t(editing?.threadId ? 'personalGoogleReply' : 'personalGoogleCompose')}
+        {editorSource && <span className="max-h-20 overflow-y-auto text-sm font-normal text-default-600 [overflow-wrap:anywhere]">
+          <span className="sr-only">{t('personalGoogleAccount')} </span>
+          <bdi>{editorSource.account}</bdi>
+        </span>}
+      </ModalHeader><ModalBody className="gap-4">
       {editing && <>
         {(['to','cc','bcc'] as const).map(field=><Input variant="bordered" labelPlacement="outside" key={field} label={t(`personalGoogle${field === 'to' ? 'To' : field === 'cc' ? 'Cc' : 'Bcc'}`)} value={addressText[field]} onValueChange={value=>setAddressText({...addressText,[field]:value})} />)}
         <Input variant="bordered" labelPlacement="outside" label={t('personalGoogleSubject')} value={editing.subject} onValueChange={subject=>setEditing({...editing,subject})} />
@@ -189,7 +241,14 @@ const MailAccount:React.FC<MailProps> = ({clientId,showError,onOpenFiles,initial
         </section>}
       </>}
       {error && <p className="text-sm text-danger" role="alert">{error}</p>}
-    </ModalBody><ModalFooter className="flex-wrap"><Button isDisabled={busy} onPress={()=>void saveDraft(false)}>{t('personalGoogleSaveDraft')}</Button><Button color="secondary" isLoading={busy} isDisabled={missing.length>0} onPress={()=>void saveDraft(true)}>{t('personalGoogleReviewEmail')}</Button></ModalFooter></ModalContent></Modal>
-    {action && <PersonalAgentGoogleReview clientId={clientId} action={action} onClose={()=>setAction(undefined)} onDone={()=>void refresh()} onEdit={value=>{setAction(undefined);openEditor(value.data as unknown as PersonalEmailDraft);}} />}
+    </ModalBody><ModalFooter className="flex-wrap">
+      {notice && <div className="flex w-full items-center gap-2">
+        <p role="alert" className="flex-1 text-sm text-danger">{t(notice)}</p>
+        {editorSource && !replyUnavailable && <Button isIconOnly variant="light" aria-label={t('retry')} isLoading={editor.checking} onPress={()=>void editor.refresh()}><RefreshCw size={16}/></Button>}
+      </div>}
+      <Button isDisabled={busy} onPress={()=>void saveDraft(false)}>{t('personalGoogleSaveDraft')}</Button>
+      <Button color="secondary" isLoading={busy} isDisabled={!editor.ready || missing.length>0} onPress={()=>void saveDraft(true)}>{t('personalGoogleReviewEmail')}</Button>
+    </ModalFooter></ModalContent></Modal>
+    {action && <PersonalAgentGoogleReview clientId={clientId} action={action} onClose={()=>setAction(undefined)} onDone={()=>void refresh()} onEdit={value=>{setAction(undefined);openEditor(value.data as unknown as PersonalEmailDraft,{connectionId:value.connectionId||'',account:value.account});}} />}
   </section>;
 };
