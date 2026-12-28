@@ -118,9 +118,14 @@ describe('personal agent round continuations', { skip: !url }, () => {
     await scheduler().tick();
   }
 
+  function savedInput(result: Awaited<ReturnType<PostgresStore['appendMessageIdempotent']>>) {
+    assert.ok(result && !('removed' in result));
+    return result;
+  }
+
   async function enqueue(roomId: string, content: string) {
     const message = scheduler().createQueuedMessage(owner, roomId, content);
-    assert.ok((await store.appendMessageIdempotent(message))?.inserted);
+    assert.ok(savedInput(await store.appendMessageIdempotent(message)).inserted);
     return message;
   }
 
@@ -166,7 +171,7 @@ describe('personal agent round continuations', { skip: !url }, () => {
       }
       if (state === 'running' || state === 'remote lease' || state === 'awaiting_review') {
         const followUp = { ...scheduler().createQueuedMessage(owner, roomId, 'New request'), clientMessageId: randomUUID() };
-        assert.ok((await store.appendMessageIdempotent(followUp))?.inserted);
+        assert.ok(savedInput(await store.appendMessageIdempotent(followUp)).inserted);
         const context = await store.readMessagePageByRoom(roomId, { agentContext: true });
         assert.deepEqual(context.messages, before);
       }
@@ -237,6 +242,126 @@ describe('personal agent round continuations', { skip: !url }, () => {
     assert.equal(await store.readRoomEventHead(roomId), head);
   });
 
+  const removedInputs = async (roomId: string) =>
+    (await pool.query('SELECT * FROM personal_agent_removed_inputs WHERE room_id=$1', [roomId])).rows;
+
+  for (const kind of ['main', 'side'] as const) {
+    it('never requeues a removed ' + kind + ' input after reconnect, pause or resume', async () => {
+      const { roomId, tasks, messages } = await round(['City?'], kind);
+      const clientMessageId = randomUUID();
+      const input = { ...scheduler().createQueuedMessage(owner, roomId, 'Removed text'),
+        clientMessageId, codeAgentImageMessageIds: [randomUUID()] };
+      assert.ok(savedInput(await store.appendMessageIdempotent(input)).inserted);
+      assert.equal((await store.deleteCodeAgentQueuedMessage(roomId, input.id))?.deleted, true);
+      const peer = new PostgresStore(pool, logger as any);
+      const retry = (content = input.content) => peer.appendMessageIdempotent({ ...input, id: randomUUID(), content });
+      const head = await store.readRoomEventHead(roomId);
+      assert.deepEqual(await Promise.all([retry(), retry('Changed text')]), [{ removed: true }, { removed: true }]);
+      assert.equal((await store.deleteCodeAgentQueuedMessage(roomId, input.id))?.deleted, false);
+      assert.equal(await store.readRoomEventHead(roomId), head);
+      await tasks.control(owner, roomId, { action: 'pause' });
+      assert.deepEqual(await retry(), { removed: true });
+      await tasks.control(owner, roomId, { action: 'resume' });
+      assert.deepEqual(await retry(), { removed: true });
+      assert.deepEqual(await messages(), []);
+      assert.deepEqual(await removedInputs(roomId), [{ room_id: roomId, client_id: owner, client_message_id: clientMessageId }]);
+
+      const other = (await round()).roomId;
+      assert.ok(savedInput(await peer.appendMessageIdempotent({ ...input, id: randomUUID(), roomId: other })).inserted);
+      assert.ok(savedInput(await peer.appendMessageIdempotent({ ...input, id: randomUUID(), clientMessageId: randomUUID() })).inserted);
+      assert.equal((await messages()).length, 1);
+      if (kind === 'side') {
+        assert.ok(await store.deleteRoom(roomId, owner));
+        assert.deepEqual(await removedInputs(roomId), []);
+      }
+    });
+
+    it('remembers only unstarted manual inputs when clearing the ' + kind + ' chat', async () => {
+      const { roomId, turn, review, messages } = await round([], kind);
+      const manual = () => ({ ...scheduler().createQueuedMessage(owner, roomId, 'Next'), clientMessageId: randomUUID() });
+      const history = createUserMessage({ id: randomUUID(), roomId, clientId: owner, clientMessageId: randomUUID(), content: 'Past' });
+      const starting = manual(), queued = manual();
+      for (const item of [history, starting, queued]) assert.ok(savedInput(await store.appendMessageIdempotent(item)).inserted);
+      assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, starting.id);
+      await review('succeeded');
+      assert.ok(await store.continuePersonalAgentRound({ clientId: owner, roomId, turnId: turn.id }, manual()));
+
+      assert.equal(await store.clearRoomMessages(roomId), 4);
+      assert.equal((await removedInputs(roomId)).length, 2);
+      const head = await store.readRoomEventHead(roomId);
+      for (const item of [starting, queued]) {
+        assert.equal(await store.wasPersonalInputRemoved(roomId, owner, item.clientMessageId), true);
+        assert.equal(await store.wasPersonalInputRemoved(roomId, randomUUID(), item.clientMessageId), false);
+        assert.deepEqual(await store.appendMessageIdempotent({ ...item, id: randomUUID() }), { removed: true });
+      }
+      assert.deepEqual(await messages(), []);
+      assert.equal(await store.readRoomEventHead(roomId), head);
+    });
+  }
+
+  it('does not reuse a removed input ID to accept a personal choice or start a turn', async () => {
+    const { roomId, messages } = await round();
+    const input = { ...scheduler().createQueuedMessage(owner, roomId, 'Removed'), clientMessageId: randomUUID() };
+    assert.ok(savedInput(await store.appendMessageIdempotent(input)).inserted);
+    assert.equal((await store.deleteCodeAgentQueuedMessage(roomId, input.id))?.deleted, true);
+    const head = await store.readRoomEventHead(roomId);
+    let selections = 0;
+    const result = await store.beginCodeAgentTurn({ ...turnInput(roomId), personalChoice: {
+      message: createUserMessage({ id: randomUUID(), roomId, clientId: owner, clientMessageId: input.clientMessageId, content: choice }),
+      async accept() { selections++; return 'Seattle'; },
+    } });
+    assert.equal(result.outcome, 'personal_input_removed');
+    assert.equal(selections, 0);
+    assert.deepEqual(await messages(), []);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+    assert.equal((await store.readRoomAgentTurns(roomId)).length, 1);
+    assert.equal(await store.hasActiveCodeAgentRoomLease(roomId, new Date().toISOString()), false);
+  });
+
+  it('keeps a claimed input deliverable after a failed removal', async () => {
+    const { roomId } = await round();
+    const input = { ...scheduler().createQueuedMessage(owner, roomId, 'Deliver me'), clientMessageId: randomUUID() };
+    assert.ok(savedInput(await store.appendMessageIdempotent(input)).inserted);
+    assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, input.id);
+    assert.equal((await store.deleteCodeAgentQueuedMessage(roomId, input.id))?.deleted, false);
+    const replay = savedInput(await store.appendMessageIdempotent({ ...input, id: randomUUID() }));
+    assert.equal(replay.inserted, false);
+    assert.equal(replay.message.id, input.id);
+    assert.deepEqual(await removedInputs(roomId), []);
+    await (await start(roomId, input.id)).finish();
+  });
+
+  it('rolls back the deletion and event when the removed input ID cannot be saved', async () => {
+    const { roomId, messages } = await round();
+    const input = { ...scheduler().createQueuedMessage(owner, roomId, 'Keep me'), clientMessageId: randomUUID() };
+    assert.ok(savedInput(await store.appendMessageIdempotent(input)).inserted);
+    const before = await messages(), head = await store.readRoomEventHead(roomId);
+    await pool.query('ALTER TABLE personal_agent_removed_inputs ADD CONSTRAINT reject_removal CHECK (false) NOT VALID');
+    try {
+      assert.equal(await store.deleteCodeAgentQueuedMessage(roomId, input.id), null);
+    } finally {
+      await pool.query('ALTER TABLE personal_agent_removed_inputs DROP CONSTRAINT reject_removal');
+    }
+    assert.deepEqual(await messages(), before);
+    assert.equal(await store.readRoomEventHead(roomId), head);
+    assert.deepEqual(await removedInputs(roomId), []);
+  });
+
+  it('does not reserve client IDs after deletions in ordinary chat or workspace rooms', async () => {
+    for (const type of ['chat', 'codeAgent'] as const) {
+      const roomId = randomUUID();
+      assert.ok(await store.saveRoom(createRoomRecord({ roomId, creatorId: owner, type, name: 'Ordinary' })));
+      const input = { ...scheduler().createQueuedMessage(owner, roomId, 'Ordinary'), clientMessageId: randomUUID() };
+      if (type === 'chat') delete input.codeAgentQueuedInput;
+      assert.ok(savedInput(await store.appendMessageIdempotent(input)).inserted);
+      const deleted = type === 'chat' ? await store.deleteMessageById(roomId, input.id)
+        : await store.deleteCodeAgentQueuedMessage(roomId, input.id);
+      assert.ok(deleted?.deleted);
+      assert.ok(savedInput(await store.appendMessageIdempotent({ ...input, id: randomUUID() })).inserted);
+      assert.deepEqual(await removedInputs(roomId), []);
+    }
+  });
+
   for (const control of ['paused', 'cancelled', 'error']) {
     it('acknowledges an existing input but refuses a new one when ' + control, async () => {
       const source = await round(['City?']);
@@ -245,16 +370,16 @@ describe('personal agent round continuations', { skip: !url }, () => {
         clientMessageId: randomUUID(), codeAgentImageMessageIds: ['image'] };
       const send = (clientMessageId = message.clientMessageId) =>
         store.appendMessageIdempotent({ ...message, id: randomUUID(), clientMessageId });
-      const attempts = await Promise.all([send(), send()]);
-      assert.equal(attempts.filter(item => item?.inserted).length, 1);
-      const accepted = attempts[0]!.message;
-      assert.equal(accepted.id, attempts[1]!.message.id);
+      const attempts = (await Promise.all([send(), send()])).map(savedInput);
+      assert.equal(attempts.filter(item => item.inserted).length, 1);
+      const accepted = attempts[0].message;
+      assert.equal(accepted.id, attempts[1].message.id);
       assert.equal(accepted.codeAgentQueuedInput?.state, 'queued');
       assert.deepEqual(accepted.codeAgentImageMessageIds, ['image']);
       await pool.query('UPDATE rooms SET personal_agent_task_control=$2 WHERE id=$1', [roomId, control]);
       const head = await store.readRoomEventHead(roomId);
-      const replay = await send();
-      assert.equal(replay?.inserted, false);
+      const replay = savedInput(await send());
+      assert.equal(replay.inserted, false);
       assert.equal(replay.message.id, accepted.id);
       assert.equal(await send(randomUUID()), null);
       assert.deepEqual((await source.messages()).map(row => row.id), [accepted.id]);

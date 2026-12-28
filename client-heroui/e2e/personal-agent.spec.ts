@@ -1609,7 +1609,17 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await expect(removeLater).toBeEnabled();
   await expect(remove).toBeEnabled();
   expect(await readTask()).toMatchObject({ room: { personalAgentTaskStatus: 'waiting_input' }, turns: [{ id: turnId }] });
+  const extra = 'Find a coffee shop too.';
+  await editor.fill(extra);
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  const removeExtra = page.getByRole('button', { name: 'Remove queued message: ' + extra, exact: true });
+  await expect(removeExtra).toBeEnabled();
   await editor.fill('Keep this draft');
+  await removeExtra.click();
+  await expect(removeExtra).toHaveCount(0);
+  await expect(editor).toHaveText('Keep this draft');
+  await expect(remove).toBeEnabled();
+  await expect(removeLater).toBeEnabled();
   const insideDialog = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog]') &&
     !document.activeElement?.closest('[aria-hidden=true]')));
   const status = page.getByRole('button', { name: /^Needs your input · / });

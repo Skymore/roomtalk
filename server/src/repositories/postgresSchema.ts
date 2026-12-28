@@ -3101,4 +3101,13 @@ export const POSTGRES_MIGRATIONS: PostgresMigration[] = [
       CREATE INDEX personal_agent_pending_answers ON personal_agent_input_requests (client_id, room_id, turn_id)
         WHERE continuation_pending;`,
   },
+  {
+    id: '0063_personal_agent_removed_inputs',
+    sql: `CREATE TABLE personal_agent_removed_inputs (
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        client_id TEXT NOT NULL,
+        client_message_id TEXT NOT NULL,
+        PRIMARY KEY (room_id, client_id, client_message_id)
+      );`,
+  },
 ];

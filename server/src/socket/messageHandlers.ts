@@ -489,7 +489,7 @@ export function registerMessageHandlers({ io, socket, store, socketLogger, resol
     socketLogger.info('Received WebSocket message', loggableMessage);
 
     const appendResult = await store.appendMessageIdempotent(message);
-    if (!appendResult) {
+    if (!appendResult || 'removed' in appendResult) {
       socketLogger.error('Failed to append WebSocket message', { messageId: message.id, roomId: message.roomId, clientId });
       socket.emit('error', { message: 'Failed to save message' });
       callback?.({ success: false, error: 'Failed to save message' });

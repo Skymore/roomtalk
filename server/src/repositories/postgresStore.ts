@@ -2510,7 +2510,7 @@ export class PostgresStore implements DurableRoomStore {
 
   async appendMessage(message: Message): Promise<Room | null> {
     const result = await this.appendMessageIdempotent(message);
-    return result?.room || null;
+    return result && !('removed' in result) ? result.room : null;
   }
 
   // Read only the retained context, under the transaction's room lock. An
@@ -2544,6 +2544,15 @@ export class PostgresStore implements DurableRoomStore {
     return this.insertAssistantRun(client, placeholder, queued, position);
   }
 
+  // The same room lock serializes removal, a delayed send and a choice submission.
+  async wasPersonalInputRemoved(roomId: string, clientId: string, clientMessageId: string, db: PostgresQueryable = this.pool) {
+    const result = await db.query(
+      'SELECT 1 FROM personal_agent_removed_inputs WHERE room_id = $1 AND client_id = $2 AND client_message_id = $3',
+      [roomId, clientId, clientMessageId],
+    );
+    return result.rows.length > 0;
+  }
+
   async appendMessageIdempotent(message: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null> {
     try {
       return await this.transaction(async client => {
@@ -2557,6 +2566,10 @@ export class PostgresStore implements DurableRoomStore {
         }
 
         if (message.clientMessageId) {
+          if (room.rows[0].personal_agent_owner_id &&
+            await this.wasPersonalInputRemoved(message.roomId, message.clientId, message.clientMessageId, client)) {
+            return { removed: true as const };
+          }
           const existing = await client.query<MessageRow>(
             `SELECT ${MESSAGE_COLUMNS}
             FROM room_messages
@@ -3232,14 +3245,22 @@ export class PostgresStore implements DurableRoomStore {
           return null;
         }
         if (await this.isPersonalAgentContinuation(client, room.rows[0], messageId)) return null;
-        const deleted = await client.query<{ id: string }>(
+        const deleted = await client.query<{ client_id: string; client_message_id: string | null }>(
           `DELETE FROM room_messages
           WHERE room_id = $1 AND id = $2 AND code_agent_queued_input->>'state' = $3
-          RETURNING id`,
+          RETURNING client_id, client_message_id`,
           [roomId, messageId, expectedState]
         );
         if (deleted.rows.length === 0) {
           return { room: mapRoom(room.rows[0]), deleted: false };
+        }
+        const removed = deleted.rows[0];
+        if (room.rows[0].personal_agent_owner_id && removed.client_message_id) {
+          await client.query(
+            `INSERT INTO personal_agent_removed_inputs (room_id, client_id, client_message_id)
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+            [roomId, removed.client_id, removed.client_message_id],
+          );
         }
         const updatedRoom = await this.updateRoomLastActivityFromMessages(client, roomId, toIsoString(room.rows[0].created_at));
         return updatedRoom ? { room: updatedRoom, deleted: true } : null;
@@ -3584,10 +3605,22 @@ export class PostgresStore implements DurableRoomStore {
       const deleted = await this.transaction(async client => {
         // Lock the room before collecting assets, just as appends lock it before
         // inserting messages. A concurrent append must be entirely in or out of the clear.
-        await client.query(
-          'UPDATE rooms SET code_agent_workspace_revision_id = NULL WHERE id = $1',
+        const room = await client.query<{ personal_agent_owner_id: string | null }>(
+          'UPDATE rooms SET code_agent_workspace_revision_id = NULL WHERE id = $1 RETURNING personal_agent_owner_id',
           [roomId],
         );
+        const owner = room.rows[0]?.personal_agent_owner_id;
+        if (owner) {
+          await client.query(
+            `INSERT INTO personal_agent_removed_inputs (room_id, client_id, client_message_id)
+             SELECT room_id, client_id, client_message_id FROM room_messages
+             WHERE room_id = $1 AND client_id = $2 AND client_message_id IS NOT NULL
+               AND code_agent_queued_input->>'state' IN ('queued', 'starting')
+               AND code_agent_queued_input->>'personalAgentContinuation' IS DISTINCT FROM 'true'
+             ON CONFLICT DO NOTHING`,
+            [roomId, owner],
+          );
+        }
 
         const orphaned = await client.query<{ object_key: string }>(
           'DELETE FROM media_assets WHERE room_id = $1 RETURNING object_key',
@@ -3948,6 +3981,9 @@ export class PostgresStore implements DurableRoomStore {
           const { message } = input.personalChoice;
           if (input.queuedMessageId || !message.clientMessageId || message.roomId !== input.roomId
             || room.rows[0].personal_agent_owner_id !== message.clientId) return { outcome: 'queue_conflict' as const };
+          if (await this.wasPersonalInputRemoved(input.roomId, message.clientId, message.clientMessageId, client)) {
+            return { outcome: 'personal_input_removed' as const };
+          }
           const existing = await client.query(
             'SELECT 1 FROM room_messages WHERE room_id = $1 AND client_id = $2 AND client_message_id = $3',
             [input.roomId, message.clientId, message.clientMessageId],

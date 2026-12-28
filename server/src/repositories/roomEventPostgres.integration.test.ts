@@ -311,7 +311,8 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       clientMessageId: 'stable-retry-key',
       content: 'original',
     }));
-    assert.equal(first?.inserted, true);
+    assert.ok(first && !('removed' in first));
+    assert.equal(first.inserted, true);
     const afterInsert = await store.readRoomEventHead(roomId);
     assert.equal(afterInsert, initialHead + 1);
 
@@ -319,8 +320,9 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       clientMessageId: 'stable-retry-key',
       content: 'must-not-win',
     }));
-    assert.equal(retry?.inserted, false);
-    assert.equal(retry?.message.id, 'message-1');
+    assert.ok(retry && !('removed' in retry));
+    assert.equal(retry.inserted, false);
+    assert.equal(retry.message.id, 'message-1');
     assert.equal(await store.readRoomEventHead(roomId), afterInsert);
 
     const edited = await store.updateMessageContent(roomId, 'message-1', 'edited');
@@ -2137,12 +2139,12 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
       },
     }, logger as any);
 
-    const send = (suffix: string, clientMessageId = 'same-send', runId = 'run-' + suffix) => {
+    const send = async (suffix: string, clientMessageId = 'same-send', runId = 'run-' + suffix) => {
       const prompt = message(roomId, 'prompt-' + suffix, { clientMessageId, codeAgentImageMessageIds: ['image-1'] });
       const placeholder = message(roomId, 'answer-' + suffix, {
         clientId: 'ai_assistant', messageType: 'ai', content: '', status: 'streaming', aiModel: assistantMessageModel,
       });
-      return writer.appendMessageIdempotent(prompt, {
+      const result = await writer.appendMessageIdempotent(prompt, {
         placeholder,
         run: {
           id: runId, roomId, requestedByClientId: prompt.clientId, userMessageId: prompt.id, aiMessageId: placeholder.id,
@@ -2151,6 +2153,8 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
           updatedAt: createdAt, generation: 0, attempt: 0, availableAt: createdAt,
         },
       });
+      assert.ok(result && !('removed' in result));
+      return result;
     };
     const results = await Promise.all([send('a'), send('b')]);
     const first = results.find(item => item?.inserted);

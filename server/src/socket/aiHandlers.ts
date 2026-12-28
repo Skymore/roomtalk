@@ -1177,7 +1177,7 @@ export function registerAIHandlers({
     const assistant = { placeholder: initialAiMessage, run };
     if (prompt) {
       const saved = await store.appendMessageIdempotent(prompt, assistant);
-      if (!saved) {
+      if (!saved || 'removed' in saved) {
         callback?.({ success: false, error: 'Failed to save message' });
         return;
       }
@@ -1251,6 +1251,15 @@ export function registerAIHandlers({
     });
   };
 
+  // A removed queue item can outlive its image or quote. Check only on validation
+  // failure since a normal submission already checks the ID under the room lock.
+  const invalidReference = async (data: SendMessageAndAskAIData, clientId: string, owner: string | undefined, error: string) => {
+    if (owner === clientId && data.clientMessageId && await store.wasPersonalInputRemoved?.(data.roomId, clientId, data.clientMessageId)) {
+      return { success: false, code: 'PERSONAL_INPUT_REMOVED', error: 'This input was removed.' };
+    }
+    return { success: false, error };
+  };
+
   const submittedTurnInput = (data: AIRequestData, clientId: string, promptMessage?: Message): CodeAgentTurnInput => ({
     ...buildCodeAgentTurnInput({
       roomId: data.roomId,
@@ -1271,7 +1280,7 @@ export function registerAIHandlers({
 
   socket.on('queue_code_agent_input', async (
     data: SendMessageAndAskAIData,
-    callback?: (response: { success: boolean; message?: Message; error?: string }) => void
+    callback?: (response: { success: boolean; message?: Message; code?: string; error?: string }) => void
   ) => {
     const clientId = await resolveClientId();
     if (!clientId) {
@@ -1318,7 +1327,7 @@ export function registerAIHandlers({
     }
     const imageMessageIds = await readCodeAgentImageMessageIds(store, data.roomId, clientId, data.imageMessageIds);
     if (!imageMessageIds.ok) {
-      callback?.({ success: false, error: imageMessageIds.error });
+      callback?.(await invalidReference(data, clientId, postAuth.actor.room.personalAgentOwnerId, imageMessageIds.error));
       return;
     }
 
@@ -1326,7 +1335,7 @@ export function registerAIHandlers({
     if (data.replyToMessageId) {
       const quotedMessage = await getRoomMessage(store, data.roomId, data.replyToMessageId);
       if (!quotedMessage) {
-        callback?.({ success: false, error: 'Quoted message not found' });
+        callback?.(await invalidReference(data, clientId, postAuth.actor.room.personalAgentOwnerId, 'Quoted message not found'));
         return;
       }
       replyTo = createReplyReference(quotedMessage);
@@ -1520,7 +1529,7 @@ export function registerAIHandlers({
       data.imageMessageIds,
     );
     if (!imageMessageIds.ok) {
-      callback?.({ success: false, error: imageMessageIds.error });
+      callback?.(await invalidReference(data, clientId, roomForAIRequest.personalAgentOwnerId, imageMessageIds.error));
       return;
     }
 
@@ -1528,7 +1537,7 @@ export function registerAIHandlers({
     if (data.replyToMessageId) {
       const quotedMessage = await getRoomMessage(store, data.roomId, data.replyToMessageId);
       if (!quotedMessage) {
-        callback?.({ success: false, error: 'Quoted message not found' });
+        callback?.(await invalidReference(data, clientId, roomForAIRequest.personalAgentOwnerId, 'Quoted message not found'));
         return;
       }
       replyTo = createReplyReference(quotedMessage);
@@ -1585,7 +1594,7 @@ export function registerAIHandlers({
     }
 
     const saved = await store.appendMessageIdempotent(userMessage);
-    if (!saved) {
+    if (!saved || 'removed' in saved) {
       socketLogger.error('Failed to append WebSocket message before AI request', {
         messageId: userMessage.id,
         roomId: data.roomId,

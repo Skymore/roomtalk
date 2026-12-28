@@ -271,7 +271,7 @@ export type CodeAgentTurnStartResult =
       choicePrompt?: string;
     }
   | {
-      outcome: 'busy' | 'missing_room' | 'queue_conflict' | 'invalid_replacement';
+      outcome: 'busy' | 'missing_room' | 'queue_conflict' | 'personal_input_removed' | 'invalid_replacement';
     };
 
 export type CodeAgentMessageMutationResult =
@@ -807,13 +807,13 @@ export interface ChatPromptRun {
   run: AssistantRunRecord;
 }
 
-export interface IdempotentMessageAppendResult {
+export type IdempotentMessageAppendResult = { removed: true } | {
   aiMessageId?: string;
   aiError?: string;
   room: Room;
   message: Message;
   inserted: boolean;
-}
+};
 
 export interface DurableRoomStore {
   createPersonalAgentWatch?(watch: PersonalAgentWatch, room: Room, claim?: {roomId: string;turnId: string}): Promise<PersonalAgentWatch>;
@@ -914,6 +914,7 @@ export interface DurableRoomStore {
   saveMessageHistory(roomId: string, messages: Message[]): Promise<Room | null>;
   clearRoomMessages(roomId: string): Promise<number>;
   readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string): Promise<Message | null>;
+  wasPersonalInputRemoved?(roomId: string, clientId: string, clientMessageId: string): Promise<boolean>;
   readMessagesByRoom(roomId: string, messageIds?: string[]): Promise<Message[]>;
   readMessageDates(roomId: string, timeZone: string): Promise<string[]>;
   readMessageContext(roomId: string, cursor: MessageHistoryCursor): Promise<MessageContext>;
@@ -1355,7 +1356,7 @@ export class CompositeRoomStore implements RoomStore {
 
   async appendMessageIdempotent(message: Message, assistant?: ChatPromptRun) {
     const result = await this.durableStore.appendMessageIdempotent(message, assistant);
-    if (result?.inserted) {
+    if (result && !('removed' in result) && result.inserted) {
       await this.invalidateRoomMessagesCache(message.roomId);
     }
     return result;
@@ -1544,6 +1545,10 @@ export class CompositeRoomStore implements RoomStore {
 
   readMessageByClientMessageId(roomId: string, clientId: string, clientMessageId: string) {
     return this.durableStore.readMessageByClientMessageId(roomId, clientId, clientMessageId);
+  }
+
+  wasPersonalInputRemoved(roomId: string, clientId: string, clientMessageId: string) {
+    return this.durableStore.wasPersonalInputRemoved!(roomId, clientId, clientMessageId);
   }
 
   async readMessagesByRoom(roomId: string, messageIds?: string[]) {

@@ -43,9 +43,15 @@ export const PersonalAgentConversation: React.FC<{
   const failedChoice = React.useRef<{content:string;id:string}>();
   // Keep only unresolved sends in this conversation while other tabs unmount its message list.
   const outbox = React.useRef(new Map<string, Message>());
-  const pending = React.useRef<{message:Message; resolve:(message:Message)=>void}>();
-  const onDelivery = React.useCallback((messages: Message[]) => {
+  const pending = React.useRef<{message:Message; resolve:(message:Message)=>void; deletedIds:Set<string>; reloaded:boolean}>();
+  const onDelivery = React.useCallback((messages: Message[], deletedIds?: ReadonlySet<string>) => {
     if (!outbox.current.size) return;
+    // A replay can include both the insert and the deletion. Only the ACK still has the server ID.
+    const attempt = pending.current;
+    if (attempt) {
+      if (deletedIds) deletedIds.forEach(id => attempt.deletedIds.add(id));
+      else attempt.reloaded = true;
+    }
     for (const saved of messages) {
       const id = saved.clientMessageId;
       const local = id && outbox.current.get(id);
@@ -59,7 +65,14 @@ export const PersonalAgentConversation: React.FC<{
     const id = message.clientMessageId || message.id;
     const choice = message.content.startsWith(jevActionPrefix);
     // An event can confirm the same delivery before the socket ACK or its timeout.
-    const received = new Promise<Message>(resolve => { pending.current = {message, resolve}; });
+    const received = new Promise<Message>(resolve => {
+      pending.current = {message, resolve, deletedIds: new Set(), reloaded: false};
+    });
+    const discard = (recheckQueue = false) => {
+      outbox.current.delete(id);
+      acknowledgeTextDraft(clientId, room.id, [message]);
+      list.current?.discardOptimisticMessage(message, recheckQueue);
+    };
     setSending(true);
     const sendingMessage: Message = {...message, deliveryStatus:'pending', deliveryError:undefined};
     outbox.current.set(id, sendingMessage);
@@ -80,12 +93,17 @@ export const PersonalAgentConversation: React.FC<{
       if (!saved) return;
       // A replay can retain the accepted turn after its AI placeholder is gone.
       if (!sameDelivery(message, saved)) throw new Error(t('errorSendingMessage'));
+      if (pending.current?.deletedIds.has(saved.id)) return discard();
+      // A replacement snapshot may be newer than the queued ACK, or precede its insert.
+      // Catch up from that cursor instead of restoring a possibly removed queue entry.
+      if (pending.current?.reloaded && saved.codeAgentQueuedInput && outbox.current.has(id)) return discard(true);
       outbox.current.delete(id);
       acknowledgeTextDraft(clientId, room.id, [saved]);
       list.current?.replaceOptimisticMessage(id, saved);
       list.current?.scrollToBottom();
     } catch (failure) {
       const code = failure instanceof Error && 'code' in failure ? failure.code : undefined;
+      if (code === 'PERSONAL_INPUT_REMOVED') return discard();
       const key = code === 'PERSONAL_TASK_PAUSED' ? 'personalSendPaused'
         : code === 'PERSONAL_TASK_CANCELLED' ? 'personalSendCancelled'
         : code === 'PERSONAL_TASK_ERROR' ? 'personalSendFailed' : undefined;

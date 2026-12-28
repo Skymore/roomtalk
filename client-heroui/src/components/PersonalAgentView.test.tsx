@@ -32,7 +32,7 @@ vi.mock('@heroui/react', () => ({
   DropdownTrigger: ({ children }: any) => <div>{children}</div>,
   DropdownMenu: ({ children }: any) => <div>{children}</div>,
   DropdownItem: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button>,
-  Modal: ({ children, isOpen }: Record<string, any>) => isOpen ? <div role="dialog">{children}</div> : null,
+  Modal: ({ children, isOpen, onClose }: Record<string, any>) => isOpen ? <div role="dialog" onKeyDown={event=>{if(event.key==='Escape')onClose?.();}}>{children}</div> : null,
   ModalContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   ModalHeader: ({ children }: { children: React.ReactNode }) => <h3>{children}</h3>,
   ModalBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -384,6 +384,49 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button',{name:'personalAgentNewSideChat'}));
     await waitFor(() => expect(callbacks.onRoomSelect).toHaveBeenCalledWith(room));
     expect(api.createPersonalAgentThread).toHaveBeenCalledWith('client-1', 'personalAgentSideChat');
+  });
+
+  it.each(['select another chat','close and reopen','switch accounts','switch accounts before a rejection'])('keeps a late side chat from taking over after I %s', async action => {
+    const existing = {...snapshot.rooms[0], id:'trip', name:'Trip', personalAgentThreadKind:'task' as const};
+    const created = {...existing, id:'new', name:'New topic'};
+    api.getPersonalAgent.mockResolvedValue({...snapshot, rooms:[...snapshot.rooms, existing]});
+    let finish!: (value:{room:typeof created})=>void;
+    let fail!: (error:Error)=>void;
+    api.createPersonalAgentThread.mockReturnValueOnce(new Promise((resolve,reject)=>{finish=resolve; fail=reject;}));
+    const callbacks = props();
+    const view = render(<PersonalAgentView {...callbacks} selectedRoomId="main-1"/>);
+    const open = () => fireEvent.click(screen.getByRole('button',{name:'personalAgentConversations'}));
+    await screen.findByText('Muse');
+    open();
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentNewSideChat'}));
+    if (action === 'select another chat') {
+      fireEvent.click(screen.getByText('Trip'));
+      expect(callbacks.onRoomSelect).toHaveBeenCalledWith(existing);
+    } else if (action === 'close and reopen') {
+      const create = screen.getByRole('button',{name:'personalAgentNewSideChat'});
+      expect(create.getAttribute('aria-busy')).toBe('true');
+      expect(create.hasAttribute('disabled')).toBe(false);
+      fireEvent.click(create);
+      expect(api.createPersonalAgentThread).toHaveBeenCalledOnce();
+      fireEvent.keyDown(create,{key:'Escape'});
+      expect(screen.queryByRole('dialog')).toBeNull();
+      open();
+    } else {
+      localStorage.setItem('clientId','client-2');
+      api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[],profile:{...snapshot.profile,clientId:'client-2',name:'Another agent'}});
+      view.rerender(<PersonalAgentView {...callbacks} clientId="client-2"/>);
+      await screen.findByText('Another agent');
+      open();
+    }
+    await act(async()=>{
+      if (action === 'switch accounts before a rejection') fail(new Error('Account changed'));
+      else finish({room:created});
+    });
+    expect(callbacks.showError).not.toHaveBeenCalled();
+    expect(callbacks.onRoomSelect).toHaveBeenCalledTimes(action === 'select another chat' ? 1 : 0);
+    if (action === 'select another chat') open();
+    const dialog = screen.getByRole('dialog');
+    expect(Boolean(within(dialog).queryByText(created.name))).toBe(!action.startsWith('switch accounts'));
   });
 
   it('searches, renames, archives and restores a topic while keeping the main chat available', async () => {

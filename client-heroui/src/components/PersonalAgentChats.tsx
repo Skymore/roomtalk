@@ -42,6 +42,18 @@ export const PersonalAgentChats:React.FC<PersonalAgentChatsProps>=({clientId,roo
   const threads=rooms.filter(room=>room.id!==mainRoom?.id && room.personalAgentThreadKind==='task' && !room.personalAgentTaskKind && !room.personalAgentGoalId && Boolean(room.personalAgentArchivedAt)===archived);
   const mutate=async(action:ChatAction)=>{setBusy(true);try{await action();setEditing(undefined);}catch(error){showError(error instanceof Error?error.message:t('personalAgentUpdateFailed'));}finally{setBusy(false);}};
   const select=(room:Room)=>{onRoomSelect(room);onClose();};
+  // Closing the picker, changing chats or leaving this account cancels only the automatic jump.
+  const selectionVersion = React.useRef(0);
+  React.useLayoutEffect(() => () => { selectionVersion.current += 1; }, [clientId, isOpen, selectedRoomId]);
+  const createChat = async () => {
+    const version = selectionVersion.current;
+    const result = await createPersonalAgentThread(clientId, t('personalAgentSideChat')).catch(error => {
+      if (version === selectionVersion.current) throw error;
+    });
+    if (!result) return;
+    onRoomUpdated(result.room);
+    if (version === selectionVersion.current) select(result.room);
+  };
   const titleRequests = React.useRef(new Set<string>());
   React.useEffect(() => {
     if (!isOpen) return;
@@ -65,11 +77,12 @@ export const PersonalAgentChats:React.FC<PersonalAgentChatsProps>=({clientId,roo
         <span className="min-w-0 flex-1 font-medium">{t('personalAgentMainChat')}</span>
         {mainSelected && <Check size={16} aria-hidden="true" className="shrink-0 text-secondary"/>}
       </button>
-      <Button variant="light" className="min-h-11 w-full justify-start gap-3 rounded-lg px-2 text-secondary" isLoading={busy}
-        startContent={<Plus size={18} aria-hidden="true"/>}
-        onPress={()=>{void mutate(async()=>{const {room}=await createPersonalAgentThread(clientId,t('personalAgentSideChat'));onRoomUpdated(room);select(room);});}}>
+      {/* Keep focus inside the dialog so Escape still works while creation is pending. */}
+      <button type="button" className={`${rowClass} text-secondary`} aria-busy={busy} aria-disabled={busy}
+        onClick={()=>{if(!busy)void mutate(createChat);}}>
+        {busy ? <RefreshCw size={18} aria-hidden="true" className="motion-safe:animate-spin"/> : <Plus size={18} aria-hidden="true"/>}
         {t('personalAgentNewSideChat')}
-      </Button>
+      </button>
     </div>
     <section className="pb-3 pt-1">
       <div className="flex items-center justify-between gap-2 pl-2">

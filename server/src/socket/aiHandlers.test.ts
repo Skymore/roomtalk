@@ -279,7 +279,8 @@ const createHarness = (options: {
       return room({ lastActivityAt: messages[messages.length - 1]?.timestamp || room().createdAt });
     },
     async appendMessage(newMessage: Message) {
-      return (await this.appendMessageIdempotent(newMessage))?.room || null;
+      const result = await this.appendMessageIdempotent(newMessage);
+      return result && !('removed' in result) ? result.room : null;
     },
     async appendMessageIdempotent(newMessage: Message, assistant?: ChatPromptRun): Promise<IdempotentMessageAppendResult | null> {
       const existing = newMessage.clientMessageId && this.messages.find(item =>
@@ -779,6 +780,69 @@ describe('AI socket handlers', () => {
     await socket.invoke('send_message_and_ask_ai', { roomId: 'room-1', clientMessageId: 'failed', content: 'later' },
       (ack: unknown) => replies.push(ack));
     assert.deepEqual(replies, [{ success: false, code: 'PERSONAL_TASK_PAUSED', error: 'Resume the task first' }]);
+    assert.deepEqual(store.appendedMessages, []);
+  });
+
+  it('returns the removed input code on both personal submission paths and on choices', async () => {
+    const removed = { success: false, code: 'PERSONAL_INPUT_REMOVED', error: 'This input was removed.' };
+    const { socket, store, io } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: {
+        queueTurn: async () => removed,
+        startTurn: async (input, ack) => {
+          assert.equal(input.personalChoice, true);
+          ack(removed);
+        },
+      },
+    });
+    const replies: unknown[] = [];
+    const record = (ack: unknown) => replies.push(ack);
+    const input = { roomId: 'room-1', clientMessageId: 'removed', content: 'later' };
+    await socket.invoke('send_message_and_ask_ai', input, record);
+    await socket.invoke('queue_code_agent_input', input, record);
+    await socket.invoke('send_message_and_ask_ai', { ...input, content: '[OpenMuse choice] {}' }, record);
+    assert.deepEqual(replies, [removed, removed, removed]);
+    assert.deepEqual(store.appendedMessages, []);
+    assert.deepEqual(io.roomEmits, []);
+  });
+
+  it('checks removed personal input IDs when an image or quoted message no longer exists', async () => {
+    const { socket, store } = createHarness({
+      currentRoom: room({ type: 'codeAgent', personalAgentOwnerId: 'client-1' }),
+      codeAgentSessionService: { queueTurn: async () => assert.fail('invalid input must not be queued') },
+    });
+    let checks = 0;
+    Object.assign(store, {
+      async wasPersonalInputRemoved(roomId: string, clientId: string, id: string) {
+        assert.equal(roomId, 'room-1');
+        assert.equal(clientId, 'client-1');
+        checks++;
+        return id === 'removed';
+      },
+    });
+    for (const event of ['send_message_and_ask_ai', 'queue_code_agent_input']) {
+      for (const clientMessageId of ['removed', 'other']) {
+        const replies: unknown[] = [];
+        const record = (ack: unknown) => replies.push(ack);
+        const input = { roomId: 'room-1', clientMessageId, content: 'later' };
+        await socket.invoke(event, { ...input, imageMessageIds: ['missing'] }, record);
+        await socket.invoke(event, { ...input, replyToMessageId: 'missing' }, record);
+        const removed = { success: false, code: 'PERSONAL_INPUT_REMOVED', error: 'This input was removed.' };
+        assert.deepEqual(replies, clientMessageId === 'removed' ? [removed, removed] : [
+          { success: false, error: 'Agent image attachment is unavailable' },
+          { success: false, error: 'Quoted message not found' },
+        ]);
+      }
+    }
+    assert.equal(checks, 8);
+    for (const nextRoom of [room({ type: 'codeAgent' }), room({ creatorId: 'other', personalAgentOwnerId: 'other', type: 'codeAgent' })]) {
+      store.rooms[0] = nextRoom;
+      store.members.clear();
+      await socket.invoke('send_message_and_ask_ai', {
+        roomId: 'room-1', clientMessageId: 'removed', content: 'later', imageMessageIds: ['missing'],
+      }, (ack: any) => assert.equal(ack.code, undefined));
+    }
+    assert.equal(checks, 8);
     assert.deepEqual(store.appendedMessages, []);
   });
 

@@ -191,7 +191,7 @@ interface MessageListProps {
   presentation?: 'chat' | 'code-agent' | 'personal-agent';
   onOpenPersonalComputer?:()=>void;
   onOpenPersonalTask?:()=>void;
-  onPersonalDelivery?: (messages: Message[]) => void;
+  onPersonalDelivery?: (messages: Message[], deletedIds?: ReadonlySet<string>) => void;
   initialPersonalDeliveries?: Message[];
   onSendPersonalChoice?:PersonalChoiceSender;
   onOpenPersonalWorkspace?:PersonalWorkspaceOpener;
@@ -227,6 +227,7 @@ export interface MessageListHandle {
   scrollToBottom: (behavior?: ScrollBehavior) => void;
   addOptimisticMessage: (message: Message, retry?: boolean) => void;
   replaceOptimisticMessage: (clientMessageId: string, savedMessage: Message) => void;
+  discardOptimisticMessage: (message: Message, recheckQueue?: boolean) => void;
   markOptimisticMessageFailed: (clientMessageId: string, error?: string) => void;
 }
 
@@ -340,7 +341,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   const accessibilityRoomRef = useRef(roomId);
   const announcementSequenceRef = useRef(0);
   const [statusAnnouncement, setStatusAnnouncement] = useState<{ id: number; text: string } | null>(null);
-  const [errorAnnouncement, setErrorAnnouncement] = useState<{ id: number; text: string } | null>(null);
+  const [errorAnnouncement, setErrorAnnouncement] = useState<{ id: number; text: string; deliveryId?: string } | null>(null);
   const [isMessageLogLive, setIsMessageLogLive] = useState(false);
   const [workspaceSnapshot, setWorkspaceSnapshot] = useState<CodeAgentWorkspaceSnapshot | null>(null);
   const [isWorkspaceRefreshing, setIsWorkspaceRefreshing] = useState(false);
@@ -447,8 +448,8 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
   );
 
   const getCurrentAgentTurns = useCallback(() => agentTurnsRef.current, []);
-  const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[]) => {
-    onPersonalDelivery?.(canonicalMessages);
+  const handleCanonicalMessagesApplied = useCallback((canonicalMessages: Message[], deletedIds?: ReadonlySet<string>) => {
+    onPersonalDelivery?.(canonicalMessages, deletedIds);
     // The durable event also confirms the draft if the direct ACK was lost.
     const unsettled = messagesRef.current.filter(message => message.messageType === 'text'
       && (message.deliveryStatus === 'pending' || message.deliveryStatus === 'failed'));
@@ -531,6 +532,12 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     },
     replaceOptimisticMessage: (clientMessageId: string, savedMessage: Message) => {
       updateMessages(prev => replaceOptimisticMessage(prev, clientMessageId, savedMessage));
+    },
+    discardOptimisticMessage: (message: Message, recheckQueue = false) => {
+      updateMessages(prev => prev.filter(item => !(item.roomId === message.roomId && item.clientId === message.clientId &&
+        item.clientMessageId === message.clientMessageId && (item.deliveryStatus === 'pending' || item.deliveryStatus === 'failed'))));
+      setErrorAnnouncement(current => current?.deliveryId === message.id ? null : current);
+      if (recheckQueue) void requestHistoryRef.current?.({ reason: 'personal-queue-ack' });
     },
     markOptimisticMessageFailed: (clientMessageId: string, error?: string) => {
       updateMessages(prev => markOptimisticMessageFailed(prev, clientMessageId, error));
@@ -669,12 +676,14 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     const previous = accessibilityMessageStateRef.current;
     let nextStatusAnnouncement = '';
     let nextErrorAnnouncement = '';
+    let failedDeliveryId: string | undefined;
 
     messages.forEach(message => {
       // The choice card reports submission errors without reading the protocol payload.
       if (message.deliveryAction === 'personal-choice') return;
       const previousState = previous.get(message.id);
       if (previousState && previousState.deliveryStatus !== 'failed' && message.deliveryStatus === 'failed') {
+        failedDeliveryId = message.id;
         nextErrorAnnouncement = t('messageDeliveryFailedAnnouncement', {
           message: message.content.trim().slice(0, 80),
         });
@@ -685,6 +694,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
           ? t('aiResponseCompleteSummaryAnnouncement', { message: summary })
           : t('aiResponseCompleteAnnouncement');
       } else if (previousState?.status === 'streaming' && message.status === 'error') {
+        failedDeliveryId = undefined;
         nextErrorAnnouncement = t('aiResponseFailedAnnouncement');
       }
     });
@@ -700,7 +710,7 @@ export const MessageList = React.forwardRef<MessageListHandle, MessageListProps>
     }
     if (nextErrorAnnouncement) {
       announcementSequenceRef.current += 1;
-      setErrorAnnouncement({ id: announcementSequenceRef.current, text: nextErrorAnnouncement });
+      setErrorAnnouncement({ id: announcementSequenceRef.current, text: nextErrorAnnouncement, deliveryId: failedDeliveryId });
     }
   }, [messages, roomId, t]);
 

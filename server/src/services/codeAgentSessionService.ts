@@ -221,6 +221,8 @@ function stoppedPersonalTask(control: NonNullable<Room['personalAgentTaskControl
   return { success: false, code: 'PERSONAL_TASK_' + control.toUpperCase(), error };
 }
 
+const removedPersonalInput = { success: false, code: 'PERSONAL_INPUT_REMOVED', error: 'This input was removed.' } as const;
+
 export type CodeAgentTurnAck = { success: boolean; messageId?: string; userMessage?: Message; code?: string; error?: string };
 export type CodeAgentTurnAckCallback = (response: CodeAgentTurnAck) => void;
 
@@ -699,6 +701,7 @@ export class CodeAgentSessionService {
           : {}),
       });
       if (started.outcome !== 'started') {
+        if (started.outcome === 'personal_input_removed') return ack(removedPersonalInput);
         if (choice) {
           // A concurrent retry may have waited for the original transaction to commit.
           const replay = await acceptedChoice();
@@ -1898,6 +1901,7 @@ export class CodeAgentSessionService {
       }
       return { success: false, error: 'Failed to save queued agent input' };
     }
+    if ('removed' in appendResult) return removedPersonalInput;
     const persistedMessage = appendResult.message;
     if (appendResult.room.personalAgentOwnerId && !appendResult.inserted) {
       if (!samePersonalInput(persistedMessage, message) || persistedMessage.content.trim().startsWith(jevActionPrefix)) {

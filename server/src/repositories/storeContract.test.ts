@@ -1465,6 +1465,12 @@ type DurableRoomStoreWithMessageMutations = DurableRoomStore & {
   updateMessageAndTruncateAfter(roomId: string, messageId: string, newContent: string, updatedAt?: string): Promise<{ room: Room; targetFound: boolean; updatedMessage?: Message; messages: Message[] } | null>;
 };
 
+async function appendExistingOrNew(store: DurableRoomStore, input: Message) {
+  const result = await store.appendMessageIdempotent(input);
+  assert.ok(result && !('removed' in result));
+  return result;
+}
+
 const storeFactories: Array<[string, () => StoreFixture]> = [
   ['RedisStore', () => ({ store: new RedisStore(new MemoryRedis() as any, logger as any) })],
   ['PostgresStore', () => ({ store: new PostgresStore(new StatefulPostgresPool(), logger as any) })],
@@ -1578,8 +1584,8 @@ for (const [storeName, createFixture] of storeFactories) {
         content: 'must not overwrite',
       });
 
-      const firstResult = await store.appendMessageIdempotent(first);
-      const duplicateResult = await store.appendMessageIdempotent(duplicate);
+      const firstResult = await appendExistingOrNew(store, first);
+      const duplicateResult = await appendExistingOrNew(store, duplicate);
 
       assert.equal(firstResult?.inserted, true);
       assert.equal(duplicateResult?.inserted, false);
@@ -1596,12 +1602,12 @@ for (const [storeName, createFixture] of storeFactories) {
         clientId: 'client-2',
         clientMessageId: 'client-message-1',
       });
-      assert.equal((await store.appendMessageIdempotent(otherClient))?.inserted, true);
+      assert.equal((await appendExistingOrNew(store, otherClient))?.inserted, true);
 
       const withoutKeyOne = message({ id: 'without-key-1', clientMessageId: undefined });
       const withoutKeyTwo = message({ id: 'without-key-2', clientMessageId: undefined });
-      assert.equal((await store.appendMessageIdempotent(withoutKeyOne))?.inserted, true);
-      assert.equal((await store.appendMessageIdempotent(withoutKeyTwo))?.inserted, true);
+      assert.equal((await appendExistingOrNew(store, withoutKeyOne))?.inserted, true);
+      assert.equal((await appendExistingOrNew(store, withoutKeyTwo))?.inserted, true);
       assert.equal((await store.readMessagesByRoom(initialRoom.id)).length, 4);
     });
 
@@ -1973,22 +1979,22 @@ for (const [storeName, createFixture] of storeFactories) {
       await store.saveMessageHistory(baseRoom.id, [first, target, removed]);
 
       await mutableStore.truncateAfterMessage(baseRoom.id, target.id);
-      assert.equal((await store.appendMessageIdempotent(message({
+      assert.equal((await appendExistingOrNew(store, message({
         ...target,
         id: 'target-retry',
       })))?.inserted, false);
-      assert.equal((await store.appendMessageIdempotent(message({
+      assert.equal((await appendExistingOrNew(store, message({
         ...removed,
         id: 'removed-retry',
       })))?.inserted, true);
 
       await store.saveMessageHistory(baseRoom.id, [first, target, removed]);
       await mutableStore.updateMessageAndTruncateAfter(baseRoom.id, first.id, 'edited first');
-      assert.equal((await store.appendMessageIdempotent(message({
+      assert.equal((await appendExistingOrNew(store, message({
         ...first,
         id: 'first-retry',
       })))?.inserted, false);
-      assert.equal((await store.appendMessageIdempotent(message({
+      assert.equal((await appendExistingOrNew(store, message({
         ...target,
         id: 'target-after-edit-retry',
       })))?.inserted, true);

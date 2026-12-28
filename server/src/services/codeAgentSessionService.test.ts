@@ -1349,6 +1349,25 @@ describe('CodeAgentSessionService', () => {
     }
   });
 
+  it('rejects a removed personal input without draining the queue, emitting or starting a turn', async t => {
+    const store = personalTaskStore();
+    t.mock.method(store, 'appendMessageIdempotent', async () => ({ removed: true }));
+    const claim = t.mock.method(store, 'claimNextCodeAgentQueuedMessage');
+    const { service, emitter, sandboxService } = createService({ store });
+    const result = await service.queueTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel }, {
+      ...userMessage('Read this too'), clientMessageId: 'removed', codeAgentImageMessageIds: ['picture'],
+    });
+
+    assert.equal(result.success, false);
+    assert.equal(result.code, 'PERSONAL_INPUT_REMOVED');
+    assert.equal(result.message, undefined);
+    assert.equal(claim.mock.callCount(), 0);
+    assert.deepEqual(emitter.roomEmits, []);
+    assert.deepEqual(sandboxService.startedRunnerCommands, []);
+    assert.equal(store.agentTurns.size, 0);
+    assert.equal(store.roomCost.totalUsd, 0);
+  });
+
   it('interrupts a running personal task cancelled from another app on the next lease heartbeat', async () => {
     const store = personalTaskStore();
     const runner = new ControlBlockingRunner();
@@ -1478,6 +1497,24 @@ describe('CodeAgentSessionService', () => {
     assert.equal(store.messages.get('room-1')!.find(message => message.messageType === 'text')!.content, prompt.content);
     const conflict = { ...userMessage(), clientMessageId: prompt.clientMessageId };
     assert.equal((await service.queueTurn(input, conflict)).success, false);
+  });
+
+  it('does not confirm a personal choice reusing a removed input ID', async t => {
+    const store = personalTaskStore();
+    const begin = t.mock.method(store, 'beginCodeAgentTurn', async () => ({ outcome: 'personal_input_removed' }));
+    const { service, emitter } = createService({ store, personalChoices: {
+      beginTurn: async () => assert.fail('removed input must not select a choice'),
+    } as any });
+    const choice = { ...userMessage('[OpenMuse choice] {}'), clientMessageId: 'removed' };
+    const result = await service.startTurn({
+      roomId: 'room-1', clientId: 'client-1', selectedModel,
+      personalChoice: true, promptMessageId: choice.id, promptMessage: choice,
+    });
+    assert.equal(begin.mock.callCount(), 1);
+    assert.equal(result.success, false);
+    assert.equal(result.code, 'PERSONAL_INPUT_REMOVED');
+    assert.deepEqual(emitter.roomEmits, []);
+    assert.equal(store.agentTurns.size, 0);
   });
 
   it('does not confirm a rejected selection or an unbound legacy personal message', async () => {

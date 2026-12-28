@@ -2194,6 +2194,28 @@ describe('MessageList optimistic messages', () => {
     expect(screen.queryByText('sending')).toBeTruthy();
   });
 
+  it('forwards deleted IDs during a pending personal send and discards only that local delivery', async () => {
+    const ref = createRef<MessageListHandle>();
+    const onDelivery = vi.fn();
+    render(<MessageList ref={ref} roomId="room-1" onPersonalDelivery={onDelivery} roomPermissions={postingPermissions} isRoomSessionReady />);
+    await resolveNextHistory({ roomId: 'room-1', messages: [], snapshotSeq: 1, hasMore: false, mode: 'replace' });
+    const input = message({ id: 'local', content: 'personal input', deliveryStatus: 'pending', clientMessageId: 'input' });
+    act(() => {
+      ref.current?.addOptimisticMessage(input);
+      ref.current?.addOptimisticMessage({ ...input, id: 'next', clientMessageId: 'next', content: 'other input' });
+    });
+    await act(async () => socketMock.publishEvent('room-1', 'messages.deleted', { messageIds: ['removed'] }));
+    expect(onDelivery).toHaveBeenCalledWith([], new Set(['removed']));
+    act(() => ref.current?.discardOptimisticMessage({ ...input, clientId: 'other' }));
+    expect(screen.queryByText('personal input')).toBeTruthy();
+    act(() => ref.current?.markOptimisticMessageFailed('input', 'Timeout'));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    act(() => ref.current?.discardOptimisticMessage(input));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('personal input')).toBeNull();
+    expect(screen.queryByText('other input')).toBeTruthy();
+  });
+
   it('keeps an acknowledged send visible until its room event, then respects deletion', async () => {
     const ref = createRef<MessageListHandle>();
     render(<MessageList ref={ref} roomId="room-1" onReply={vi.fn()} roomPermissions={postingPermissions} isRoomSessionReady />);
