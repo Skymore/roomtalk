@@ -119,9 +119,12 @@ class DaemonConnection {
     private readonly threadQueryTimeoutMs: number
   ) {
     this.stderrTail = collectStderrTail(process.stderr);
-    this.readyPromise = new Promise<void>((resolve, reject) => {
+    this.readyPromise = withTimeout(new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
+    }), DAEMON_READY_TIMEOUT_MS, () => {
+      this.retire();
+      return new Error(`sandbox daemon did not become ready within ${DAEMON_READY_TIMEOUT_MS}ms`);
     });
     process.stdout?.on('data', chunk => this.handleChunk(bufferToString(chunk)));
     process.stdout?.once('end', () => this.handleEnd());
@@ -139,11 +142,15 @@ class DaemonConnection {
   }
 
   ready(): Promise<void> {
-    return withTimeout(
-      this.readyPromise,
-      DAEMON_READY_TIMEOUT_MS,
-      () => new Error(`sandbox daemon did not become ready within ${DAEMON_READY_TIMEOUT_MS}ms`)
-    );
+    return this.readyPromise;
+  }
+
+  private retire() {
+    if (this.closed) return;
+    this.closed = true;
+    // The registry detaches this handle synchronously. A stalled provider kill
+    // must not extend the request timeout or block a fresh connection.
+    void this.process.terminate?.().catch(() => undefined);
   }
 
   async run(
@@ -160,26 +167,20 @@ class DaemonConnection {
       return emitRunnerError([], request.turnId, handlers, 'sandbox daemon client is already running a thread query', 'daemon_busy');
     }
 
-    const activeRun = new ActiveDaemonRun(request.turnId, handlers, this.turnReleaseTimeoutMs);
+    const activeRun = new ActiveDaemonRun(request.turnId, handlers, this.turnReleaseTimeoutMs, () => {
+      if (this.activeRun === activeRun) this.retire();
+    });
     this.activeRun = activeRun;
-    const writeError = await writeCodeAgentDaemonRequest(this.process.stdin!, request).then(
-      () => undefined,
-      error => error
-    );
-    if (writeError) {
+    void writeCodeAgentDaemonRequest(this.process.stdin!, request).catch(error => {
+      if (this.activeRun !== activeRun) return;
       this.activeRun = undefined;
       const stderr = this.stderrTail();
-      return emitRunnerError(
-        [],
-        request.turnId,
-        handlers,
-        [
-          `sandbox daemon stdin write failed: ${writeError instanceof Error ? writeError.message : String(writeError)}`,
-          stderr ? `stderr: ${stderr}` : '',
-        ].filter(Boolean).join('; '),
-        'daemon_stdin_write_failed'
-      );
-    }
+      activeRun.fail([
+        `sandbox daemon stdin write failed: ${error instanceof Error ? error.message : String(error)}`,
+        stderr ? `stderr: ${stderr}` : '',
+      ].filter(Boolean).join('; '), 'daemon_stdin_write_failed');
+      this.retire();
+    });
 
     try {
       return await activeRun.result;
@@ -206,36 +207,25 @@ class DaemonConnection {
 
     const activeQuery = new ActiveDaemonQuery(expectedType);
     this.activeQuery = activeQuery;
-    const writeError = await writeCodeAgentDaemonRequest(this.process.stdin!, request).then(
-      () => undefined,
-      error => error
-    );
-    if (writeError) {
-      this.activeQuery = undefined;
+    void writeCodeAgentDaemonRequest(this.process.stdin!, request).catch(error => {
+      if (this.activeQuery !== activeQuery) return;
       const stderr = this.stderrTail();
-      throw new Error([
-        `sandbox daemon stdin write failed: ${writeError instanceof Error ? writeError.message : String(writeError)}`,
+      activeQuery.fail([
+        `sandbox daemon stdin write failed: ${error instanceof Error ? error.message : String(error)}`,
         stderr ? `stderr: ${stderr}` : '',
       ].filter(Boolean).join('; '));
-    }
+      this.retire();
+    });
 
-    let timedOut = false;
     try {
       return await withTimeout(
         activeQuery.result as Promise<T>,
         this.threadQueryTimeoutMs,
         () => {
-          timedOut = true;
+          this.retire();
           return new Error(`sandbox daemon thread query timed out after ${this.threadQueryTimeoutMs}ms`);
         }
       );
-    } catch (error) {
-      if (timedOut) {
-        this.closed = true;
-        this.failActive(error instanceof Error ? error : new Error(String(error)));
-        await this.process.terminate?.().catch(() => undefined);
-      }
-      throw error;
     } finally {
       if (this.activeQuery === activeQuery) {
         this.activeQuery = undefined;
@@ -321,7 +311,8 @@ class ActiveDaemonRun {
   constructor(
     readonly turnId: string,
     private readonly handlers: CodeAgentRunnerHandlers,
-    private readonly releaseTimeoutMs: number
+    private readonly releaseTimeoutMs: number,
+    private readonly onReleaseTimeout: () => void
   ) {
     this.result = new Promise<CodeAgentRunnerRunResult>(resolve => {
       this.resolve = resolve;
@@ -350,7 +341,10 @@ class ActiveDaemonRun {
     if (this.released) {
       this.finishTerminal();
     } else if (this.finalEvent || this.errorEvent) {
-      this.releaseTimer = setTimeout(() => this.finishTerminal(), Math.max(1, this.releaseTimeoutMs));
+      this.releaseTimer = setTimeout(() => {
+        this.finishTerminal();
+        this.onReleaseTimeout();
+      }, Math.max(1, this.releaseTimeoutMs));
     }
   }
 
@@ -383,7 +377,7 @@ class ActiveDaemonRun {
     }
     this.events.push(errorEvent);
     this.errorEvent = errorEvent;
-    Promise.resolve(this.handlers.onEvent(errorEvent)).then(
+    Promise.resolve().then(() => this.handlers.onEvent(errorEvent)).then(
       () => this.finish({ events: this.events, errorEvent }),
       () => this.finish({ events: this.events, errorEvent })
     );

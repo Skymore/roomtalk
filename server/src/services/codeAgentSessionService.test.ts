@@ -2219,6 +2219,48 @@ describe('CodeAgentSessionService', () => {
     assert.equal(deadline.cleared, true);
   });
 
+  for (const operation of ['renewal', 'turn update'] as const) {
+    it(`terminates a blocked daemon when lease ownership is lost at ${operation}`, async () => {
+      const originalSetInterval = global.setInterval;
+      let heartbeat!: () => void;
+      (global as any).setInterval = (callback: () => void) => {
+        heartbeat = callback;
+        return { unref() {} };
+      };
+      const runner = new InterruptibleRunner();
+      const daemonRegistry = new CodeAgentDaemonProcessRegistry();
+      const { service, sandboxService, store } = createService({
+        runner, daemonRegistry, runnerClient: 'daemon', daemonCommand: DEFAULT_CODE_AGENT_DAEMON_COMMAND,
+      });
+      const active = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+      let finished = false;
+      void active.then(() => { finished = true; });
+      try {
+        await runner.started;
+        const handover = () => {
+          store.roomLeases.delete('room-1');
+          return store.acquireCodeAgentRoomLease('room-1', 'turn-2', 'another-worker', room().createdAt, 60_000);
+        };
+        if (operation === 'renewal') {
+          await handover();
+        } else {
+          store.updateCodeAgentTurn = async () => { await handover(); return null; };
+        }
+        heartbeat();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(sandboxService.stoppedRunnerCommands, [DEFAULT_CODE_AGENT_DAEMON_COMMAND]);
+        assert.equal(finished, true);
+        assert.equal((await active).success, false);
+        assert.equal(store.roomLeases.get('room-1')?.turnId, 'turn-2');
+        assert.equal(sandboxService.sandboxTimeoutUpdates.length, 1);
+      } finally {
+        runner.release();
+        await active;
+        global.setInterval = originalSetInterval;
+      }
+    });
+  }
+
   it('drains an already queued heartbeat update before terminal persistence and prevents later running updates', async () => {
     const originalSetInterval = global.setInterval;
     const originalClearInterval = global.clearInterval;
@@ -3122,6 +3164,38 @@ describe('CodeAgentSessionService', () => {
       { PYTHONUNBUFFERED: '1', ROOMTALK_CODE_AGENT_ALLOW_SHELL: 'true' },
     ]);
   });
+
+  for (const operation of ['turn', 'thread query', 'GitHub setup']) {
+    it(`removes credentials after a partially failed ${operation} write`, async () => {
+      const { service, sandboxService } = createService({
+        backend: 'codex-app-server',
+        codexBackendEnabled: true,
+        codexConnectionService: {
+          withCodexAuth: async (_id: string, _turn: string, work: (value: string, snapshot: { authVersion: number }) => Promise<unknown>) =>
+            work('test-auth', { authVersion: 1 }),
+        },
+        githubConnectionService: operation === 'GitHub setup' ? { getAccessToken: async () => 'test-token' } : undefined,
+      });
+      const write = sandboxService.writeSecretFile.bind(sandboxService);
+      let readBack!: () => Promise<string>;
+      sandboxService.writeSecretFile = async (sandbox, file) => {
+        if (file.path.endsWith('github-gitconfig')) throw new Error('config write failed');
+        if (file.path.endsWith('github-token')) await new Promise(resolve => setImmediate(resolve));
+        await write(sandbox, file);
+        readBack = () => sandboxService.readSecretFile(sandbox, file.path);
+        if (file.path.endsWith('auth.json')) throw new Error('write acknowledgement lost');
+      };
+      const input = { roomId: 'room-1', clientId: 'client-1' };
+      if (operation === 'thread query') {
+        await assert.rejects(service.listCodexThreads(input), /acknowledgement lost/);
+      } else {
+        assert.equal((await service.startTurn({ ...input, selectedModel })).success, false);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      await assert.rejects(readBack(), /not found/);
+      assert.equal(sandboxService.startedRunnerCommands.length, 0);
+    });
+  }
 
   it('runs Codex backend turns with sandbox secret auth injection and refreshed auth persistence', async () => {
     const initialAuthJson = JSON.stringify({ OPENAI_AUTH: { access_token: 'initial-access', refresh_token: 'initial-refresh' } });

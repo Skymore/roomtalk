@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { PassThrough } from 'stream';
+import { PassThrough, Writable } from 'stream';
 import {
   CODE_AGENT_RUNNER_SCHEMA_VERSION,
   CodeAgentRunnerEvent,
@@ -9,6 +9,7 @@ import {
 } from './codeAgentRunnerProtocol';
 import { CodeAgentRunnerProcess, CodeAgentRunnerProcessExit, CodeAgentSandboxHandle } from './codeAgentSandboxService';
 import { JsonlCodeAgentDaemonRunnerClient } from './jsonlCodeAgentDaemonRunner';
+import { CodeAgentDaemonProcessRegistry } from './codeAgentDaemonRegistry';
 
 const request: CodeAgentRunnerRunRequest = {
   schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION,
@@ -94,6 +95,20 @@ const createContext = (
 });
 
 describe('JsonlCodeAgentDaemonRunnerClient', () => {
+  it('retires a daemon once when concurrent callers time out waiting for readiness', async t => {
+    t.mock.timers.enable();
+    const process = new MemoryDaemonProcess();
+    const terminate = t.mock.method(process, 'terminate');
+    const runner = new JsonlCodeAgentDaemonRunnerClient();
+    const waiting = [1, 2].map(() => assert.rejects(
+      runner.run(request, { onEvent: () => undefined }, createContext(process)),
+      /did not become ready/,
+    ));
+    t.mock.timers.tick(30_001);
+    await Promise.all(waiting);
+    assert.equal(terminate.mock.callCount(), 1);
+  });
+
   it('runs multiple turns through one daemon process without waiting for stdout end', async () => {
     const process = new MemoryDaemonProcess();
     const runner = new JsonlCodeAgentDaemonRunnerClient();
@@ -165,6 +180,18 @@ describe('JsonlCodeAgentDaemonRunnerClient', () => {
     assert.deepEqual(emitted.map(event => event.type), ['error']);
   });
 
+  it('delivers daemon exit even while the run write is pending', { timeout: 1_000 }, async () => {
+    const process = new MemoryDaemonProcess();
+    let started = false;
+    Object.defineProperty(process, 'stdin', { value: new Writable({ write() { started = true; } }) });
+    const runner = new JsonlCodeAgentDaemonRunnerClient();
+    const run = runner.run(request, { onEvent: () => undefined }, createContext(process));
+    process.emit({ schemaVersion: 1, type: 'daemon_ready', daemonId: 'daemon-1', backends: ['codex-app-server'] });
+    await waitFor(() => started);
+    process.complete(2);
+    assert.equal((await run).errorEvent?.code, 'daemon_process_error');
+  });
+
   it('retains an earlier auth error when a second terminal event becomes a protocol failure', async () => {
     const process = new MemoryDaemonProcess();
     const runner = new JsonlCodeAgentDaemonRunnerClient();
@@ -208,17 +235,27 @@ describe('JsonlCodeAgentDaemonRunnerClient', () => {
     ]);
   });
 
-  it('finishes a terminal turn when the daemon release event is lost', async () => {
+  it('keeps the terminal result and replaces only the stuck daemon when release is lost', async () => {
     const process = new MemoryDaemonProcess();
+    const registry = new CodeAgentDaemonProcessRegistry();
+    const input = { handle: sandbox, command: process.command, env: {}, start: async () => process };
     const runner = new JsonlCodeAgentDaemonRunnerClient(10);
 
-    const run = runner.run(request, { onEvent: () => undefined }, createContext(process));
+    const run = runner.run(request, { onEvent: () => undefined }, createContext(await registry.ensure(input)));
     process.emit({ schemaVersion: 1, type: 'daemon_ready', daemonId: 'daemon-1', backends: ['codex-app-server'] });
     await waitFor(() => process.written.length === 1);
     process.emit({ schemaVersion: 1, type: 'final', messageId: 'ai-1', answer: '', sessionId: 'session-1' });
 
     const result = await run;
     assert.equal(result.finalEvent?.sessionId, 'session-1');
+    assert.equal(process.stopCalled, true);
+    const replacement = new MemoryDaemonProcess();
+    const next = await registry.ensure({ ...input, start: async () => replacement });
+    process.complete();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await registry.ensure(input), next);
+    assert.equal(next.stdin, replacement.stdin);
+    assert.equal(replacement.stopCalled, false);
   });
 
   it('waits for terminal event handling even when release arrives first', async () => {
@@ -322,6 +359,24 @@ describe('JsonlCodeAgentDaemonRunnerClient', () => {
     assert.equal(written.type, 'thread_list');
     assert.equal(written.backend, 'codex-app-server');
     assert.equal(written.env.ROOMTALK_CODEX_AUTH_JSON_PATH, '/tmp/thread-auth.json');
+  });
+
+  it('bounds a thread query even if stdin never acknowledges the write', { timeout: 1_000 }, async () => {
+    const process = new MemoryDaemonProcess();
+    let started = false;
+    Object.defineProperty(process, 'stdin', { value: new Writable({ write() { started = true; } }) });
+    const runner = new JsonlCodeAgentDaemonRunnerClient(10_000, 10);
+    const query = runner.query(process, {
+      schemaVersion: CODE_AGENT_RUNNER_SCHEMA_VERSION,
+      type: 'thread_list',
+      roomId: 'room-1',
+      clientId: 'client-1',
+      workspace: '/workspace',
+    }, 'thread_list_result');
+    process.emit({ schemaVersion: 1, type: 'daemon_ready', daemonId: 'daemon-1', backends: ['codex-app-server'] });
+    await assert.rejects(query, /thread query timed out/);
+    assert.equal(started, true);
+    assert.equal(process.stopCalled, true);
   });
 
   it('times out a stuck thread query and terminates the poisoned daemon', async () => {

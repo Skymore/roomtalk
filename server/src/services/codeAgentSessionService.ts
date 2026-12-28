@@ -498,11 +498,11 @@ export class CodeAgentSessionService {
     let turnTimedOut = false;
     let turnDeadlineTimer: unknown;
     let turnDeadlinePromise: Promise<never> | undefined;
-    let rejectOpenCodeInvalidToolLoop: ((error: OpenCodeInvalidToolLoopError) => void) | undefined;
-    const openCodeInvalidToolLoopPromise = new Promise<never>((_resolve, reject) => {
-      rejectOpenCodeInvalidToolLoop = reject;
+    let abortRunner!: (error: Error) => void;
+    const runnerAborted = new Promise<never>((_resolve, reject) => {
+      abortRunner = reject;
     });
-    void openCodeInvalidToolLoopPromise.catch(() => undefined);
+    void runnerAborted.catch(() => undefined);
     let deadlineTermination: Promise<void> = Promise.resolve();
     let leaseRenewalChain: Promise<void> = Promise.resolve();
     let turnUpdateChain: Promise<void> = Promise.resolve();
@@ -543,6 +543,19 @@ export class CodeAgentSessionService {
         }
       }
     };
+    const abortOnLeaseLoss = () => {
+      markLeaseLost();
+      publicFailureMessage = 'Workspace agent lease was lost';
+      const active = this.activeTurns.get(input.roomId);
+      if (active?.turnId !== turnId || active.terminationReason !== 'lease_lost') return;
+      abortRunner(new Error(publicFailureMessage));
+      // A shared daemon's stop() is intentionally a no-op. Revoke only this
+      // turn's handle and unblock the turn even if its output stream stays open.
+      if (active.process && active.process === runnerProcess) {
+        runnerProcess = null;
+        deadlineTermination = this.terminateActiveRunner(active, input.roomId).then(() => undefined);
+      }
+    };
     const assertTurnWithinDeadline = () => {
       const active = this.activeTurns.get(input.roomId);
       if (active?.terminationReason === 'invalid_tool_loop') {
@@ -575,19 +588,13 @@ export class CodeAgentSessionService {
         }
         const persisted = await this.store.updateCodeAgentTurn?.(nextTurn, turnClaim);
         if (!persisted) {
-          markLeaseLost();
+          abortOnLeaseLoss();
           throw new Error('Workspace agent lease was lost before the turn update');
         }
         turnRecord = persisted;
         this.emitter.to(turnRecord.roomId).emit('agent_turn_updated', turnRecord);
-      }).catch(async error => {
+      }).catch(error => {
         this.logger.error('Failed to update active room agent turn', { error, roomId: input.roomId, turnId });
-        if (leaseLost) {
-          const active = this.activeTurns.get(input.roomId);
-          if (active?.turnId === turnId && active.process) {
-            await this.stopRunnerProcess(active.process, input.roomId);
-          }
-        }
       });
       return turnUpdateChain;
     };
@@ -732,18 +739,13 @@ export class CodeAgentSessionService {
             await updateTurn({ lastHeartbeatAt: this.now().toISOString() });
             return;
           }
-          markLeaseLost();
-          publicFailureMessage = 'Workspace agent lease was lost';
+          abortOnLeaseLoss();
           this.logger.error('Code-agent room lease was lost during an active turn', {
             roomId: input.roomId,
             turnId,
             leaseOwnerId: this.leaseOwnerId,
             leaseFence: roomLeaseFence,
           });
-          const active = this.activeTurns.get(input.roomId);
-          if (active?.turnId === turnId && active.process) {
-            await this.stopRunnerProcess(active.process, input.roomId);
-          }
         }).catch(error => {
           this.logger.error('Failed to renew code-agent room lease', { error, roomId: input.roomId, turnId });
         });
@@ -1011,16 +1013,16 @@ export class CodeAgentSessionService {
           if (error instanceof CodeAgentTurnInterruptedError || error instanceof CodeAgentTurnTimeoutError || leaseLost) {
             if (active.process === startedProcess) {
               active.process = undefined;
+              await this.terminateRunnerProcess(startedProcess, input.roomId);
+              runnerProcess = null;
             }
-            await this.terminateRunnerProcess(startedProcess, input.roomId);
-            runnerProcess = null;
           }
           throw error;
         }
       };
       const runnerHandlers = {
         onEvent: async (event: CodeAgentRunnerEvent) => {
-          if (turnTimedOut) return;
+          if (turnTimedOut || leaseLost) return;
           if (this.activeTurns.get(input.roomId)?.terminationReason === 'invalid_tool_loop') return;
           if (event.type === 'error') {
             const runnerErrorSummary = summarizeCodeAgentRunnerError(event, { backend: turnBackend });
@@ -1070,7 +1072,7 @@ export class CodeAgentSessionService {
             count,
             threshold: OPENCODE_INVALID_TOOL_LOOP_THRESHOLD,
           });
-          rejectOpenCodeInvalidToolLoop?.(loopError);
+          abortRunner(loopError);
           const termination = processAtLoop
             ? this.terminateRunnerProcess(processAtLoop, input.roomId).finally(() => {
                 if (runnerProcess === processAtLoop) runnerProcess = null;
@@ -1112,7 +1114,7 @@ export class CodeAgentSessionService {
       const runResult = await Promise.race([
         runnerExecution,
         turnDeadlinePromise!,
-        openCodeInvalidToolLoopPromise,
+        runnerAborted,
       ]);
       assertTurnWithinDeadline();
 
@@ -1481,7 +1483,7 @@ export class CodeAgentSessionService {
             )
           : [];
         let terminal: CodeAgentTurnTerminalResult = { outcome: 'stale' };
-        if (checkpointStarted && turnSandbox && !workspaceCheckpoint) {
+        if (!leaseLost && checkpointStarted && turnSandbox && !workspaceCheckpoint) {
           workspaceCheckpoint = await this.finalizeTurnWorkspaceCheckpoint(input.roomId, turnId, turnSandbox)
             .catch(checkpointError => ({
               schemaVersion: 1 as const,
@@ -2505,13 +2507,12 @@ export class CodeAgentSessionService {
       const result = await connectionService.withCodexAuth<T | CodexThreadQueryReauthResult>(input.codexClientId, queryId, async (authJson, snapshot) => {
         const authPath = this.codexSecretFilePath(queryId, 'auth.json');
         const refreshedAuthPath = this.codexSecretFilePath(queryId, 'refreshed-auth.json');
-        await this.sandboxService.writeSecretFile!(input.sandbox, {
-          path: authPath,
-          content: authJson,
-        });
-
         let refreshedAuthJson: string | undefined;
         try {
+          await this.sandboxService.writeSecretFile!(input.sandbox, {
+            path: authPath,
+            content: authJson,
+          });
           const runnerEnv = {
             PYTHONUNBUFFERED: '1',
             ...(this.options.runnerEnv || {}),
@@ -2685,14 +2686,13 @@ export class CodeAgentSessionService {
     return connectionService.withCodexAuth(input.credentialOwnerClientId, input.turnId, async (authJson, snapshot) => {
       const authPath = this.codexSecretFilePath(input.turnId, 'auth.json');
       const refreshedAuthPath = this.codexSecretFilePath(input.turnId, 'refreshed-auth.json');
-      await this.sandboxService.writeSecretFile!(input.sandbox, {
-        path: authPath,
-        content: authJson,
-      });
-
       let refreshedAuthJson: string | undefined;
       let handlerObservedCodexAuthError = false;
       try {
+        await this.sandboxService.writeSecretFile!(input.sandbox, {
+          path: authPath,
+          content: authJson,
+        });
         const effectiveRunnerEnv = {
           ...input.runnerEnv,
           ROOMTALK_CODEX_AUTH_JSON_PATH: authPath,
@@ -2759,10 +2759,14 @@ export class CodeAgentSessionService {
     const tokenPath = this.connectionSecretFilePath(input.turnId, 'github-token');
     const gitConfigPath = this.connectionSecretFilePath(input.turnId, 'github-gitconfig');
     try {
-      await Promise.all([
+      // Wait for both writes before cleanup so a late token cannot outlive a failed config write.
+      const writes = await Promise.allSettled([
         this.sandboxService.writeSecretFile(input.sandbox, { path: tokenPath, content: token }),
         this.sandboxService.writeSecretFile(input.sandbox, { path: gitConfigPath, content: githubGitConfig() }),
       ]);
+      for (const write of writes) {
+        if (write.status === 'rejected') throw write.reason;
+      }
       return await this.runRunnerWithBackendAuth({
         ...input,
         runnerEnv: {

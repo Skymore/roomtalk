@@ -48,6 +48,9 @@ describe('CodeAgentDaemonProcessRegistry', () => {
       env: {
         SHARED: 'yes',
         ROOMTALK_MODEL_GATEWAY_TOKEN: 'secret',
+        ROOMTALK_GITHUB_TOKEN_PATH: '/tmp/turn-github-token',
+        GIT_CONFIG_GLOBAL: '/tmp/turn-github-config',
+        GIT_TERMINAL_PROMPT: '0',
         ROOMTALK_STATIC_PUBLISH_REFRESH_URL: 'https://room.example/api/code-agent/publish-static-site/token',
         ROOMTALK_STATIC_PUBLISH_REFRESH_TOKEN: 'refresh-secret',
       },
