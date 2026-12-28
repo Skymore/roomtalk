@@ -24,6 +24,7 @@ import {
   type PersonalAgentProfile, type PersonalAgentSnapshot,type PersonalMail,
 } from '../utils/personalAgent';
 import type { Room } from '../utils/types';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
 interface PersonalAgentViewProps {
   conversation?: (openThreads:()=>void,openComputer:(tab?:'Desktop')=>void,openWorkspace:PersonalWorkspaceOpener)=>React.ReactNode;
@@ -87,7 +88,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
     const version = ++refreshVersion.current;
     const isCurrent = () => version === refreshVersion.current;
     // The conversation is usable before account status and badges arrive.
-    void getCodexConnectionStatus(clientId).then(
+    const connectionRead = getCodexConnectionStatus(clientId).then(
       status => { if (isCurrent()) setConnection(status); },
       () => { if (isCurrent()) setConnection(null); },
     );
@@ -105,6 +106,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
     } finally {
       if (isCurrent()) setIsLoading(false);
+      await connectionRead;
     }
   }, [clientId, showError, t]);
 
@@ -113,14 +115,13 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   React.useEffect(() => {
     void refresh();
     const interval = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 30000);
-    const onFocus = () => { void refresh(); };
-    window.addEventListener('focus', onFocus);
+    const unsubscribe = subscribePersonalAgentUpdates(clientId, refresh);
     return () => {
       refreshVersion.current += 1;
       window.clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
+      unsubscribe();
     };
-  }, [refresh]);
+  }, [clientId, refresh]);
 
   const rooms = React.useMemo(() => sortRoomsByLastActivityDesc((snapshot?.rooms ?? []).map(room => {
     const updated = roomUpdates.find(item => item.id === room.id);
@@ -206,6 +207,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
             <p className="text-xs text-default-500">{t('personalShowUpdates')}: {t(snapshot.profile.showUpdates !== false ? 'personalPreferenceOn' : 'personalPreferenceOff')}</p>
           </section> : <form className={`${panelClass} space-y-5 p-5 sm:p-6`} onSubmit={event => { event.preventDefault(); void mutate(async () => {
           const { profile } = await updatePersonalAgentProfile(clientId, profileDraft, profileDraft.updatedAt);
+          refreshVersion.current += 1;
           profileDirty.current = false;
           setSnapshot(previous => previous ? { ...previous, profile } : previous);
           setProfileDraft(profile);

@@ -3,6 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalAgentView } from './PersonalAgentView';
+import { signalPersonalAgentUpdate } from '../utils/personalAgentUpdates';
 import type { PersonalAgentSnapshot } from '../utils/personalAgent';
 
 const api = vi.hoisted(() => ({
@@ -50,6 +51,7 @@ describe('PersonalAgentView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    localStorage.setItem('clientId','client-1');
     api.personalGoogleRequest.mockResolvedValue({actions:[]});
     api.readPersonalAgentPending.mockResolvedValue({items:[],total:0});
     api.getPersonalAgent.mockResolvedValue(snapshot);
@@ -59,6 +61,33 @@ describe('PersonalAgentView', () => {
     api.getCodexConnectionStatus.mockResolvedValue({ status: 'connected' });
   });
   afterEach(cleanup);
+
+  it('pauses hints while hidden and refreshes the active account on wake without replacing its editor', async () => {
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+    try {
+      const conversation=()=> <textarea aria-label="Composer" />;
+      await act(async()=>{ render(<PersonalAgentView {...props()} conversation={conversation} selectedRoomId="main-1"/>); });
+      const editor=screen.getByLabelText('Composer');
+      fireEvent.change(editor,{target:{value:'Unsent'}});
+      hidden.mockReturnValue(true);
+      signalPersonalAgentUpdate('client-1');
+      fireEvent.focus(window);
+      await act(async()=>{vi.advanceTimersByTime(500);});
+      expect(api.getPersonalAgent).toHaveBeenCalledTimes(1);
+      hidden.mockReturnValue(false);
+      await act(async()=>{fireEvent(document,new Event('visibilitychange'));fireEvent.focus(window);});
+      expect(api.getPersonalAgent).toHaveBeenCalledTimes(2);
+      signalPersonalAgentUpdate('client-1');
+      signalPersonalAgentUpdate('client-1');
+      await act(async()=>{vi.advanceTimersByTime(300);});
+      expect(api.getPersonalAgent).toHaveBeenCalledTimes(3);
+      expect(api.readPersonalAgentPending).toHaveBeenCalledTimes(3);
+      expect(api.readPersonalAgentNotifications).toHaveBeenCalledTimes(3);
+      expect(screen.getByLabelText('Composer')).toBe(editor);
+      expect((editor as HTMLTextAreaElement).value).toBe('Unsent');
+    } finally {hidden.mockRestore();vi.useRealTimers();}
+  });
 
   const openMemorySettings = () => {
     fireEvent.click(screen.getByRole('button',{name:'personalAgentApps'}));
@@ -132,6 +161,7 @@ describe('PersonalAgentView', () => {
       .mockResolvedValue({items:[],total:0});
     fireEvent.focus(window);
     api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[],profile:{...snapshot.profile,clientId:'client-2',name:'Another agent'}});
+    localStorage.setItem('clientId','client-2');
     view.rerender(<PersonalAgentView {...props()} clientId="client-2" />);
     expect(screen.queryByText(item.title)).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -464,6 +494,25 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     await waitFor(() => expect(api.updatePersonalAgentProfile).toHaveBeenCalledWith('client-1', expect.objectContaining({ name: 'Willow' }), snapshot.profile.updatedAt));
     expect(callbacks.showSuccess).toHaveBeenCalledWith('personalAgentProfileSaved');
+  });
+
+  it('never rolls a saved profile back to an older socket-triggered read', async () => {
+    render(<PersonalAgentView {...props()} />);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    fireEvent.change(screen.getByLabelText('personalAgentName'),{target:{value:'Willow'}});
+    let finish!: (value: PersonalAgentSnapshot)=>void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    signalPersonalAgentUpdate('client-1');
+    await waitFor(()=>expect(api.getPersonalAgent).toHaveBeenCalledTimes(2));
+    api.updatePersonalAgentProfile.mockResolvedValueOnce({profile:{...snapshot.profile,name:'Willow',updatedAt:'2026-10-07T12:00:00Z'}});
+    fireEvent.click(screen.getByRole('button',{name:'save'}));
+    const header=await screen.findByRole('button',{name:'personalSourceOpenActivity'});
+    await waitFor(()=>expect(header.textContent).toContain('Willow'));
+    await act(async()=>finish(snapshot));
+    expect(header.textContent).toContain('Willow');
+    fireEvent.click(within(screen.getByTestId('personal-agent-profile-summary')).getByRole('button',{name:'edit'}));
+    expect((screen.getByLabelText('personalAgentName') as HTMLInputElement).value).toBe('Willow');
   });
 
   it('opens the chat without waiting for notification, review or connection services', async () => {

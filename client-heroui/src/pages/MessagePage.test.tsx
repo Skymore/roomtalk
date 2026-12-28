@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { MessagePage } from './MessagePage';
 import { Room, RoomPermissions } from '../utils/types';
 import { RoomSessionProtocolError } from '../utils/roomSessionController';
@@ -324,6 +324,15 @@ vi.mock('../components/PersonalAgentView', async () => {
   })) };
 });
 
+vi.mock('../components/PersonalAgentNotificationTarget', () => ({
+  PersonalAgentNotificationTarget: ({ notificationId, onConsumed, onClose }: {
+    notificationId: string; onConsumed: () => void; onClose: () => void;
+  }) => <div role="dialog">
+    <button onClick={onConsumed}>{notificationId}</button>
+    <button onClick={onClose}>dismiss update</button>
+  </div>,
+}));
+
 vi.mock('../components/RoomJoinModal', async () => {
   const React = await vi.importActual<typeof import('react')>('react');
   return {
@@ -429,6 +438,7 @@ vi.mock('../components/ChatRoomView', async () => {
         'data-posting-enabled': String(Boolean(currentRoom.postingSchedule?.enabled)),
       },
       currentRoom.name,
+      React.createElement('textarea', { 'data-testid': 'draft' }),
       React.createElement('button', {
         'data-testid': 'share-room',
         disabled: !canUseRetainedRoomAccess,
@@ -513,7 +523,9 @@ const permissions = (overrides: Partial<RoomPermissions> = {}): RoomPermissions 
 
 const TestNavigation = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   return <>
+    <span data-testid="current-search">{location.search}</span>
     <button data-testid="navigate-url-room-a" onClick={() => navigate('/?room=url-room-a')} />
     <button data-testid="navigate-url-room-b" onClick={() => navigate('/?room=url-room-b')} />
   </>;
@@ -697,6 +709,60 @@ describe('MessagePage room session restore', () => {
     expect(screen.getByTestId('personal-agent-view').getAttribute('data-selected-room-id')).toBe('personal-side');
     expect(socketApiMock.joinRoom).toHaveBeenCalledWith('personal-side', undefined);
     expect(socketApiMock.joinRoom).not.toHaveBeenCalledWith('personal-main', undefined);
+  });
+
+  it('consumes a notification deep link after resolving it, keeping unrelated parameters', async () => {
+    renderPage(['/?personal=1&notification=task%3A123&keep=1']);
+    const resolved = await screen.findByText('task:123');
+    expect(screen.getByTestId('current-search').textContent).toContain('notification=task%3A123');
+    fireEvent.click(resolved);
+    await waitFor(() => expect(screen.getByTestId('current-search').textContent).toBe('?keep=1'));
+    expect(screen.getByTestId('personal-agent-view')).toBeTruthy();
+    fireEvent.click(screen.getByText('dismiss update'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(socketApiMock.joinRoom).not.toHaveBeenCalled();
+  });
+
+  it('opens one task over an existing chat and restores the editor without losing its draft', async () => {
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, 'serviceWorker', { value: worker, configurable: true });
+    const send = (data: unknown, origin = window.location.origin) => {
+      const postMessage = vi.fn();
+      const event = new MessageEvent('message', { data, origin });
+      Object.defineProperty(event, 'ports', { value: [{ postMessage }] });
+      act(() => { worker.dispatchEvent(event); });
+      return postMessage;
+    };
+    try {
+      localStorage.setItem('roomtalk_current_view', 'chat');
+      localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+      renderPage();
+      const editor = await screen.findByTestId('draft') as HTMLTextAreaElement;
+      editor.focus();
+      fireEvent.change(editor, { target: { value: 'unfinished note' } });
+      const update = { type: 'personal_agent_notification', notificationId: 'task:1' };
+      expect(send(update, 'https://other.example')).not.toHaveBeenCalled();
+      expect(send({ ...update, notificationId: '' })).not.toHaveBeenCalled();
+      localStorage.setItem('clientId', 'other');
+      expect(send(update)).not.toHaveBeenCalled();
+      localStorage.setItem('clientId', 'client-1');
+      expect(send({ type: 'personal_agent_notification_ready' })).toHaveBeenCalledWith('accepted');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      send(update);
+      const close = await screen.findByText('dismiss update');
+      close.focus();
+      expect(send({ type: 'personal_agent_notification_ready' })).toHaveBeenCalledWith({ open: 'task:1' });
+      send(update);
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+      expect(screen.getByText('dismiss update')).toBe(close);
+      fireEvent.click(close);
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+      expect(screen.getByTestId('draft')).toBe(editor);
+      expect(editor.value).toBe('unfinished note');
+      expect(socketApiMock.joinRoom).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+    }
   });
 
   it('resumes the previous personal chat if a side chat is unavailable', async () => {

@@ -205,6 +205,11 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     if(!options.notifications)return res.status(503).json({error:'Updates are unavailable'});
     return res.json(await options.notifications.list(profile.clientId,req.query));
   }));
+  app.get('/api/personal-agent/notifications/:id/target', withProfile(async (req, res, profile) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!options.notifications) return res.status(503).json({ error: 'Updates are unavailable' });
+    return res.json(await options.notifications.target(profile.clientId, req.params.id));
+  }));
   app.post('/api/personal-agent/notifications/:id/read', withProfile(async (req,res,profile) => {
     if(!options.notifications)return res.status(503).json({error:'Updates are unavailable'});
     return res.json(await options.notifications.read(profile.clientId,req.params.id));

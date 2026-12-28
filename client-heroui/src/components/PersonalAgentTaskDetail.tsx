@@ -27,7 +27,8 @@ import React from 'react';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Spinner,Textarea} from '@heroui/react';
 import {Icon} from '@iconify/react';
 import {useTranslation} from 'react-i18next';
-import {controlPersonalAgentTask,readPersonalAgentTask,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
+import {controlPersonalAgentTask,readPersonalAgentTask,PersonalAgentAnswerConflict,samePersonalAgentAnswer,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentGoogleReview} from './PersonalAgentGoogleReview';
 import {personalTaskStatusKey} from './PersonalAgentActivity';
 import type {PersonalGoogleAction} from '../utils/personalAgent';
@@ -36,19 +37,73 @@ import {MarkdownContent} from './MarkdownContent';
 import {readPersonalInlineSteps} from '../utils/personalToolSteps';
 import {z} from 'openmuse-zod';
 import type {RoomAgentTurn} from '../utils/types';
-interface SubmitInput { (request:PersonalAgentInputRequest,answer:NonNullable<PersonalAgentInputRequest['answer']>):Promise<void> }
-const InputRequest:React.FC<{request:PersonalAgentInputRequest;onSubmit:SubmitInput;disabled?:boolean}> = ({request,onSubmit,disabled}) => {
-  const {t}=useTranslation(),[values,setValues]=React.useState<Record<string,string|boolean>>(()=>Object.fromEntries(request.fields.map(field=>[field.name,field.type === 'checkbox' ? false : '']))),[text,setText]=React.useState(''),[busy,setBusy]=React.useState(false),[error,setError]=React.useState('');
-  return <form className="space-y-3 rounded-2xl bg-secondary/10 p-4 [overflow-wrap:anywhere]" onSubmit={event=>{event.preventDefault();if(busy||disabled)return;setBusy(true);setError('');void onSubmit(request,{text,fields:values}).catch(failure=>setError(failure.message)).finally(()=>setBusy(false));}}>
+type Answer = NonNullable<PersonalAgentInputRequest['answer']>;
+interface SubmitInput { (request:PersonalAgentInputRequest,answer:Answer):Promise<void> }
+
+function AnswerSummary({answer, draft = false}: {answer: Answer; draft?: boolean}) {
+  const {t}=useTranslation();
+  return <div data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'} className="select-text space-y-1 whitespace-pre-wrap rounded-xl bg-content1 p-3 text-sm">
+    <h4 className="font-medium">{t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>
+    {answer.text && <p>{answer.text}</p>}
+    {!!Object.keys(answer.fields).length && <dl>{Object.entries(answer.fields).map(([name,value])=>
+      <div key={name} className="mt-1"><dt className="text-xs text-default-500">{name}</dt>
+        <dd>{typeof value === 'boolean' ? t(value ? 'personalTaskChecked' : 'personalTaskUnchecked') : value}</dd></div>)}</dl>}
+  </div>;
+}
+
+function InputRequest({request,onSubmit,disabled,available,onDraft}: {
+  request: PersonalAgentInputRequest;
+  onSubmit: SubmitInput;
+  disabled: boolean;
+  available: boolean;
+  onDraft: () => void;
+}) {
+  const {t}=useTranslation();
+  const [draft,setDraft]=React.useState<Answer>();
+  const [confirmed,setConfirmed]=React.useState<Answer>();
+  const [busy,setBusy]=React.useState(false);
+  const [error,setError]=React.useState('');
+  const saved=request.answer || confirmed;
+  if (request.answeredAt || saved || !available) {
+    const different = draft && saved && !samePersonalAgentAnswer(draft,saved);
+    // Once the follow-up read confirms our submission, retire the form.
+    // Keep the full receipt for conflicting replies or an offline refresh.
+    if (confirmed && request.answeredAt && !different) {
+      return <p role="status" className="text-sm">{t('personalPendingAnswered')}</p>;
+    }
+    return <section className="space-y-3 rounded-2xl bg-secondary/10 p-4 text-sm [overflow-wrap:anywhere]">
+      <h3 className="font-semibold">{request.question}</h3>
+      {different ? <p role="alert">{t('personalTaskAnswerConflict')}</p> :
+        <p role="status">{t(request.answeredAt || saved ? 'personalPendingAnswered' : 'personalPendingUnavailable')}</p>}
+      {saved && <AnswerSummary answer={saved}/>}
+      {draft && (different || !saved) && <AnswerSummary answer={draft} draft/>}
+    </section>;
+  }
+  const answer=draft || {text:'',fields:Object.fromEntries(request.fields.map(field=>[field.name,field.type==='checkbox' ? false : '']))};
+  const edit=(next:Answer)=>{
+    if (!draft) onDraft();
+    setDraft(next);
+  };
+  const editField=(name:string,value:string|boolean)=>edit({...answer,fields:{...answer.fields,[name]:value}});
+  return <form className="space-y-3 rounded-2xl bg-secondary/10 p-4 [overflow-wrap:anywhere]" onSubmit={event=>{
+    event.preventDefault();
+    if(busy || disabled)return;
+    if(!draft)edit(answer);
+    setBusy(true);setError('');
+    void onSubmit(request,answer).then(()=>setConfirmed(answer)).catch(failure=>{
+      if(failure instanceof PersonalAgentAnswerConflict)setConfirmed(failure.savedAnswer);
+      else setError(failure.message);
+    }).finally(()=>setBusy(false));
+  }}>
     <h3 className="text-sm font-semibold">{request.question}</h3>
-    {request.fields.map(function(field){if(field.type==='checkbox') { return <Checkbox key={field.name} isSelected={values[field.name] === true} onValueChange={value=>setValues(previous=>({...previous,[field.name]:value}))}>{field.name}</Checkbox>;
-      }
-      return <Input variant="bordered" labelPlacement="outside" key={field.name} label={field.name} isRequired value={String(values[field.name] ?? '')} onValueChange={value=>setValues(previous=>({...previous,[field.name]:value}))} />;})}
-    {!request.fields.length && <Textarea variant="bordered" labelPlacement="outside" label={t('personalTaskAnswer')} value={text} onValueChange={setText} isRequired />}
+    {request.fields.map(field=>field.type==='checkbox'
+      ? <Checkbox key={field.name} isDisabled={busy} isSelected={answer.fields[field.name] === true} onValueChange={value=>editField(field.name,value)}>{field.name}</Checkbox>
+      : <Input variant="bordered" labelPlacement="outside" key={field.name} label={field.name} isReadOnly={busy} isRequired value={String(answer.fields[field.name] ?? '')} onValueChange={value=>editField(field.name,value)} />)}
+    {!request.fields.length && <Textarea variant="bordered" labelPlacement="outside" label={t('personalTaskAnswer')} isReadOnly={busy} value={answer.text} onValueChange={text=>edit({...answer,text})} isRequired />}
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     <Button type="submit" color="secondary" size="sm" isDisabled={disabled} isLoading={busy}>{t('personalTaskContinue')}</Button>
   </form>;
-};
+}
 const turnStatus=(turn:RoomAgentTurn) => turn.status==='running' ? 'personalAgentWorking' : turn.status==='complete' ? 'personalTaskSucceeded' : turn.status==='cancelled' ? 'personalAgentStopped' : 'personalAgentTaskFailed';
 
 function ActionReceipt({action, onReview, checkAccount}: {
@@ -82,6 +137,7 @@ interface TaskDetailProps {
   requestId?: string;
   isOpen: boolean;
   onClose: () => void;
+  onLoaded?: () => void;
   onSubmit: SubmitInput;
 }
 
@@ -90,7 +146,7 @@ export function PersonalAgentTaskDetailView(props: TaskDetailProps) {
   return <TaskDetail key={JSON.stringify([props.clientId, props.roomId, props.requestId])} {...props} />;
 }
 
-function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDetailProps) {
+function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }: TaskDetailProps) {
   const {t}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
@@ -101,6 +157,14 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
   const reading = React.useRef(false);
   const [readError, setReadError] = React.useState('');
   const [checking, setChecking] = React.useState(false);
+  const [draftRequests, setDraftRequests] = React.useState<PersonalAgentInputRequest[]>([]);
+  const reported = React.useRef(false);
+  React.useEffect(() => {
+    if (!onLoaded || reported.current || review || checking || readError || document.hidden || detail?.room.id !== roomId ||
+      (detail.room.personalAgentOwnerId && detail.room.personalAgentOwnerId !== clientId)) return;
+    reported.current = true;
+    onLoaded();
+  }, [clientId,roomId,detail,review,checking,readError,onLoaded]);
   const load = React.useCallback(async () => {
     const version = ++readVersion.current;
     reading.current = true;
@@ -113,6 +177,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
       if (version !== readVersion.current) return;
       const unavailable = [401,403,404].includes((failure as {status:number}).status);
       if (unavailable) setDetail(undefined);
+      if ([401,403].includes((failure as {status:number}).status)) setDraftRequests([]);
       setReadError(unavailable ? 'personalPendingUnavailable' : requestId ? 'personalPendingLoadFailed' : 'personalAgentLoadFailed');
     } finally {
       if (version === readVersion.current) {
@@ -128,20 +193,17 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
       if (!document.hidden && !reading.current) void load();
     };
     const resume = () => {
-      if (document.hidden) return;
-      if (requestId) setChecking(true);
-      void load();
+      setChecking(true);
+      return load();
     };
     const timer = window.setInterval(refresh, 5000);
-    document.addEventListener('visibilitychange', resume);
-    window.addEventListener('focus', resume);
+    const unsubscribe = subscribePersonalAgentUpdates(clientId,resume);
     return () => {
       window.clearInterval(timer);
       readVersion.current += 1;
-      document.removeEventListener('visibilitychange', resume);
-      window.removeEventListener('focus', resume);
+      unsubscribe();
     };
-  }, [load, requestId]);
+  }, [clientId,load]);
 
   const seen = new Set<string>();
   const messages = [...olderMessages, ...(detail?.messages || [])].filter(message => {
@@ -190,20 +252,37 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
   const activeTurn = latestTurn && (latestTurn.status === 'running' || latestTurn.status === 'complete' ||
     (latestTurn.status === 'cancelled' && detail?.room.personalAgentResumedTurnId === latestTurn.id));
   const canContinue = activeTurn && !detail?.room.personalAgentTaskControl && !paused && !cancelled && status !== 'error';
-  const requests = detail?.requests.filter(request => !request.answeredAt && canContinue && request.turnId === latestTurn?.id &&
-    (requestId ? request.id === requestId : status === 'waiting_input')) ?? [];
+  const active = new Set(detail?.requests.filter(request => !request.answeredAt && canContinue && request.turnId === latestTurn?.id &&
+    (!requestId || request.id === requestId)).map(request=>request.id));
+  // Keep a keyed form alive when another device resolves the question or it
+  // leaves the latest page. Only drafts for this open account and task survive.
+  const retained = new Map(draftRequests.map(request=>[request.id,request]));
+  const requests: PersonalAgentInputRequest[] = [];
+  for (const request of detail?.requests ?? []) {
+    if (active.has(request.id) || retained.has(request.id) || (request.id === requestId && request.answeredAt)) {
+      requests.push(request);
+      retained.delete(request.id);
+    }
+  }
+  requests.push(...retained.values());
   const prompt = detail?.task?.prompt || messages.find(message => message.messageType === 'text' &&
     (!requestId || message.turnId === selected?.turnId))?.content;
   const answer: SubmitInput = async (request, value) => {
-    await onSubmit(request, value);
+    try {
+      await onSubmit(request, value);
+    } catch (failure) {
+      if (failure instanceof PersonalAgentAnswerConflict) void load();
+      throw failure;
+    }
     await load();
   };
-  return <><Modal isOpen={!review} onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader className="[overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6 [overflow-wrap:anywhere]">
+  return <><Modal isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader className="[overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6 [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     {readError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger">{t(readError)}</p><Button size="sm" onPress={()=>void load()}>{t('retry')}</Button></div>}
     {!detail && !readError && <Spinner size="sm" label={t('personalAgentLoading')}/>}
-    {requestId && detail && !requests.length && <p role="status" className="text-sm">{t(selected?.answeredAt ? 'personalPendingAnswered' : 'personalPendingUnavailable')}</p>}
-    {requestId && requests.map(request => <InputRequest key={request.id} request={request} disabled={checking || !!readError} onSubmit={answer}/>)}
+    {requestId && detail && !requests.length && <p role="status" className="text-sm">{t('personalPendingUnavailable')}</p>}
+    {requests.map(request=><InputRequest key={request.id} request={request} disabled={checking || !!readError} available={active.has(request.id)}
+      onDraft={()=>setDraftRequests(previous=>[...previous,request])} onSubmit={answer}/>)}
     {detail && !status && <p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p>}
     {detail && status && <><p className="text-xs text-default-500"><span>{t(taskStatusKey)}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString()}</time></p>{prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
       {!requestId && <div className="flex flex-wrap gap-2">
@@ -212,7 +291,6 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit }: TaskDeta
         {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={busy || !!readError} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
         {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
       </div>}
-      {!requestId && requests.map(request=><InputRequest key={request.id} request={request} onSubmit={answer}/>)}
       {currentActions.length>0 && <section className="space-y-2" aria-label={t('personalTaskReviewsReceipts')}>
         <h3 className="text-sm font-semibold">{t('personalTaskReviewsReceipts')}</h3>
         {status==='error' && !detail.canRetry && <p role="alert" className="text-sm">{t('personalTaskCheckBeforeRestart')}</p>}

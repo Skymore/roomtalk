@@ -1369,17 +1369,7 @@ test('resumes an unanswered main chat question from Updates with no task notific
   expect(detail.requests.find((r: {id: string}) => r.id === id).answer.text).toBe('The public library');
 });
 
-test('reviews a standalone email from Updates without an implicit decision', async ({ page, context, request }) => {
-  test.setTimeout(90000);
-  const clientId = await seedClient(context, uniqueName('pending-review'));
-  await openRoomsPage(page);
-  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
-  await page.getByLabel('User ID password', { exact: true }).first().fill('Pending-review-2026');
-  await page.getByRole('button', { name: 'Set password', exact: true }).click();
-  await expect(page.getByText('User ID password saved.', { exact: true })).toBeVisible();
-  const headers = accountHeaders(clientId, (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!);
-  await openPersonalAgent(page);
-  const root = `${serverURL}/api/personal-agent`;
+const seedReview = async (clientId: string, source?: {sourceRoomId: string; sourceTurnId: string}) => {
   const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
   const { createPostgresPool } = requireServer('./dist/src/repositories/postgresPool.js');
   const { PostgresStore } = requireServer('./dist/src/repositories/postgresStore.js');
@@ -1395,12 +1385,27 @@ test('reviews a standalone email from Updates without an implicit decision', asy
     await store.savePersonalGoogleRecord({
       clientId, kind: 'action', id, connectionId, updatedAt: now,
       data: {
-        id, account: 'test@example.com', kind: 'email.send', title, connectionId, status: 'awaiting_review',
+        ...source, id, account: 'test@example.com', kind: 'email.send', title, connectionId, status: 'awaiting_review',
         data: {to: ['review@example.com'], subject: 'Lunch proposal', body: 'Private lunch details', attachmentIds: []},
         createdAt: now, expiresAt: new Date(Date.now() + 1800000).toISOString(),
       },
     });
   } finally { await pool.end(); }
+  return {id, title};
+};
+
+test('reviews a standalone email from Updates without an implicit decision', async ({ page, context, request }) => {
+  test.setTimeout(90000);
+  const clientId = await seedClient(context, uniqueName('pending-review'));
+  await openRoomsPage(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByLabel('User ID password', { exact: true }).first().fill('Pending-review-2026');
+  await page.getByRole('button', { name: 'Set password', exact: true }).click();
+  await expect(page.getByText('User ID password saved.', { exact: true })).toBeVisible();
+  const headers = accountHeaders(clientId, (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!);
+  await openPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const {id, title} = await seedReview(clientId);
   const list = await (await request.get(`${root}/pending`, {headers})).json();
   expect(list).toMatchObject({total: 1, items: [{id, kind: 'review', title}]});
   expect(JSON.stringify(list)).not.toMatch(/example\.com|Private lunch details/);
@@ -1484,4 +1489,179 @@ test('confirms goal cancellation and deletion and rejects a stale answer on mobi
   await expect(row).toHaveCount(0);
   expect(await state()).toEqual([]);
   expect((await submit()).status()).toBe(409);
+});
+
+test.describe('personal updates across devices', () => {
+  const root = `${serverURL}/api/personal-agent`;
+  const question = 'Where should the journey start?';
+  const title = 'Plan a train journey';
+  test.setTimeout(75000);
+
+  const prepare = async (page: Page) => {
+    const clientId = await seedClient(page.context(), uniqueName('personal-updates'));
+    await page.addInitScript(() => { window.open = () => null; });
+    await openRoomsPage(page);
+    await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+    await page.getByLabel('User ID password', { exact: true }).first().fill('Personal-updates-2026');
+    await page.getByRole('button', { name: 'Set password', exact: true }).click();
+    await expect(page.getByText('User ID password saved.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Connect Codex', exact: true }).click();
+    await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible({timeout: 15000});
+    const headers = accountHeaders(clientId, (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!);
+    await openPersonalAgent(page);
+    const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
+    const {createPostgresPool} = requireServer('./dist/src/repositories/postgresPool.js');
+    const {PostgresStore} = requireServer('./dist/src/repositories/postgresStore.js');
+    const logger = {info(){}, debug(){}, error(){}, warn(){}};
+    const pool = createPostgresPool(process.env.E2E_DATABASE_URL!, logger);
+    const store = new PostgresStore(pool, logger);
+    const turnId = randomUUID(), requestId = randomUUID(), noticeId = `task:${randomUUID()}`;
+    const now = new Date().toISOString();
+    try {
+      const {id: roomId} = await store.createPersonalAgentThread(clientId, title);
+      await store.upsertRoomAgentTurn({id: turnId, roomId, status: 'complete', startedAt: now,
+        backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now});
+      // Keep a sibling question open so a reply never starts a provider turn.
+      await pool.query(`INSERT INTO personal_agent_input_requests(id,client_id,room_id,turn_id,question,fields)
+        VALUES ($1,$2,$3,$4,$5,'[]'), ($6,$2,$3,$4,'What time?', '[]')`,
+        [requestId, clientId, roomId, turnId, question, randomUUID()]);
+      await store.savePersonalAgentNotification({id: noticeId, clientId, eventKey: noticeId, roomId,
+        kind: 'task_input', title: 'Train planning question', body: question, createdAt: now});
+      return {headers, roomId, turnId, requestId, noticeId};
+    } finally { await pool.end(); }
+  };
+
+  test('opens the exact notification on cold start and marks it read only after details load', async ({page, request}) => {
+    const {headers, roomId, noticeId} = await prepare(page);
+    const unread = async () => (await (await request.get(`${root}/notifications?unread=true`, {headers})).json()).unread;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const detail = `${root}/tasks/${roomId}`;
+    await page.route(detail, async route => { await gate; await route.continue(); });
+    const pendingDetail = page.waitForRequest(detail, {timeout: 10000});
+    await page.goto(`/?personal=1&notification=${encodeURIComponent(noticeId)}&keep=1`);
+    try {
+      await pendingDetail;
+      expect(await unread()).toBe(1);
+    } finally { release(); }
+    const dialog = page.getByRole('dialog', {name: title, exact: true});
+    await expect(dialog.getByRole('heading', {name: question, exact: true})).toBeVisible();
+    await expect.poll(unread).toBe(0);
+    await expect.poll(() => new URL(page.url()).searchParams.has('notification')).toBe(false);
+    expect(new URL(page.url()).searchParams.get('keep')).toBe('1');
+    await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+    await page.reload();
+    await expect(page.getByTestId('personal-agent-view')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.goto(`/?personal=1&notification=${randomUUID()}`);
+    await expect(page.getByText('This item is no longer available.', {exact: true})).toBeVisible();
+    await expect(page.getByRole('heading', {name: question})).toHaveCount(0);
+  });
+
+  test('opens a live service worker message once without replacing a mobile draft', async ({page, context}) => {
+    const {noticeId} = await prepare(page);
+    await page.setViewportSize({width: 390, height: 844});
+    const editor = page.getByTestId('message-editor');
+    await editor.fill('Keep this on the phone');
+    await editor.focus();
+    const before = page.url();
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+    });
+    const worker = context.serviceWorkers().find(item => item.url().endsWith('/sw.js'))!;
+    const deliver = () => worker.evaluate(async id => {
+      const scope = self as unknown as ServiceWorkerGlobalScope;
+      const [tab] = await scope.clients.matchAll({type: 'window', includeUncontrolled: true});
+      const channel = new MessageChannel();
+      const received = new Promise(resolve => {
+        channel.port1.onmessage = event => resolve(event.data);
+        setTimeout(() => resolve('no receiver'), 3000);
+      });
+      tab.postMessage({type: 'personal_agent_notification', notificationId: id}, [channel.port2]);
+      return received;
+    }, noticeId);
+    expect(await deliver()).toBe('accepted');
+    const dialog = page.getByRole('dialog', {name: title, exact: true});
+    await expect(dialog.getByRole('heading', { name: question })).toBeVisible();
+    await dialog.getByLabel('Your answer', {exact: true}).first().fill('Local answer');
+    expect(await deliver()).toBe('accepted');
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    await expect(dialog.getByLabel('Your answer', {exact: true}).first()).toHaveValue('Local answer');
+    await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+    await expect(editor).toHaveText('Keep this on the phone');
+    await expect(editor).toBeFocused();
+    expect(page.url()).toBe(before);
+  });
+
+  test('keeps a partially filled answer while reviewing another action in the same task', async ({page, request}) => {
+    const {headers, roomId, turnId, noticeId} = await prepare(page);
+    const review = await seedReview(headers['X-Client-Id'], {sourceRoomId: roomId, sourceTurnId: turnId});
+    await page.goto(`/?personal=1&notification=${encodeURIComponent(noticeId)}`);
+    const dialog = page.getByRole('dialog', {name: title, exact: true});
+    const answer = dialog.getByLabel('Your answer', {exact: true}).first();
+    await answer.fill('An unfinished answer');
+    await dialog.getByRole('button', {name: 'Review action', exact: true}).click();
+    await expect(page.getByText('Private lunch details', {exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Decline', exact: true})).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(answer).toHaveValue('An unfinished answer');
+    const action = await (await request.get(`${root}/actions/${review.id}`, {headers})).json();
+    expect(action.action.status).toBe('awaiting_review');
+  });
+
+  test('updates an open question after a second device replies and keeps the unsent answer', async ({page, browser, context, request}) => {
+    const {headers, roomId, requestId} = await prepare(page);
+    const state = await context.storageState();
+    for (const origin of state.origins) origin.localStorage = origin.localStorage.filter(item => item.name !== 'browserInstanceId');
+    const second = await browser.newContext({storageState: state});
+    try {
+      const other = await second.newPage();
+      await other.goto(new URL('/?personal=1', page.url()).href);
+      const edit = async (tab: Page, text: string) => {
+        await tab.getByRole('button', {name: 'Updates for you', exact: true}).click();
+        await tab.getByTestId('personal-pending-item').filter({hasText: question}).click();
+        await tab.getByLabel('Your answer', {exact: true}).fill(text);
+      };
+      await edit(other, 'Station on the phone');
+      await edit(page, 'Station on the laptop');
+      const sent = other.waitForResponse(`${root}/tasks/${roomId}/inputs/${requestId}`);
+      await other.getByRole('button', {name: 'Continue task', exact: true}).click();
+      expect((await sent).status()).toBe(200);
+      await expect(page.getByTestId('personal-saved-answer')).toContainText('Station on the phone', {timeout: 4000});
+      await expect(page.getByTestId('personal-answer-draft')).toContainText('Station on the laptop');
+      await expect(page.getByRole('button', {name: 'Continue task', exact: true})).toHaveCount(0);
+      const detail = await (await request.get(`${root}/tasks/${roomId}`, {headers})).json();
+      expect(detail.requests.find((item: {id: string}) => item.id === requestId).answer.text).toBe('Station on the phone');
+    } finally { await second.close(); }
+  });
+
+  test('reconciles unread state on reconnect and replaces an open review decided elsewhere', async ({page, context, request}) => {
+    const {headers, noticeId} = await prepare(page);
+    const {id, title: subject} = await seedReview(headers['X-Client-Id']);
+    await page.getByRole('button', {name: 'Updates for you', exact: true}).click();
+    const card = page.getByTestId('personal-update-card').filter({hasText: 'Train planning question'});
+    const badge = card.getByText('New', {exact: true});
+    await expect(badge).toBeVisible();
+    await context.setOffline(true);
+    try {
+      const read = await request.post(`${root}/notifications/${encodeURIComponent(noticeId)}/read`, {headers});
+      expect(read.status()).toBe(200);
+      await expect(badge).toBeVisible();
+    } finally { await context.setOffline(false); }
+    await expect(badge).toHaveCount(0, {timeout: 6000});
+    await expect(card).toBeVisible();
+    const review = page.getByTestId('personal-pending-item').filter({hasText: subject});
+    await review.click();
+    await expect(page.getByRole('button', {name: 'Decline', exact: true})).toBeVisible();
+    const action = (await (await request.get(`${root}/actions/${id}`, {headers})).json()).action;
+    const decision = await request.post(`${root}/actions/${id}/decide`, {
+      headers, data: {expectedUpdatedAt: action.updatedAt, decision: 'deny'},
+    });
+    expect(decision.status()).toBe(200);
+    await expect(page.getByText('Declined; no changes made', {exact: true})).toBeVisible({timeout: 4000});
+    await expect(page.getByRole('button', {name: 'Decline', exact: true})).toHaveCount(0);
+    await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).last().click();
+    await expect(review).toHaveCount(0);
+  });
 });

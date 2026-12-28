@@ -10,6 +10,7 @@ import type { Room } from '../utils/types';
 import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
 import { PersonalAgentTaskDetailView } from './PersonalAgentTaskDetail';
 import { PersonalAgentUpdates } from './PersonalAgentUpdates';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
 interface InboxProps {
   clientId: string;
@@ -84,30 +85,28 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
 
   React.useEffect(() => {
     let badgeVersion = 0;
-    const refresh = () => {
+    const refresh = async () => {
       if (document.hidden) return;
-      void load(false, true);
+      const pending = load(false, true);
       // While open, only the notification list owns its unread count.
-      if (!open) {
-        const request = ++badgeVersion;
-        void readPersonalAgentNotifications(clientId, true).then(
-          result => { if (request === badgeVersion) setUnread(result.unread); },
-          () => {},
-        );
-      }
+      if (open) return pending;
+      const request = ++badgeVersion;
+      const badge = readPersonalAgentNotifications(clientId, true).then(
+        result => { if (request === badgeVersion) setUnread(result.unread); },
+        () => {},
+      );
+      await Promise.all([pending,badge]);
     };
     refresh();
     const timer = window.setInterval(() => {
       if (!reading.current) refresh();
     }, open ? 15000 : 30000);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const unsubscribe = subscribePersonalAgentUpdates(clientId, refresh);
     return () => {
       version.current += 1;
       badgeVersion++;
       window.clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      unsubscribe();
     };
   }, [clientId, load, open, revision]);
 

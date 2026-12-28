@@ -243,7 +243,9 @@ if (!databaseUrl) {
 const activePersistenceStore = 'postgres';
 const postgresPool: PostgresPool = createPostgresPool(databaseUrl, postgresLogger);
 const postgresStore = new PostgresStore(postgresPool, postgresLogger, mediaObjectStorage);
-const store = new CompositeRoomStore(postgresStore, redisStore, redisStore);
+const store = new CompositeRoomStore(postgresStore, redisStore, redisStore, clientId => {
+  io.to(clientId).emit('personal_agent_update', {});
+});
 const accountAIUsageSettlementQueue = new AccountAIUsageSettlementQueue(
   redisClient,
   input => store.settleAccountAIUsage(input),

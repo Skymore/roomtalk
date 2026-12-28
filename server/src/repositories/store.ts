@@ -1086,12 +1086,20 @@ export class CompositeRoomStore implements RoomStore {
   createPersonalAgentWatch(watch: PersonalAgentWatch, room: Room, claim?: {roomId: string;turnId: string}) { return this.durableStore.createPersonalAgentWatch!(watch, room, claim); }
   readPersonalAgentWatches(clientId: string, options?: { id?: string; roomId?:string; limit?: number; offset?: number }) { return this.durableStore.readPersonalAgentWatches!(clientId, options); }
   readDuePersonalAgentWatches(limit: number) { return this.durableStore.readDuePersonalAgentWatches!(limit); }
-  controlPersonalAgentWatch(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expectedUpdatedAt: string) { return this.durableStore.controlPersonalAgentWatch!(clientId, id, action, expectedUpdatedAt); }
+  async controlPersonalAgentWatch(clientId: string, id: string, action: 'pause' | 'resume' | 'check' | 'stop', expectedUpdatedAt: string) {
+    const watch = await this.durableStore.controlPersonalAgentWatch!(clientId, id, action, expectedUpdatedAt);
+    if (watch) this.signalPersonalAgentChange(clientId);
+    return watch;
+  }
   finishPersonalAgentWatchCheck(outcome: PersonalAgentWatchOutcome) { return this.durableStore.finishPersonalAgentWatchCheck!(outcome); }
   savePersonalAgentNotification(notification: PersonalAgentNotification) { return this.durableStore.savePersonalAgentNotification!(notification); }
   readPersonalAgentNotifications(clientId: string, options?: { unread?: boolean; limit?: number; offset?: number }) { return this.durableStore.readPersonalAgentNotifications!(clientId, options); }
   readPersonalAgentNotification(clientId: string, id: string) { return this.durableStore.readPersonalAgentNotification!(clientId, id); }
-  markPersonalAgentNotificationRead(clientId: string, id: string) { return this.durableStore.markPersonalAgentNotificationRead!(clientId, id); }
+  async markPersonalAgentNotificationRead(clientId: string, id: string) {
+    const notice = await this.durableStore.markPersonalAgentNotificationRead!(clientId, id);
+    if (notice) this.signalPersonalAgentChange(clientId);
+    return notice;
+  }
 
   readPersonalAgentIdeaSource(clientId: string, kind: PersonalAgentIdeaSourceKind, id: string) {
     return this.durableStore.readPersonalAgentIdeaSource!(clientId, kind, id);
@@ -1099,8 +1107,10 @@ export class CompositeRoomStore implements RoomStore {
   readPersonalAgentIdeas(clientId: string, options?: { id?: string; status?: PersonalAgentIdea['status']; limit?: number; offset?: number }) {
     return this.durableStore.readPersonalAgentIdeas!(clientId, options);
   }
-  savePersonalAgentIdea(idea: PersonalAgentIdea, claim?: { roomId: string; turnId: string }) {
-    return this.durableStore.savePersonalAgentIdea!(idea, claim);
+  async savePersonalAgentIdea(idea: PersonalAgentIdea, claim?: { roomId: string; turnId: string }) {
+    const saved = await this.durableStore.savePersonalAgentIdea!(idea, claim);
+    if (claim && saved) this.signalPersonalAgentChange(idea.clientId);
+    return saved;
   }
   dismissPersonalAgentIdea(clientId: string, id: string, expectedUpdatedAt: string) {
     return this.durableStore.dismissPersonalAgentIdea!(clientId, id, expectedUpdatedAt);
@@ -1133,14 +1143,27 @@ export class CompositeRoomStore implements RoomStore {
   readPersonalAgentPending(clientId: string, options: { limit: number; offset: number }) { return this.durableStore.readPersonalAgentPending!(clientId,options); }
   readPersonalAgentTaskReviews(clientId: string, roomId: string) { return this.durableStore.readPersonalAgentTaskReviews!(clientId, roomId); }
   readPersonalAgentReview(clientId: string, id: string, onlyActive?: boolean) { return this.durableStore.readPersonalAgentReview!(clientId,id,onlyActive); }
-  savePersonalGoogleRecord(record: PersonalGoogleRecord, expectedUpdatedAt?: string) { return this.durableStore.savePersonalGoogleRecord!(record,expectedUpdatedAt); }
-  claimPersonalGoogleAction(clientId: string, id: string, expectedUpdatedAt: string, status: string) { return this.durableStore.claimPersonalGoogleAction!(clientId,id,expectedUpdatedAt,status); }
-  savePersonalAgentInputRequest(input: PersonalAgentInputRequest) { return this.durableStore.savePersonalAgentInputRequest!(input); }
+  async savePersonalGoogleRecord(record: PersonalGoogleRecord, expectedUpdatedAt?: string) {
+    const saved = await this.durableStore.savePersonalGoogleRecord!(record, expectedUpdatedAt);
+    if (saved?.kind === 'action') this.signalPersonalAgentChange(record.clientId);
+    return saved;
+  }
+  async claimPersonalGoogleAction(clientId: string, id: string, expectedUpdatedAt: string, status: string) {
+    const action = await this.durableStore.claimPersonalGoogleAction!(clientId, id, expectedUpdatedAt, status);
+    if (action) this.signalPersonalAgentChange(clientId);
+    return action;
+  }
+  async savePersonalAgentInputRequest(input: PersonalAgentInputRequest) {
+    const saved = await this.durableStore.savePersonalAgentInputRequest!(input);
+    if (saved) this.signalPersonalAgentChange(input.clientId);
+    return saved;
+  }
   readPersonalAgentInputRequest(clientId: string,roomId: string,id: string) { return this.durableStore.readPersonalAgentInputRequest!(clientId,roomId,id); }
   readPersonalAgentInputRequests(clientId: string,roomId: string) { return this.durableStore.readPersonalAgentInputRequests!(clientId,roomId); }
   async answerPersonalAgentInputRequest(clientId:string,id:string,answer:NonNullable<PersonalAgentInputRequest['answer']>,continuation:Message){
     const saved=await this.durableStore.answerPersonalAgentInputRequest!(clientId,id,answer,continuation);
     if(saved?.outcome && 'room' in saved.outcome)await this.invalidateRoomMessagesCache(continuation.roomId);
+    if (saved) this.signalPersonalAgentChange(clientId);
     return saved;
   }
   savePersonalAgentFile(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }) {
@@ -1204,15 +1227,18 @@ export class CompositeRoomStore implements RoomStore {
     return this.durableStore.readPersonalAgentGoals?.(clientId) || Promise.resolve([]);
   }
 
-  savePersonalAgentGoal(goal: PersonalAgentGoal, expectedUpdatedAt?: string) {
+  async savePersonalAgentGoal(goal: PersonalAgentGoal, expectedUpdatedAt?: string) {
     if (!this.durableStore.savePersonalAgentGoal) throw new Error('Personal agents require PostgreSQL');
-    return this.durableStore.savePersonalAgentGoal(goal, expectedUpdatedAt);
+    const saved = await this.durableStore.savePersonalAgentGoal(goal, expectedUpdatedAt);
+    this.signalPersonalAgentChange(goal.clientId);
+    return saved;
   }
 
   async stopPersonalAgentGoal(clientId: string, goalId: string, expectedUpdatedAt: string, remove: boolean) {
     if (!this.durableStore.stopPersonalAgentGoal) throw new Error('Personal agents require PostgreSQL');
     const result = await this.durableStore.stopPersonalAgentGoal(clientId, goalId, expectedUpdatedAt, remove);
     await Promise.all(result.changedRoomIds.map(id => this.invalidateRoomMessagesCache(id)));
+    this.signalPersonalAgentChange(clientId);
     return result;
   }
 
@@ -1231,12 +1257,16 @@ export class CompositeRoomStore implements RoomStore {
   readReadyPersonalAgentRounds() { return this.durableStore.readReadyPersonalAgentRounds!(); }
   async continuePersonalAgentRound(round: PersonalAgentRound, message: Message) {
     const outcome = await this.durableStore.continuePersonalAgentRound!(round, message);
-    if (outcome && 'room' in outcome) await this.invalidateRoomMessagesCache(outcome.room.id);
+    if (outcome && 'room' in outcome) {
+      await this.invalidateRoomMessagesCache(outcome.room.id);
+      this.signalPersonalAgentChange(round.clientId);
+    }
     return outcome;
   }
   async controlPersonalAgentTask(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message){
     const room=await this.durableStore.controlPersonalAgentTask!(clientId,roomId,action,continuation);
     await this.invalidateRoomMessagesCache(roomId);
+    this.signalPersonalAgentChange(clientId);
     return room;
   }
   readPersonalAgentTask(clientId:string,roomId:string){return this.durableStore.readPersonalAgentTask!(clientId,roomId);}
@@ -1248,8 +1278,19 @@ export class CompositeRoomStore implements RoomStore {
   constructor(
     private readonly durableStore: DurableRoomStore,
     private readonly realtimeStore: RealtimeRoomStore,
-    private readonly messageCacheStore?: RoomMessageCacheStore
+    private readonly messageCacheStore?: RoomMessageCacheStore,
+    private readonly onPersonalAgentChange?: (clientId: string) => void,
   ) {}
+
+  private signalPersonalAgentChange(clientId: string) {
+    // UI and tool writes share this boundary. A hint carries no user content
+    // and a socket failure must not turn a committed mutation into a retry.
+    try {
+      this.onPersonalAgentChange?.(clientId);
+    } catch {
+      // Clients also refresh from the durable store on reconnect and focus.
+    }
+  }
 
   private async ignoreCacheFailure(work: () => Promise<void>): Promise<void> {
     try {

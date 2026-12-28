@@ -4,7 +4,7 @@ import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
 import type {PersonalAgentTaskDetail,PersonalGoogleAction} from '../utils/personalAgent';
 
 const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),controlPersonalAgentTask:vi.fn()}));
-vi.mock('../utils/personalAgent',()=>api);
+vi.mock('../utils/personalAgent',async importOriginal=>({...await importOriginal<typeof import('../utils/personalAgent')>(),...api}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
 vi.mock('@iconify/react',()=>({Icon:()=>null}));
 vi.mock('./MarkdownContent',()=>({MarkdownContent:({content}:{content:string})=><div>{content}</div>}));
@@ -35,10 +35,91 @@ function detail():PersonalAgentTaskDetail {
     files:[{id:'pdf',name:'Ski trip.pdf',byteSize:200,pageCount:1,fields:[],source:'task',createdAt:now}],
   };
 }
-beforeEach(()=>{vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(detail());});
-afterEach(cleanup);
+beforeEach(()=>{localStorage.setItem('clientId','owner');vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(detail());});
+afterEach(()=>{cleanup();localStorage.clear();});
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
 describe('OpenMuse task detail layout',()=>{
+  it('calls onLoaded once per displayed task and never for an obsolete response or load error', async () => {
+    const onLoaded=vi.fn(),onClose=vi.fn(),onSubmit=vi.fn();
+    const renderFor=(clientId:string,roomId:string)=><PersonalAgentTaskDetailView {...{clientId,roomId,onLoaded,onClose,onSubmit}} isOpen/>;
+    let finish!: (value: PersonalAgentTaskDetail)=>void;
+    api.readPersonalAgentTask.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}))
+      .mockRejectedValueOnce(Object.assign(new Error('Unavailable'),{status:404}));
+    const view=render(renderFor('previous','other'));
+    view.rerender(renderFor('owner','task'));
+    await screen.findByText('personalPendingUnavailable');
+    await act(async()=>finish(detail()));
+    expect(onLoaded).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'retry'}));
+    await screen.findByTestId('personal-task-outcome');
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+    await act(async()=>{fireEvent.focus(window);});
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps each local draft alongside the answer saved while the task was open', async () => {
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.requests=['City','Date'].map(id=>({id,roomId:'task',turnId:'run',question:id,fields:[],createdAt:now}));
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    const [city,date]=await screen.findAllByLabelText('personalTaskAnswer');
+    fireEvent.change(date,{target:{value:'Tomorrow'}});
+    expect(screen.getAllByLabelText('personalTaskAnswer')[1]).toBe(date);
+    fireEvent.change(city,{target:{value:'Vancouver'}});
+    api.readPersonalAgentTask.mockResolvedValue({...data,requests:[
+      {...data.requests[0],answeredAt:now,answer:{text:'Seattle',fields:{}}}, data.requests[1],
+    ]});
+    fireEvent.focus(window);
+    expect(within(await screen.findByTestId('personal-saved-answer')).getByText('Seattle')).toBeTruthy();
+    expect(within(screen.getByTestId('personal-answer-draft')).getByText('Vancouver')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('personalTaskAnswerConflict');
+    expect((screen.getByLabelText('personalTaskAnswer') as HTMLTextAreaElement).value).toBe('Tomorrow');
+    expect(screen.getAllByRole('button',{name:'personalTaskContinue'})).toHaveLength(1);
+  });
+
+  it('shows a running task question from a room notification and preserves a confirmed submission during an offline refresh', async () => {
+    const data=detail();
+    data.room.personalAgentTaskStatus='running';
+    data.turns[0].status='running';
+    data.requests=[{id:'question',roomId:'task',turnId:'run',question:'Destination',fields:[],createdAt:now}];
+    let finish!: ()=>void;
+    const onSubmit=vi.fn(()=>new Promise<void>(resolve=>{finish=resolve;}));
+    api.readPersonalAgentTask.mockResolvedValueOnce(data).mockRejectedValue(new Error('Offline'));
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={onSubmit}/>);
+    const field=await screen.findByLabelText('personalTaskAnswer');
+    fireEvent.change(field,{target:{value:'Toronto'}});
+    const form=field.closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await act(async()=>finish());
+    expect(within(screen.getByTestId('personal-saved-answer')).getByText('Toronto')).toBeTruthy();
+    expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull();
+  });
+
+  it('keeps the submitted PDF fields for copying even if a later read fails after a conflicting reply', async () => {
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.requests=[{id:'question',roomId:'task',turnId:'run',question:'Confirm form',fileId:'pdf',
+      fields:[{name:'Name',type:'text'},{name:'Member',type:'checkbox'}],createdAt:now}];
+    const {PersonalAgentAnswerConflict}=await import('../utils/personalAgent');
+    const onSubmit=vi.fn().mockRejectedValue(new PersonalAgentAnswerConflict({text:'',fields:{Name:'Lee',Member:false}}));
+    api.readPersonalAgentTask.mockResolvedValueOnce(data).mockRejectedValue(new Error('Offline'));
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={onSubmit}/>);
+    fireEvent.change(await screen.findByLabelText('Name'),{target:{value:'Alex'}});
+    fireEvent.click(screen.getByRole('checkbox',{name:'Member'}));
+    fireEvent.click(screen.getByRole('button',{name:'personalTaskContinue'}));
+    const saved=within(await screen.findByTestId('personal-saved-answer'));
+    expect(saved.getByText('Lee')).toBeTruthy();
+    expect(saved.getByText('personalTaskUnchecked')).toBeTruthy();
+    const local=within(screen.getByTestId('personal-answer-draft'));
+    expect(local.getByText('Alex')).toBeTruthy();
+    expect(local.getByText('personalTaskChecked')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
   it('shows an empty side chat without task controls until a message is actually queued', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {

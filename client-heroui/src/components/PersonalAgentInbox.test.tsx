@@ -3,13 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { PersonalAgentPendingItem, PersonalAgentTaskDetail, PersonalGoogleAction } from '../utils/personalAgent';
 import { PersonalAgentInbox } from './PersonalAgentInbox';
 import { PersonalAgentGoogleActivity } from './PersonalAgentGoogleActivity';
+import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
+import { PersonalAgentTaskDetailView } from './PersonalAgentTaskDetail';
+import { signalPersonalAgentUpdate } from '../utils/personalAgentUpdates';
 
 const api = vi.hoisted(() => ({
   readPersonalAgentPending: vi.fn(), readPersonalAgentNotifications: vi.fn(),
   markPersonalAgentNotificationRead: vi.fn(), readPersonalAgentTask: vi.fn(),
   answerPersonalAgentTaskInput: vi.fn(), personalGoogleRequest: vi.fn(), readPersonalAgentAction: vi.fn(),
 }));
-vi.mock('../utils/personalAgent', () => api);
+vi.mock('../utils/personalAgent', async importOriginal=>({...await importOriginal<typeof import('../utils/personalAgent')>(),...api}));
 vi.mock('react-i18next', () => ({useTranslation: () => ({t: (key: string, data?: {count?:number}) => data?.count ? [key, data.count].join(' ') : key})}));
 vi.mock('@iconify/react', () => ({Icon: () => null}));
 vi.mock('./PersonalAgentTaskArtifacts', () => ({PersonalAgentTaskArtifacts: () => null}));
@@ -45,11 +48,128 @@ const mount = () => {
 describe('Personal Agent pending items', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    localStorage.setItem('clientId','owner');
     api.readPersonalAgentPending.mockResolvedValue(list());
     api.readPersonalAgentNotifications.mockResolvedValue({notifications:[],total:0,unread:0});
     api.readPersonalAgentTask.mockResolvedValue(task());
   });
-  afterEach(cleanup);
+  afterEach(()=>{cleanup();localStorage.clear();});
+
+  it('shows a slow response during a continuing burst with at most one pending read in flight', async()=>{
+    let peak=0,inFlight=0,completed=0;
+    const {bell}=mount();
+    await act(async()=>{});
+    api.readPersonalAgentPending.mockClear().mockImplementation(async()=>{
+      peak=Math.max(peak,++inFlight);
+      await new Promise(resolve=>setTimeout(resolve,580));
+      inFlight--;
+      ++completed;
+      return completed===1 ? list(input) : list();
+    });
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    try {
+      for(let index=0;index<6;index++){
+        signalPersonalAgentUpdate('owner');
+        await act(async()=>{await vi.advanceTimersByTimeAsync(150);});
+      }
+      expect(peak).toBe(1);
+      expect(completed).toBe(1);
+      expect(bell.nextElementSibling).not.toBeNull();
+      await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+      expect(completed).toBe(3);
+      expect(bell.nextElementSibling).toBeNull();
+    } finally {vi.useRealTimers();}
+  });
+
+  it('keeps a question draft when the same task has an approval open',async()=>{
+    const pending=task();
+    const review={...action(),sourceRoomId:'main',sourceTurnId:'run'};
+    pending.actions=[review];
+    pending.requests=pending.requests.slice(0,1);
+    api.readPersonalAgentTask.mockResolvedValue(pending);
+    api.readPersonalAgentAction.mockResolvedValue({action:review});
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="main" isOpen onSubmit={vi.fn()} onClose={vi.fn()}/>);
+    const field=await screen.findByLabelText('personalTaskAnswer');
+    fireEvent.change(field,{target:{value:'Tomorrow'}});
+    fireEvent.click(screen.getByRole('button',{name:'personalTaskReviewAction'}));
+    await screen.findByText('Private draft details');
+    await waitFor(()=>expect(screen.queryByRole('button',{name:'personalTaskContinue'})).toBeNull());
+    fireEvent.click(screen.getByRole('button',{name:'Close'}));
+    await screen.findByRole('button',{name:'personalTaskContinue'});
+    expect((screen.getByLabelText('personalTaskAnswer') as HTMLTextAreaElement).value).toBe('Tomorrow');
+  });
+
+  it('never revives the unread badge when the local read receipt arrives after both devices cleared it',async()=>{
+    const notices=['One','Two'].map(id=>({id,kind:'task_input',title:id,createdAt:time,body:'Notice'}));
+    let reply!: (value: unknown)=>void;
+    api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{reply=resolve;}));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:notices,total:2,unread:2});
+    const {bell}=mount();
+    fireEvent.click(bell);
+    fireEvent.click((await screen.findAllByRole('button',{name:'personalUpdateRead'}))[0]);
+    const read=notices.map(item=>({...item,readAt:time}));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:read,total:2,unread:0});
+    signalPersonalAgentUpdate('owner');
+    await waitFor(()=>expect(bell.nextElementSibling).toBeNull());
+    await act(async()=>reply({notification:read[0]}));
+    expect(bell.nextElementSibling).toBeNull();
+    expect(screen.queryByText('personalNotificationsUnread 1')).toBeNull();
+  });
+
+  it('refreshes a remotely decided approval and remotely read notice together, keeping the receipt open',async()=>{
+    const notice={id:'notice',kind:'task_input',title:'Question',createdAt:time,body:'Review this'};
+    api.readPersonalAgentPending.mockResolvedValue(list(review));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],total:1,unread:1});
+    api.readPersonalAgentAction.mockResolvedValue({action:action()});
+    const {bell}=mount();
+    fireEvent.click(bell);
+    await screen.findByText('personalNotificationsUnread 1');
+    fireEvent.click(await screen.findByText(review.title));
+    await screen.findByRole('button',{name:'personalGoogleConfirm'});
+    api.readPersonalAgentPending.mockResolvedValue(list());
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[{...notice,readAt:time}],total:1,unread:0});
+    api.readPersonalAgentAction.mockResolvedValue({action:{...action(),status:'succeeded',result:'Already added'}});
+    signalPersonalAgentUpdate('owner');
+    signalPersonalAgentUpdate('owner');
+    await screen.findByText('Already added');
+    expect(api.readPersonalAgentAction).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button',{name:'personalGoogleConfirm'})).toBeNull();
+    expect(screen.queryByText('personalNotificationsUnread 1')).toBeNull();
+    expect(screen.queryByTestId('personal-pending-item')).toBeNull();
+    expect(bell.nextElementSibling).toBeNull();
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+  });
+
+  it('keeps the open question when its inbox item disappears, showing an identical answer just once', async () => {
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    fireEvent.click(mount().bell);
+    fireEvent.click(await screen.findByText(input.title));
+    fireEvent.change(await screen.findByLabelText('personalTaskAnswer'),{target:{value:'South branch'}});
+    const answered=task(true);
+    answered.requests[1].answer={text:'South branch',fields:{}};
+    api.readPersonalAgentTask.mockResolvedValue(answered);
+    api.readPersonalAgentPending.mockResolvedValue(list());
+    signalPersonalAgentUpdate('owner');
+    await screen.findByText('personalPendingAnswered');
+    expect(screen.getAllByText('South branch')).toHaveLength(1);
+    expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
+    expect(screen.queryByTestId('personal-pending-item')).toBeNull();
+    expect(api.answerPersonalAgentTaskInput).not.toHaveBeenCalled();
+  });
+
+  it('renders a newly created review immediately and checks its current decision after a remote update', async()=>{
+    const initial=action();
+    api.readPersonalAgentAction.mockResolvedValue({action:{...initial,status:'denied'}});
+    render(<PersonalAgentGoogleReview clientId="owner" action={initial} onClose={vi.fn()} onDone={vi.fn()} onEdit={vi.fn()}/>);
+    await screen.findByRole('button',{name:'edit'});
+    expect(api.readPersonalAgentAction).not.toHaveBeenCalled();
+    signalPersonalAgentUpdate('owner');
+    await screen.findByText('personalGoogleAction_denied');
+    expect(api.readPersonalAgentAction).toHaveBeenCalledWith('owner',initial.id);
+    expect(screen.queryByRole('button',{name:'edit'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalGoogleConfirm'})).toBeNull();
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+  });
 
   it('resolves the selected question in a running main chat and returns to the other question',async()=>{
     const other = {...input,id:'other',title:'Which day?'};
@@ -70,6 +190,7 @@ describe('Personal Agent pending items', () => {
     api.readPersonalAgentPending.mockResolvedValue(list(other));
     fireEvent.click(screen.getByRole('button',{name:'personalTaskContinue'}));
     await screen.findByText('personalPendingAnswered');
+    await waitFor(()=>expect(screen.queryByText('Which library should I visit?')).toBeNull());
     expect(api.answerPersonalAgentTaskInput).toHaveBeenCalledWith('owner','main','question',{text:'North branch',fields:{}});
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onTask).not.toHaveBeenCalled();

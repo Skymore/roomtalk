@@ -181,7 +181,7 @@ export const notifyPersonalAgentUpdate = async (params: { store: RoomStore; noti
   if (!notification.roomId) return;
   return sendPersonalAgentPush({store,logger,ownerId:notification.clientId,roomId:notification.roomId,
     payload:{type:'personal_agent_update',roomId:notification.roomId,notificationId:notification.id,title:notification.title,
-      body:notification.body,url:'/?personal=1&tab=activity'}});
+      body:notification.body,url:`/?personal=1&notification=${encodeURIComponent(notification.id)}`}});
 };
 
 const sendPersonalAgentPush = async (params: { store: RoomStore; logger: Logger; ownerId: string; roomId: string; payload: Record<string,unknown> }) => {

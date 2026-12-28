@@ -72,6 +72,7 @@ const ChatRoomView = lazyRoom(async () => (await import("../components/ChatRoomV
 const CodeAgentRoomView = lazyRoom(async () => (await import("../components/CodeAgentRoomView")).CodeAgentRoomView);
 const PersonalAgentView = lazyRoom(async () => (await import("../components/PersonalAgentView")).PersonalAgentView);
 const PersonalAgentConversation = lazyRoom(async () => (await import("../components/PersonalAgentConversation")).PersonalAgentConversation);
+const PersonalAgentNotificationTarget = lazyRoom(async () => (await import("../components/PersonalAgentNotificationTarget")).PersonalAgentNotificationTarget);
 
 const isDesktopLayout = () => (
   typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches
@@ -167,9 +168,10 @@ export const MessagePage: React.FC = () => {
     setRoomPermissions(permissions);
   }, []);
   const roomPermissionsRequestGenerationRef = useRef(0);
+  const [searchParams, setSearchParams] = useSearchParams();
   // 初始化视图状态，默认从localStorage读取
   const [view, setView] = useState<AppView>(() => {
-    if (new URLSearchParams(window.location.search).get("personal") === "1") return "personal";
+    if (searchParams.get("personal") === "1") return "personal";
     const storedView = getStoredView();
     if(storedView === "chat" && getStoredRoom()?.personalAgentOwnerId)return "personal";
     return storedView === "saved" && isDesktopLayout() ? "rooms" : storedView;
@@ -197,8 +199,41 @@ export const MessagePage: React.FC = () => {
   // 是否显示修改用户名弹窗
   const [showEditUsername, setShowEditUsername] = useState<boolean>(false);
 
-  // 修改处：同时获取 setSearchParams 方法
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [notificationId, setNotificationId] = useState(() =>
+    searchParams.get("personal") === "1" ? searchParams.get("notification") : null);
+  const notificationFocus = useRef<HTMLElement | null>(null);
+  const consumeNotificationLink = useCallback(() => {
+    if (!searchParams.has("notification") || searchParams.get("personal") !== "1") return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("notification");
+    next.delete("personal");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin || localStorage.getItem("clientId") !== clientId) return;
+      const { type, notificationId: id } = event.data ?? {};
+      if (type === "personal_agent_notification_ready") {
+        event.ports[0]?.postMessage(notificationId ? { open: notificationId } : "accepted");
+        return;
+      }
+      if (type !== "personal_agent_notification" || typeof id !== "string" || !id || id.length > 100) return;
+      if (!notificationId && document.activeElement instanceof HTMLElement) notificationFocus.current = document.activeElement;
+      setNotificationId(id);
+      event.ports[0]?.postMessage("accepted");
+    };
+    worker.addEventListener("message", receive);
+    return () => worker.removeEventListener("message", receive);
+  }, [notificationId]);
+  useEffect(() => {
+    if (notificationId || !notificationFocus.current) return;
+    notificationFocus.current.focus({ preventScroll: true });
+    notificationFocus.current = null;
+  }, [notificationId]);
+
   const roomIdFromUrl = searchParams.get("room");
   const currentRoomId = currentRoom?.id ?? null;
   const translationRef = useRef(t);
@@ -381,6 +416,8 @@ export const MessagePage: React.FC = () => {
 
   // 修改处：使用 setSearchParams 更新 URL 参数
   const clearRoomUrlParam = useCallback(() => {
+    // A personal main-room join may finish while the deep link is still resolving.
+    if (searchParams.get("personal") === "1" && searchParams.has("notification") && !searchParams.has("room")) return;
     const newParams = new URLSearchParams(searchParams);
     newParams.delete("room");
     newParams.delete("personal");
@@ -1587,6 +1624,12 @@ export const MessagePage: React.FC = () => {
       </div>
 
       <StatusMessage error={error} success={success} setError={setError} />
+
+      {notificationId && <React.Suspense fallback={null}>
+        <PersonalAgentNotificationTarget clientId={clientId} notificationId={notificationId}
+          onConsumed={consumeNotificationLink} onClose={() => { consumeNotificationLink(); setNotificationId(null); }}
+          showError={setError} />
+      </React.Suspense>}
 
       {/* 底部导航栏 - 移除 view !== "settings" 条件 */}
       {view !== 'personal' && !(view === 'chat' && currentRoom?.personalAgentOwnerId) && <BottomNav view={view} setView={handleViewChange} currentRoom={currentRoom} />}

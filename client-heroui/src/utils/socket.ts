@@ -28,6 +28,7 @@ import {
 import type { CodexPermissionMode, CodexReasoningEffort, CodexServiceTier } from './codexSettings';
 import { clearPersistentCachesForClient } from './persistentCacheLifecycle';
 import { logRoomSessionDiagnostic } from './roomDiagnostics';
+import { signalPersonalAgentUpdate } from './personalAgentUpdates';
 import {
   RoomSessionController,
   type RoomSessionRegisterAck,
@@ -2161,6 +2162,11 @@ export const onCodeWorkspaceTerminalEvent = (
 };
 
 export const socket = createSocketConnection();
+const refreshPersonalAgent = () => signalPersonalAgentUpdate(clientId);
+socket.on('personal_agent_update', refreshPersonalAgent);
+import.meta.hot?.dispose(() => {
+  socket.off('personal_agent_update', refreshPersonalAgent);
+});
 
 export const roomSessionController = new RoomSessionController({
   isConnected: () => socket.connected,
@@ -2212,6 +2218,8 @@ export const roomSessionController = new RoomSessionController({
   joinTimeoutMs: SEND_MESSAGE_ACK_TIMEOUT_MS,
   connectionTimeoutMs: SOCKET_CONNECT_WAIT_TIMEOUT_MS,
   onRegistered: (response: RoomSessionRegisterAck) => {
+    // Catch up only after the new transport has joined its account channel.
+    refreshPersonalAgent();
     const adopted = typeof response.nickname === 'string' ? response.nickname.trim() : '';
     if (adopted && adopted !== currentUsername) {
       currentUsername = adopted;

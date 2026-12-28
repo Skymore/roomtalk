@@ -29,6 +29,7 @@ import { Icon } from '@iconify/react';
 import { useTranslation } from 'react-i18next';
 import { readPersonalAgentNotifications, markPersonalAgentNotificationRead, type PersonalAgentNotification } from '../utils/personalAgent';
 import type { Room } from '../utils/types';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
 export const PersonalAgentUpdates: React.FC<{
   clientId: string; rooms: Room[]; mode: 'banner'|'list'; enabled: boolean;
@@ -42,6 +43,7 @@ export const PersonalAgentUpdates: React.FC<{
   const [loading,setLoading]=React.useState(true);
   const [failed,setFailed]=React.useState(false);
   const receipts=React.useRef(new Map<string,PersonalAgentNotification>());
+  const pendingRead=React.useRef<{id:string;remaining:number}>();
   const live=React.useRef(true),version=React.useRef(0),loaded=React.useRef(50);loaded.current=Math.max(50,updates.length);
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;version.current += 1;}},[]);
   const refresh=React.useCallback(async(offset=0,background=false)=>{
@@ -61,6 +63,13 @@ export const PersonalAgentUpdates: React.FC<{
       setTotal(found.total);
       // Keep a late background read from restoring a badge just cleared here.
       if (receipts.current.size === readCount) {
+        // The socket refresh can see our read before the POST returns. In
+        // that case its unread count already includes this receipt.
+        const pending=pendingRead.current;
+        if (pending) {
+          const included=found.notifications.some(item=>item.id===pending.id && item.readAt);
+          pending.remaining=Math.max(0,found.unread-(included ? 0 : 1));
+        }
         setUnread(found.unread);
         onUnreadChange(found.unread);
       }
@@ -70,24 +79,24 @@ export const PersonalAgentUpdates: React.FC<{
   React.useEffect(()=>{
     if(!enabled)return;
     void refresh();
-    const visible=()=>{if(!document.hidden)void refresh(0,true);};
+    const visible=async()=>{if(!document.hidden)await refresh(0,true);};
     const timer=window.setInterval(visible,15000);
-    window.addEventListener('focus',visible);
-    document.addEventListener('visibilitychange',visible);
-    return()=>{version.current += 1;window.clearInterval(timer);window.removeEventListener('focus',visible);document.removeEventListener('visibilitychange',visible);};
-  },[enabled,refresh]);
+    const unsubscribe=subscribePersonalAgentUpdates(clientId,visible);
+    return()=>{version.current += 1;window.clearInterval(timer);unsubscribe();};
+  },[clientId,enabled,refresh]);
   const markRead=async(notice:PersonalAgentNotification)=>{
-    if(busy)return false;
+    if(pendingRead.current)return false;
     if(notice.readAt)return true;
+    const pending={id:notice.id,remaining:Math.max(0,unread-1)};
+    pendingRead.current=pending;
     setBusy(notice.id);
     try {const saved=await markPersonalAgentNotificationRead(clientId,notice.id);if(!live.current)return false;
       receipts.current.set(notice.id,saved.notification);
       setUpdates(previous=>mode==='banner' ? previous.filter(item=>item.id!==notice.id) : previous.map(item=>item.id===notice.id ? saved.notification : item));
-      const remaining = Math.max(0, unread - 1);
-      setUnread(remaining);
-      onUnreadChange(remaining);
+      setUnread(pending.remaining);
+      onUnreadChange(pending.remaining);
       return true;
-    }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));return false;}finally{if(live.current)setBusy(undefined)}
+    }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));return false;}finally{pendingRead.current=undefined;if(live.current)setBusy(undefined)}
   };
   if(!enabled||(mode==='banner'&&!updates.length))return null;
   const visible=mode==='banner' ? updates.slice(0,1) : updates;

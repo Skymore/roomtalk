@@ -26,6 +26,15 @@ export class PersonalAgentNotificationService {
     const found=await this.store.readPersonalAgentNotifications!(clientId,{...personalPageOptions(query),unread:query.unread==='true'});
     return {...found,notifications:found.notifications.map(personalNotificationMetadata)};
   }
+  async target(clientId: string, id: string) {
+    const notice = id && id.length <= 100
+      ? await this.store.readPersonalAgentNotification!(clientId, id) : null;
+    const room = notice?.roomId ? await this.store.getRoomById(notice.roomId) : null;
+    if (!room || room.personalAgentOwnerId !== clientId || room.creatorId !== clientId) {
+      throw new PersonalAgentTrackingError('Update not found', 404);
+    }
+    return { roomId: room.id };
+  }
   async read(clientId: string,id: string) {
     if(typeof id!=='string'||!id||id.length>100)throw new RangeError('Invalid notification id');
     const notice=await this.store.markPersonalAgentNotificationRead!(clientId,id);

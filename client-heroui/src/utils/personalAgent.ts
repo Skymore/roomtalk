@@ -63,6 +63,10 @@ export interface PersonalAgentSnapshot {
 export type PersonalAgentGoalInput = Pick<PersonalAgentGoal, 'title' | 'prompt' | 'schedule' | 'time' | 'timezone' | 'weekday' | 'runAt' | 'milestones' | 'category'>;
 
 const request = async <T>(clientId: string, path: string, method = 'GET', data?: Record<string, unknown>): Promise<T> => {
+  // A sleeping tab may resume before the storage event reloads its old account.
+  const account = localStorage.getItem('clientId');
+  const accountChanged = () => Object.assign(new Error('Account changed'), {status: 401});
+  if (account && account !== clientId) throw accountChanged();
   const token = localStorage.getItem('clientAuthToken')?.trim();
   const response = await fetch(apiPath(`/api/personal-agent${path}`), {
     method,
@@ -75,6 +79,7 @@ const request = async <T>(clientId: string, path: string, method = 'GET', data?:
     ...(method !== 'GET' ? { body: JSON.stringify({ clientId, ...data }) } : {}),
   });
   const payload = await response.json();
+  if (localStorage.getItem('clientId') !== account) throw accountChanged();
   if (!response.ok) throw Object.assign(new Error(typeof payload?.error === 'string' ? payload.error : `Personal agent request failed (${response.status})`), { status: response.status });
   return payload as T;
 };
@@ -226,6 +231,8 @@ export const controlPersonalAgentWatch = (clientId: string, watch: PersonalAgent
 export const removePersonalAgentWatch = (clientId: string, id: string) => request<{removed: boolean}>(clientId, `/watches/${encodeURIComponent(id)}`, 'DELETE');
 export const readPersonalAgentNotifications = (clientId: string, unread = false, offset = 0) => request<{notifications: PersonalAgentNotification[]; total: number; unread: number}>(clientId, `/notifications?unread=${unread}&limit=${unread ? 1 : 50}&offset=${offset}`);
 export const markPersonalAgentNotificationRead = (clientId: string, id: string) => request<{notification: PersonalAgentNotification}>(clientId, `/notifications/${encodeURIComponent(id)}/read`, 'POST');
+export const readPersonalAgentNotificationTarget = (clientId: string, id: string) =>
+  request<{roomId: string}>(clientId, `/notifications/${encodeURIComponent(id)}/target`);
 
 export interface PersonalAgentFile {
   id: string; name: string; byteSize: number; pageCount: number;
@@ -271,7 +278,25 @@ export const readPersonalAgentTask = (clientId:string,roomId:string,beforeMessag
   return request<PersonalAgentTaskDetail>(clientId,`/tasks/${encodeURIComponent(roomId)}${query.size ? `?${query}` : ''}`);
 };
 export const controlPersonalAgentTask=(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry')=>request<{room:Room}>(clientId,`/tasks/${encodeURIComponent(roomId)}/control`,'POST',{action});
-export const answerPersonalAgentTaskInput = (clientId:string,roomId:string,id:string,answer:NonNullable<PersonalAgentInputRequest['answer']>) => request<{request:PersonalAgentInputRequest}>(clientId,`/tasks/${encodeURIComponent(roomId)}/inputs/${encodeURIComponent(id)}`,'POST',answer);
+type PersonalAnswer = NonNullable<PersonalAgentInputRequest['answer']>;
+export function samePersonalAgentAnswer(a: PersonalAnswer, b: PersonalAnswer) {
+  return a.text === b.text && Object.keys(a.fields).length === Object.keys(b.fields).length &&
+    Object.entries(a.fields).every(([name, value]) => b.fields[name] === value);
+}
+
+export class PersonalAgentAnswerConflict extends Error {
+  constructor(readonly savedAnswer: PersonalAnswer) {
+    super('A different answer was already saved.');
+  }
+}
+
+export async function answerPersonalAgentTaskInput(clientId:string,roomId:string,id:string,answer:PersonalAnswer) {
+  const result = await request<{request:PersonalAgentInputRequest}>(clientId,`/tasks/${encodeURIComponent(roomId)}/inputs/${encodeURIComponent(id)}`,'POST',answer);
+  // A repeated POST is idempotent and returns the first saved answer.
+  const saved = result.request.answer;
+  if (saved && !samePersonalAgentAnswer(answer, saved)) throw new PersonalAgentAnswerConflict(saved);
+  return result;
+}
 
 export interface PersonalMail {
   id: string; threadId: string; from: string; sender: string; to: string[]; subject: string;

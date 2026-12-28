@@ -28,6 +28,7 @@ import React from 'react';
 import { Button,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
 import { PersonalGoogleAction,personalGoogleRequest,PersonalAgentFile,readPersonalAgentFiles,readPersonalAgentAction } from '../utils/personalAgent';
+import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
 type ReviewProps = {
   clientId:string;onClose:()=>void;onDone:()=>void;onEdit?:(action:PersonalGoogleAction)=>void;
@@ -38,6 +39,7 @@ export const PersonalAgentGoogleReview: React.FC<ReviewProps> = props =>
 
 function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: ReviewProps) {
   const {t} = useTranslation();
+  const id = actionId ?? initial.id;
   const [action,setAction] = React.useState(initial),[busy,setBusy] = React.useState(false),[error,setError] = React.useState('');
   const [files,setFiles] = React.useState<PersonalAgentFile[]>([]);
   const [readError,setReadError] = React.useState('');
@@ -45,12 +47,12 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
   const version = React.useRef(0);
   const deciding = React.useRef(false);
   const load = React.useCallback(async (foreground = false) => {
-    if (!actionId || deciding.current || document.hidden) return;
+    if (deciding.current || document.hidden) return;
     const request = ++version.current;
     setReadError('');
     if (foreground) setChecking(true);
     try {
-      const {action} = await readPersonalAgentAction(clientId,actionId);
+      const {action} = await readPersonalAgentAction(clientId,id);
       if (version.current !== request) return;
       if (action.status === 'awaiting_review' && Date.parse(action.expiresAt) <= Date.now()) {
         setAction(undefined);
@@ -65,24 +67,22 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     } finally {
       if (version.current === request) setChecking(false);
     }
-  }, [actionId,clientId]);
+  }, [id,clientId]);
   const terminal = !!action && !['awaiting_review','executing'].includes(action.status);
   React.useEffect(() => {
-    if (!actionId || terminal) return;
-    void load();
-    const refresh = () => { void load(true); };
+    if (terminal) return;
+    if (actionId) void load();
+    const refresh = () => load(true);
     const timer = window.setInterval(() => void load(),15000);
-    window.addEventListener('focus',refresh);
-    document.addEventListener('visibilitychange',refresh);
+    const unsubscribe = subscribePersonalAgentUpdates(clientId, refresh);
     return () => {
       version.current += 1;
       window.clearInterval(timer);
-      window.removeEventListener('focus',refresh);
-      document.removeEventListener('visibilitychange',refresh);
+      unsubscribe();
     };
-  }, [actionId,load,terminal]);
+  }, [clientId,actionId,load,terminal]);
   React.useEffect(() => {
-    if (!actionId || action?.status !== 'awaiting_review') return;
+    if (action?.status !== 'awaiting_review') return;
     const expire = () => {
       if (deciding.current) return;
       version.current += 1;
@@ -91,7 +91,7 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     };
     const timer = window.setTimeout(expire, Date.parse(action.expiresAt) - Date.now());
     return () => window.clearTimeout(timer);
-  }, [actionId,action?.expiresAt,action?.status]);
+  }, [action?.expiresAt,action?.status]);
   const hasFiles = Array.isArray(action?.data.attachmentIds) && action.data.attachmentIds.length > 0;
   React.useEffect(()=>{
     if(hasFiles)void readPersonalAgentFiles(clientId).then(result=>setFiles(result.files)).catch(error=>setError(error.message));
@@ -115,7 +115,7 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     } catch(error) {
       setError(error instanceof Error ? error.message : String(error));
       deciding.current = false;
-      if(actionId)await load();
+      await load();
     } finally {deciding.current = false;setBusy(false);}
   };
   const pending = action.status === 'awaiting_review', data = action.data;
@@ -135,7 +135,7 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
       {!pending && <p className="text-sm text-default-500">{t(`personalGoogleAction_${action.status}`)}</p>}
     </ModalBody>
     <ModalFooter className="flex-wrap">{pending ? <>
-      {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={busy} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
+      {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
       <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
       <Button color="secondary" isDisabled={checking} isLoading={busy} onPress={()=>void decide('approve')}>{t(action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}</Button>
     </> : <Button onPress={onClose}>{t('close')}</Button>}</ModalFooter>

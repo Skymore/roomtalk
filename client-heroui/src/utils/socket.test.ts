@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message, Room } from './types';
 import { getStoredRoomAISettings } from './aiSettings';
 import * as cacheLifecycle from './persistentCacheLifecycle';
+import { subscribePersonalAgentUpdates } from './personalAgentUpdates';
 
 type AckResponse = Record<string, unknown>;
 
@@ -69,7 +70,9 @@ const socketMock = vi.hoisted(() => {
       return socket;
     }),
     reset: () => {
+      const agentSignals = handlers.get('personal_agent_update');
       handlers.clear();
+      if (agentSignals) handlers.set('personal_agent_update', agentSignals);
       ackResponses.clear();
       nextSocketId += 1;
       socket.id = `socket-${nextSocketId}`;
@@ -191,6 +194,40 @@ describe('socket message acknowledgement helpers', () => {
     localStorage.removeItem('clientAuthToken');
     localStorage.removeItem('roomtalk_username');
     resetRoomJoinStateForTests();
+  });
+
+  it('coalesces private hints after registration and refreshes after reconnect without adding socket listeners', async () => {
+    vi.useFakeTimers();
+    const refresh=vi.fn(),other=vi.fn();
+    const stop=subscribePersonalAgentUpdates('client-uuid', refresh);
+    const stopOther=subscribePersonalAgentUpdates('other', other);
+    try {
+      await ensureRegisteredSocket();
+      expect(socketMock.handlers.get('personal_agent_update')?.size).toBe(1);
+      const signal = (payload: unknown) => socketMock.handlers.get('personal_agent_update')?.forEach(handler=>handler(payload));
+      signal({});
+      signal({notificationId:'first'});
+      signal({notificationId:'second'});
+      await vi.advanceTimersByTimeAsync(300);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledWith();
+      socketMock.disconnect();
+      socketMock.id='replacement';
+      socketMock.connect();
+      await ensureRegisteredSocket();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(socketMock.handlers.get('personal_agent_update')?.size).toBe(1);
+      signal({});
+      localStorage.setItem('clientId','other');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(other).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      stopOther();
+      vi.useRealTimers();
+    }
   });
 
   it.each(['password', 'google', 'logout'])('releases the previous room and its password on %s account change', async mode => {

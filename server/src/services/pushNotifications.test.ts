@@ -20,7 +20,7 @@ const subscription = (overrides: Partial<PushSubscriptionRecord>): PushSubscript
 });
 
 describe('personal agent completion notifications', () => {
-  it('honors the saved push preference and opens the personal updates page', async t => {
+  it('honors the saved push preference and deep-links to the encoded personal notification id', async t => {
     const previousPublic = process.env.WEB_PUSH_VAPID_PUBLIC_KEY, previousPrivate = process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
     t.after(() => {
       mock.restoreAll();
@@ -28,18 +28,26 @@ describe('personal agent completion notifications', () => {
       if (previousPrivate === undefined) delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY; else process.env.WEB_PUSH_VAPID_PRIVATE_KEY = previousPrivate;
     });
     process.env.WEB_PUSH_VAPID_PUBLIC_KEY = 'test-public'; process.env.WEB_PUSH_VAPID_PRIVATE_KEY = 'test-private';
-    let enabled = false, deliveries = 0;
+    let enabled = false;
+    const deliveries: string[] = [];
     mock.method(webPush, 'setVapidDetails', () => undefined);
     mock.method(webPush, 'sendNotification', async (_destination: unknown, payload: string) => {
-      deliveries++; assert.equal(JSON.parse(payload).url, '/?personal=1&tab=activity'); return { statusCode: 201 };
+      deliveries.push(payload); return { statusCode: 201 };
     });
     const store = { getPersonalAgentProfile: async () => ({ pushEnabled: enabled }),
       readPushSubscriptionsByRoom: async () => [subscription({ clientId: 'owner' })],
       getRoomActiveBrowserInstanceIds: async () => [], readMutedNotificationClientIdsByRoom: async () => [] } as any;
-    const notification = { id: 'notice', clientId: 'owner', roomId: 'private', title: 'Page changed', body: 'Actual source' } as any;
-    await notifyPersonalAgentUpdate({ store, notification, logger: new Logger('PersonalUpdatesTest') }); assert.equal(deliveries, 0);
+    const notification = { id: 'task:a+b&c/d', clientId: 'owner', roomId: 'private', title: 'Page changed', body: 'Actual source',
+      kind: 'task_complete' as const, eventKey: 'event', createdAt: new Date().toISOString() };
+    await notifyPersonalAgentUpdate({ store, notification, logger: new Logger('PersonalUpdatesTest') });
+    assert.equal(deliveries.length, 0);
     enabled = true;
-    await notifyPersonalAgentUpdate({ store, notification, logger: new Logger('PersonalUpdatesTest') }); assert.equal(deliveries, 1);
+    await notifyPersonalAgentUpdate({ store, notification, logger: new Logger('PersonalUpdatesTest') });
+    assert.equal(deliveries.length, 1);
+    assert.deepEqual(JSON.parse(deliveries[0]), {
+      type: 'personal_agent_update', roomId: 'private', notificationId: notification.id,
+      title: notification.title, body: notification.body, url: '/?personal=1&notification=task%3Aa%2Bb%26c%2Fd',
+    });
   });
   it('sends AI results to every inactive owner device without leaking to another client', async t => {
     const env = { ...process.env };
@@ -54,11 +62,11 @@ describe('personal agent completion notifications', () => {
     process.env.WEB_PUSH_VAPID_PRIVATE_KEY = 'test-private';
     mock.method(webPush, 'setVapidDetails', () => undefined);
     const sent: string[] = [];
+    const payloads: string[] = [];
     const removed: string[] = [];
     mock.method(webPush, 'sendNotification', async (destination: { endpoint: string }, payload: string) => {
       sent.push(destination.endpoint);
-      assert.equal(JSON.parse(payload).roomId, 'personal-room');
-      assert.equal(JSON.parse(payload).body, 'Your report is ready.');
+      payloads.push(payload);
       if (destination.endpoint.endsWith('/expired')) {
         throw Object.assign(new Error('Expired'), { statusCode: 410 });
       }
@@ -86,6 +94,10 @@ describe('personal agent completion notifications', () => {
       logger: new Logger('PersonalAgentPushTest'),
     });
     assert.deepEqual(sent.sort(), ['https://push.example/desktop', 'https://push.example/expired', 'https://push.example/phone']);
+    for (const payload of payloads) {
+      assert.equal(JSON.parse(payload).roomId, 'personal-room');
+      assert.equal(JSON.parse(payload).body, 'Your report is ready.');
+    }
     assert.deepEqual(removed, ['https://push.example/expired']);
   });
 });
