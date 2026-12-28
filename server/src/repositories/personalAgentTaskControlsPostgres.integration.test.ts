@@ -5,9 +5,9 @@ import {createPostgresPool} from './postgresPool';
 import {PostgresStore} from './postgresStore';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
 import {PersonalAgentTaskService} from '../services/personalAgentTasks';
-import { personalAgentSchedulerTestUrl } from '../testUtils/personalAgentSchedulerDatabase';
+import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
-const url = personalAgentSchedulerTestUrl();
+const url = isolatedPostgresTestUrl();
 const logger={info(){},warn(){},error(){},debug(){}};
 test('an empty side chat has no task to control',{skip:!url},async t=>{
   const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`empty-chat-${randomUUID()}`;

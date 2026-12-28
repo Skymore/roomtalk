@@ -6,9 +6,9 @@ import { PostgresStore, PostgresPool } from './postgresStore';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
 import {PersonalAgentTaskService} from '../services/personalAgentTasks';
 import { PersonalAgentFile } from '../types';
-import { personalAgentSchedulerTestUrl } from '../testUtils/personalAgentSchedulerDatabase';
+import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
-const url = personalAgentSchedulerTestUrl();
+const url = isolatedPostgresTestUrl();
 const logger={ info(){},warn(){},error(){},debug(){} },owner=`files-${randomUUID()}`,other=`files-other-${randomUUID()}`;
 describe('personal files PostgreSQL',{ skip: !url },()=>{
   let pool: PostgresPool,store: PostgresStore;

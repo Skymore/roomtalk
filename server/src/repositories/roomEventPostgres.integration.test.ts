@@ -2,6 +2,7 @@ import { calculateAICost } from '../services/aiModels';
 import assert from 'assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { MediaAsset, Message, Room, RoomAgentTurn } from '../types';
+import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 import { createPostgresPool } from './postgresPool';
 import { POSTGRES_MIGRATIONS, POSTGRES_SCHEMA_SQL } from './postgresSchema';
 import { PostgresClient, PostgresPool, PostgresStore } from './postgresStore';
@@ -23,29 +24,7 @@ const logger = {
   warn() {},
 };
 
-const requireSafeTestDatabaseUrl = () => {
-  const value = process.env.ROOM_EVENT_TEST_DATABASE_URL;
-  if (!value) return null;
-
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error('ROOM_EVENT_TEST_DATABASE_URL must be a valid PostgreSQL URL.');
-  }
-  if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) {
-    throw new Error('ROOM_EVENT_TEST_DATABASE_URL must use postgres:// or postgresql://.');
-  }
-  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
-  if (!/(^|[_-])(test|e2e)([_-]|$)/i.test(databaseName)) {
-    throw new Error(
-      `Refusing PostgreSQL integration tests against database "${databaseName || '(missing)'}"; its name must contain a separated test/e2e token.`,
-    );
-  }
-  return value;
-};
-
-const databaseUrl = requireSafeTestDatabaseUrl();
+const databaseUrl = isolatedPostgresTestUrl();
 const createdAt = '2026-07-20T12:00:00.000Z';
 
 const room = (id: string): Room => ({
@@ -316,7 +295,7 @@ describe('PostgreSQL room event integration', { skip: !databaseUrl }, () => {
     const columns = await pool.query<{ column_name: string }>(
       `SELECT column_name
       FROM information_schema.columns
-      WHERE table_schema = 'public'
+      WHERE table_schema = current_schema()
         AND table_name = 'rooms'
         AND column_name IN ('message_version', 'room_version')`,
     );

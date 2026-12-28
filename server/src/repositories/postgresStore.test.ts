@@ -1755,6 +1755,14 @@ describe('PostgresStore', () => {
     assert.match(pool.calls[0].sql, /TRUNCATE\b[^;]*\brooms\b[^;]*\broom_messages\b[^;]*\bmedia_assets\b/);
   });
 
+  it('locks personal questions and reviews before turns during a test reset, like task detail reads', async () => {
+    const pool = new ScriptedPool();
+    await new PostgresStore(pool, logger as any).resetAllDataForTests();
+
+    assert.match(pool.calls[0].sql, /TRUNCATE\b[^;]*\bpersonal_agent_input_requests\b[^;]*\broom_agent_turns\b/);
+    assert.match(pool.calls[0].sql, /TRUNCATE\b[^;]*\bpersonal_google_records\b[^;]*\broom_agent_turns\b/);
+  });
+
   it('tracks AI cost totals and resets test data', async () => {
     const pool = new ScriptedPool([
       { rows: [{ total_usd: '0' }] },

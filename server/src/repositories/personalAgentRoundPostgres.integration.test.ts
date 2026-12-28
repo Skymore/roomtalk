@@ -6,9 +6,9 @@ import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 import type { PersonalGoogleAction, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { createPostgresPool } from './postgresPool';
 import { PostgresPool, PostgresStore } from './postgresStore';
-import { personalAgentSchedulerTestUrl } from '../testUtils/personalAgentSchedulerDatabase';
+import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
-const url = personalAgentSchedulerTestUrl();
+const url = isolatedPostgresTestUrl();
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
 
 describe('personal agent round continuations', { skip: !url }, () => {

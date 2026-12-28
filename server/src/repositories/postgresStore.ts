@@ -8471,7 +8471,10 @@ export class PostgresStore implements DurableRoomStore {
     // Keep the live server's stream lease. The reconciler can run before its next heartbeat.
     // Match room writers (rooms → messages → assets) and the dispatch relay (outbox → runs).
     // CASCADE alone would lock the outbox too late. Keep trigger-written event tables last.
+    // A closing task page can still be reading inputs or reviews. Both queries
+    // lock their own table before looking up the latest room_agent_turns row.
     await this.pool.query(`TRUNCATE rooms, task_dispatch_outbox, assistant_runs, room_messages, media_assets, room_ai_cost_totals,
+      personal_agent_input_requests, personal_google_records, room_agent_turns,
       github_connections, codex_connections, outbox_events, client_presence_events, guest_ai_usage_events,
       guest_credit_balances, account_ai_usage_events, audio_transcriptions, pending_media_uploads, room_saves,
       room_members, client_auth_tokens, client_passwords, account_identity_events, account_role_events,
