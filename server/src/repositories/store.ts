@@ -867,6 +867,7 @@ export interface DurableRoomStore {
   updatePersonalAgentThread?(clientId: string, roomId: string, updates: { name?: string; archived?: boolean; autoTitle?: boolean }): Promise<Room | null>;
   readPersonalAgentGoals?(clientId: string): Promise<PersonalAgentGoal[]>;
   savePersonalAgentGoal?(goal: PersonalAgentGoal, expectedUpdatedAt?: string): Promise<PersonalAgentGoal>;
+  pausePersonalAgentGoal?(goal: PersonalAgentGoal, expectedUpdatedAt: string): Promise<{goal: PersonalAgentGoal; runningTurns: {roomId: string; turnId: string}[]}>;
   stopPersonalAgentGoal?(clientId: string, goalId: string, expectedUpdatedAt: string, remove: boolean): Promise<{goal: PersonalAgentGoal; runningRoomIds: string[]; changedRoomIds: string[]}>;
   deletePersonalAgentGoal?(clientId: string, goalId: string, expectedUpdatedAt?: string): Promise<boolean>;
   readDuePersonalAgentGoals?(now: string, limit?: number): Promise<PersonalAgentGoal[]>;
@@ -1260,6 +1261,13 @@ export class CompositeRoomStore implements RoomStore {
     const saved = await this.durableStore.savePersonalAgentGoal(goal, expectedUpdatedAt);
     this.signalPersonalAgentChange(goal.clientId);
     return saved;
+  }
+
+  async pausePersonalAgentGoal(goal: PersonalAgentGoal, expectedUpdatedAt: string) {
+    if (!this.durableStore.pausePersonalAgentGoal) throw new Error('Personal agents require PostgreSQL');
+    const result = await this.durableStore.pausePersonalAgentGoal(goal, expectedUpdatedAt);
+    this.signalPersonalAgentChange(goal.clientId);
+    return result;
   }
 
   async stopPersonalAgentGoal(clientId: string, goalId: string, expectedUpdatedAt: string, remove: boolean) {

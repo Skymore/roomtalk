@@ -3,15 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { cancelPersonalAgentGoal } from '../services/personalAgentGoals';
 import { PersonalAgentScheduler } from '../services/personalAgentScheduler';
+import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 import type { PersonalAgentGoal } from '../types';
 import { createPostgresPool } from './postgresPool';
 import { PostgresPool, PostgresStore } from './postgresStore';
-import { CompositeRoomStore, PersonalAgentGoalConflictError } from './store';
+import { CompositeRoomStore, PersonalAgentGoalConflictError, type RealtimeRoomStore } from './store';
+import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
-const url = process.env.ROOM_EVENT_TEST_DATABASE_URL;
-if (url && !/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(url).pathname.slice(1))) {
-  throw Error('Goal cancellation requires a test database');
-}
+const url = isolatedPostgresTestUrl();
 const logger = { info(){}, warn(){}, error(){}, debug(){} };
 
 describe('personal goal cancellation', {skip: !url}, () => {
@@ -55,12 +54,141 @@ describe('personal goal cancellation', {skip: !url}, () => {
     await store.upsertRoomAgentTurn({id, roomId, startedAt: now, updatedAt: now, status, assistantName: 'Agent', backend: 'codex-app-server'});
     return id;
   };
-  const action = async (sourceRoomId: string, sourceTurnId: string, status: string) => {
+  const action = async (sourceRoomId: string, sourceTurnId: string, status: string, expiresAt = new Date(Date.now()+60000).toISOString()) => {
     const id = randomUUID();
     await store.savePersonalGoogleRecord({id, clientId: owner, kind: 'action', updatedAt: now,
-      data: {id, status, sourceRoomId, sourceTurnId, expiresAt: new Date(Date.now()+60000).toISOString()}});
+      data: {id, status, sourceRoomId, sourceTurnId, expiresAt}});
     return async () => (await store.readPersonalGoogleRecords(owner, 'action', id))[0].data.status;
   };
+
+  it('pauses only unfinished work, preserves queues and receipts and signals once for the goal', async () => {
+    const queued = await child(), starting = await child(), active = await child(), done = await child();
+    const waiting = await child(), review = await child(), failed = await child(), expired = await child();
+    const other = await child((await store.savePersonalAgentGoal({ ...goal, id: randomUUID() })).id);
+    assert.ok(await store.claimNextCodeAgentQueuedMessage(starting));
+    const turnId = await turn(active, 'running');
+    assert.ok(await store.acquireCodeAgentRoomLease(active, turnId, 'worker', new Date().toISOString(), 60000));
+    const held = await child();
+    assert.ok(await store.acquireCodeAgentRoomLease(held, await turn(held, 'running'), 'paused', new Date().toISOString(), 60000));
+    await store.controlPersonalAgentTask(owner, held, 'pause', scheduler.createQueuedMessage(owner, held, ''));
+    const heldHead = await store.readRoomEventHead(held);
+    assert.ok(await store.acquireCodeAgentRoomLease(expired, await turn(expired, 'running'), 'stale', new Date(0).toISOString(), 1000));
+    assert.ok(await store.acquireCodeAgentRoomLease(done, await turn(done, 'complete'), 'cleanup', new Date().toISOString(), 60000));
+    const question = await turn(waiting, 'complete');
+    await pool.query(`INSERT INTO personal_agent_input_requests(id,client_id,room_id,turn_id,question,fields)
+      VALUES ($1,$2,$3,$4,'Where?', '[]')`, [randomUUID(),owner,waiting,question]);
+    const source = await turn(review, 'complete');
+    const statuses = await Promise.all(['awaiting_review','executing','succeeded'].map(status => action(review, source, status)));
+    await action(failed, await turn(failed, 'complete'), 'denied');
+    const signals: string[] = [];
+    const app = new CompositeRoomStore(store, {} as RealtimeRoomStore, undefined, id => signals.push(id));
+    const latest = await currentGoal();
+    const update = { ...latest, title: 'Updated', enabled: false, prompt: 'New prompt', category: 'Travel',
+      schedule: 'weekly' as const, weekday: 3, time: '10:15', milestones: [{ id: 'step', title: 'Train', done: true }] };
+    const result = await app.pausePersonalAgentGoal(update, latest.updatedAt);
+    assert.deepEqual(result.goal, { ...update, updatedAt: result.goal.updatedAt });
+    assert.ok(result.goal.updatedAt > latest.updatedAt);
+    assert.deepEqual(result.runningTurns, [{ roomId: active, turnId }]);
+    assert.deepEqual(signals, [owner]);
+    assert.equal(await store.readRoomEventHead(held), heldHead);
+    for (const id of [queued, starting, active, expired, waiting, review]) {
+      assert.equal((await store.getRoomById(id))?.personalAgentTaskControl, 'paused');
+    }
+    for (const id of [done, failed, other]) assert.equal((await store.getRoomById(id))?.personalAgentTaskControl, undefined);
+    assert.equal((await store.readMessagesByRoom(queued))[0].codeAgentQueuedInput?.state, 'queued');
+    assert.equal((await store.readMessagesByRoom(starting))[0].codeAgentQueuedInput?.state, 'starting');
+    assert.equal(await store.claimNextCodeAgentQueuedMessage(queued), null);
+    assert.equal((await store.readPersonalAgentInputRequests(owner, waiting))[0].question, 'Where?');
+    assert.deepEqual(await Promise.all(statuses.map(read => read())), ['awaiting_review','executing','succeeded']);
+  });
+
+  for (const scope of ['task', 'goal']) {
+    it('does not pause failed mixed reviews before or after the expiry sweep for a ' + scope, async () => {
+      const app = new CompositeRoomStore(store, {} as RealtimeRoomStore);
+      const service = new PersonalAgentTaskService(app);
+      const failed = await child(), active = await child();
+      const source = await turn(failed, 'complete'), executing = await turn(active, 'complete');
+      const past = new Date(Date.now()-60000).toISOString();
+      await action(failed, source, scope === 'goal' ? 'denied' : 'outcome_unknown');
+      const expired = await action(failed, source, 'awaiting_review', past);
+      await action(active, executing, 'denied');
+      await action(active, executing, 'executing', past);
+      for (const expected of ['awaiting_review', 'expired']) {
+        assert.equal(await expired(), expected);
+        assert.equal((await service.detail(owner, failed)).room.personalAgentTaskStatus, 'error');
+        assert.equal((await store.readPersonalAgentRooms(owner)).find(room => room.id === failed)?.personalAgentTaskStatus, 'error');
+        if (scope === 'goal') {
+          const latest = await currentGoal();
+          const { goal: paused } = await app.pausePersonalAgentGoal({ ...latest, enabled: false }, latest.updatedAt);
+          await store.savePersonalAgentGoal({ ...paused, enabled: true }, paused.updatedAt);
+        } else {
+          for (const id of [failed, active]) await app.controlPersonalAgentTask(owner, id, 'pause', scheduler.createQueuedMessage(owner, id, ''));
+        }
+        assert.equal((await store.getRoomById(failed))?.personalAgentTaskControl, undefined);
+        assert.equal((await store.getRoomById(active))?.personalAgentTaskControl, 'paused');
+        await store.readReadyPersonalAgentRounds();
+      }
+    });
+  }
+
+  it('records a late receipt while paused and continues once after the task resumes', async () => {
+    const roomId = await child();
+    const status = await action(roomId, await turn(roomId, 'complete'), 'executing');
+    const [pending] = await store.readPersonalGoogleRecords(owner, 'action');
+    const latest = await currentGoal();
+    await store.pausePersonalAgentGoal({ ...latest, enabled: false }, latest.updatedAt);
+    assert.ok(await store.savePersonalGoogleRecord({
+      ...pending, data: { ...pending.data, status: 'succeeded', result: 'Sent' },
+    }, pending.updatedAt));
+    await scheduler.tick();
+    assert.equal(await status(), 'succeeded');
+    assert.deepEqual(await store.readMessagesByRoom(roomId), []);
+    await store.controlPersonalAgentTask(owner, roomId, 'resume', scheduler.createQueuedMessage(owner, roomId, ''));
+    await scheduler.tick();
+    await scheduler.tick();
+    const messages = await store.readMessagesByRoom(roomId);
+    assert.equal(messages.length, 1);
+    assert.ok(messages[0].content.includes(pending.id));
+  });
+
+  it('rejects a pause racing another app’s new plan and leaves work admitted after pause runnable', async () => {
+    const old = await child(), opened = await currentGoal();
+    const peerPool = createPostgresPool(url!, logger as any);
+    const signals: string[] = [];
+    const peer = new CompositeRoomStore(new PostgresStore(peerPool, logger as any), {} as RealtimeRoomStore, undefined, id => signals.push(id));
+    const pause = (value: PersonalAgentGoal) => peer.pausePersonalAgentGoal({ ...value, enabled: false }, value.updatedAt);
+    const lock = await pool.connect();
+    try {
+      await lock.query('BEGIN');
+      await lock.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE', [old]);
+      const conflict = assert.rejects(pause(opened), PersonalAgentGoalConflictError);
+      const added = await child();
+      await lock.query('COMMIT');
+      await conflict;
+      assert.deepEqual(signals, []);
+      for (const id of [old, added]) assert.equal((await store.getRoomById(id))?.personalAgentTaskControl, undefined);
+      const refreshed = await currentGoal();
+      assert.equal(refreshed.enabled, true);
+      await pause(refreshed);
+      const manual = await child();
+      await assert.rejects(pause(refreshed), PersonalAgentGoalConflictError);
+      assert.deepEqual(signals, [owner]);
+      assert.ok(await store.claimNextCodeAgentQueuedMessage(manual));
+      for (const id of [old, added]) assert.equal((await store.getRoomById(id))?.personalAgentTaskControl, 'paused');
+    } finally { await lock.query('ROLLBACK'); lock.release(); await peerPool.end?.(); }
+  });
+
+  it('rolls back a failed child pause without notifying the owner', async () => {
+    const roomId = await child(), current = await currentGoal(), signals: string[] = [];
+    const app = new CompositeRoomStore(store, {} as RealtimeRoomStore, undefined, id => signals.push(id));
+    await pool.query("ALTER TABLE rooms ADD CONSTRAINT reject_pause CHECK (personal_agent_task_control <> 'paused') NOT VALID");
+    try {
+      await assert.rejects(app.pausePersonalAgentGoal({ ...current, enabled: false }, current.updatedAt), { code: '23514' });
+    } finally { await pool.query('ALTER TABLE rooms DROP CONSTRAINT reject_pause'); }
+    assert.deepEqual(await currentGoal(), current);
+    assert.deepEqual(signals, []);
+    assert.ok(await store.claimNextCodeAgentQueuedMessage(roomId));
+  });
 
   it('cancels pending work and removes only unstarted messages before interrupting the runner', async () => {
     const {room} = await scheduler.startGoal(goal);

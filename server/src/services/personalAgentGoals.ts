@@ -10,8 +10,9 @@ const text = (value: unknown, name: string, limit: number): string => {
 
 /** The form and conversation tools share the same schedule and revision rules. */
 export const savePersonalAgentGoal = async (
-  store: RoomStore, clientId: string, body: Record<string, unknown>, existing?: PersonalAgentGoal,
-  now = new Date(),
+  store: Pick<RoomStore, 'savePersonalAgentGoal' | 'pausePersonalAgentGoal'>,
+  clientId: string, body: Record<string, unknown>, existing?: PersonalAgentGoal,
+  { now = new Date(), interruptTurn }: { now?: Date; interruptTurn?: PersonalAgentGoalExecution['interruptTurn'] } = {},
 ): Promise<PersonalAgentGoal> => {
   const schedule = body.schedule ?? existing?.schedule ?? 'manual';
   if (!['manual', 'once', 'daily', 'weekly'].includes(String(schedule))) throw new RangeError('Invalid schedule');
@@ -68,13 +69,23 @@ export const savePersonalAgentGoal = async (
     if (enabled && schedule === 'once' && Date.parse(runAt!) <= now.getTime()) throw new RangeError('Choose a future execution date');
     goal.nextRunAt = nextPersonalAgentGoalRunAt(goal, now);
   }
-  const saved = await store.savePersonalAgentGoal!(goal, existing?.updatedAt);
+  let saved: PersonalAgentGoal;
+  if (existing?.enabled && !goal.enabled && !goal.completedAt) {
+    const paused = await store.pausePersonalAgentGoal!(goal, existing.updatedAt);
+    saved = paused.goal;
+    // The transaction defines which work was paused. A later manual plan may
+    // already exist by the time this process can contact its local runners.
+    if (interruptTurn) await Promise.allSettled(paused.runningTurns.map(({ roomId, turnId }) =>
+      interruptTurn(roomId, clientId, 'Paused from your personal agent', turnId)));
+  } else {
+    saved = await store.savePersonalAgentGoal!(goal, existing?.updatedAt);
+  }
   return { ...saved, ...(existing?.lastRun ? { lastRun: existing.lastRun } : {}) };
 };
 
 export type PersonalAgentGoalExecution = {
   startGoal: (goal: PersonalAgentGoal) => Promise<{ room: import('../types').Room } | { roomId: string }>;
-  interruptTurn: (roomId: string, clientId: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
+  interruptTurn: (roomId: string, clientId: string, reason?: string, expectedTurnId?: string) => Promise<{ success: boolean; error?: string }>;
 };
 
 /** Only contact runners after the goal, pending work and approvals commit together. */

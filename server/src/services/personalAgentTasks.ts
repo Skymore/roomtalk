@@ -108,12 +108,6 @@ export class PersonalAgentTaskService {
     const canRetry = room.personalAgentTaskStatus === 'error' && !reviews.length;
     return {room,canRetry,task,turns,files:files.files.map(personalFileMetadata),fileTotal:files.total,browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
   }
-  async pauseGoal(goal:import('../types').PersonalAgentGoal){
-    if(goal.enabled || goal.completedAt)return;
-    for(const room of await this.store.readPersonalAgentRooms!(goal.clientId)){
-      if(room.personalAgentGoalId===goal.id && !['complete','error','cancelled','paused'].includes(room.personalAgentTaskStatus || 'queued'))await this.control(goal.clientId,room.id,{action:'pause'});
-    }
-  }
   async control(clientId:string,roomId:string,input:Record<string,unknown>){
     const action=input.action;
     if(action!=='pause' && action!=='resume' && action!=='cancel' && action!=='retry')throw new RangeError('Choose pause, resume, cancel or retry');

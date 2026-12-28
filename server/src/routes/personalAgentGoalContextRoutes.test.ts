@@ -13,9 +13,11 @@ describe('personal goal conversation broker', () => {
   let server: Server, url: string, context: CodeAgentRoomContextService;
   let active: boolean, owner: string | undefined, currentGoal: string | undefined;
   let goals: PersonalAgentGoal[], queued: boolean, running: boolean, starts: number, stops: number;
+  let interruptedTurn: string | undefined;
   beforeEach(async () => {
     active = true; owner = 'owner'; currentGoal = undefined;
     goals = []; queued = false; running = false; starts = 0; stops = 0;
+    interruptedTurn = undefined;
     const store = {
       getRoomById: async () => ({ id: 'chat', type: 'codeAgent', creatorId: 'owner', personalAgentOwnerId: owner, personalAgentGoalId: currentGoal }),
       hasActiveCodeAgentRoomLease: async (room: string, _now: string, turn?: string) => room === 'chat' ? active && turn === 'turn' : running,
@@ -28,6 +30,10 @@ describe('personal goal conversation broker', () => {
         const saved = { ...goal, updatedAt: new Date(Date.parse(existing?.updatedAt || goal.updatedAt) + 1).toISOString() };
         goals = [...goals.filter(item => item.id !== goal.id), saved]; return saved;
       },
+      pausePersonalAgentGoal: async (goal: PersonalAgentGoal, expected: string) => ({
+        goal: await store.savePersonalAgentGoal!(goal, expected),
+        runningTurns: running ? [{ roomId: 'work', turnId: 'running-at-pause' }] : [],
+      }),
       stopPersonalAgentGoal: async (clientId: string, id: string, expected: string, remove: boolean) => {
         const saved = goals.find(item => item.id === id && item.clientId === clientId)!;
         assert.equal(saved.updatedAt, expected);
@@ -42,7 +48,12 @@ describe('personal goal conversation broker', () => {
     const app = express(); app.use(express.json());
     registerPersonalAgentGoalContextRoutes(app, { store, roomContext: context, logger: new Logger('GoalContextTest'), execution: {
       startGoal: async () => { starts++; return { roomId: 'work' }; },
-      interruptTurn: async () => { stops++; running = false; return { success: true }; },
+      interruptTurn: async (_room, _owner, _reason, turnId) => {
+        interruptedTurn = turnId;
+        stops++;
+        running = false;
+        return { success: true };
+      },
     } });
     server = app.listen(0); await new Promise<void>(resolve => server.once('listening', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/code-agent/room-context/personal-goals`;
@@ -67,6 +78,21 @@ describe('personal goal conversation broker', () => {
     assert.equal((await request({ action: 'update', id: goal.id, title: 'No revision' })).status, 400);
     assert.equal((await request({ action: 'run', id: 'foreign' })).status, 404);
     assert.equal((await request({ action: 'run', id: goal.id })).status, 200); assert.equal(starts, 1);
+  });
+  it('interrupts only the turn captured at pause, even after new work starts on a disabled goal', async () => {
+    const goal = await create();
+    const pause = { action: 'pause', id: goal.id, expectedUpdatedAt: goal.updatedAt };
+    running = true;
+    const response = await request(pause);
+    assert.equal(response.status, 200);
+    assert.equal(interruptedTurn, 'running-at-pause');
+    const paused = (await response.json()).goal;
+    running = true;
+    assert.equal((await request(pause)).status, 409);
+    assert.equal((await request({ action: 'update', id: goal.id, expectedUpdatedAt: paused.updatedAt,
+      milestones: [{ title: 'Book', done: true }] })).status, 200);
+    assert.equal(stops, 1);
+    assert.equal(running, true);
   });
   it('pauses and resumes future work, cancels real queue and runner work, and deletes with a revision', async () => {
     let goal = await create();

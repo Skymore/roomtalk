@@ -25,6 +25,7 @@ afterEach(async () => { await Promise.all(closes.splice(0).map(close => close())
 async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas' | 'tasks'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
   const profiles = new Map([['owner', { ...profile }], ['other', { ...profile, clientId: 'other', mainRoomId: 'other-main' }]]);
   const goals = new Map<string, PersonalAgentGoal>();
+  const interrupted: string[] = [];
   const rooms = new Map<string, Room>([[privateRoom.id, { ...privateRoom }]]);
   const store = {
     getAccountByClientId: async (clientId: string) => clientId === 'guest' ? null : { primaryClientId: clientId },
@@ -36,6 +37,18 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
       profiles.set(clientId, updated); return updated;
     },
     savePersonalAgentGoal: async (goal: PersonalAgentGoal) => { goals.set(goal.id, goal); return goal; },
+    pausePersonalAgentGoal: async (goal: PersonalAgentGoal, expected: string) => {
+      assert.equal(goals.get(goal.id)?.updatedAt, expected);
+      goals.set(goal.id, goal);
+      return { goal, runningTurns: [{ roomId: 'goal-task', turnId: 'active' }] };
+    },
+    stopPersonalAgentGoal: async (owner: string, id: string, expected: string, remove: boolean) => {
+      const goal = goals.get(id)!;
+      assert.equal(owner, goal.clientId);
+      assert.equal(expected, goal.updatedAt);
+      if (remove) goals.delete(id);
+      return { goal: { ...goal, enabled: false }, changedRoomIds: [], runningRoomIds: [] };
+    },
     deletePersonalAgentGoal: async (clientId: string, id: string) => goals.get(id)?.clientId === clientId && goals.delete(id),
     createPersonalAgentThread: async (clientId: string, name: string) => {
       const room: Room = { ...privateRoom, id: 'task', name, creatorId: clientId, personalAgentOwnerId: clientId, personalAgentThreadKind: 'task' };
@@ -59,12 +72,13 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
       if (req.header('x-client-auth-token') === `${clientId}-token`) return true;
       res.status(401).json({ error: 'Invalid token' }); return false;
     },
-    cancelGoal: async (goal, expected, remove) => {
-      assert.equal(expected, goal.updatedAt);
-      if (remove) goals.delete(goal.id);
-      return {...goal, enabled: false};
+    goalExecution: {
+      startGoal: async () => ({ room: { ...privateRoom, id: 'goal-task', personalAgentThreadKind: 'task' } }),
+      interruptTurn: async (roomId, clientId, _reason, turnId) => {
+        interrupted.push([roomId, clientId, turnId].join('/'));
+        return { success: true };
+      },
     },
-    startGoal: async () => ({ room: { ...privateRoom, id: 'goal-task', personalAgentThreadKind: 'task' } }),
   });
   const server = app.listen(0); await new Promise<void>(resolve => server.once('listening', resolve));
   closes.push(() => new Promise<void>(resolve => server.close(() => resolve())));
@@ -73,7 +87,7 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
     method, headers: { 'content-type': 'application/json', 'x-client-auth-token': `${clientId}-token` },
     ...(body ? { body: JSON.stringify({ ...(body as object), clientId }) } : {}),
   });
-  return { request, base, goals, profiles };
+  return { request, base, goals, profiles, interrupted };
 }
 
 describe('personal agent API', () => {
@@ -252,7 +266,7 @@ describe('personal agent API', () => {
   });
 
   it('persists profile and routine edits, while another user cannot edit or run the goal', async () => {
-    const { request } = await startServer();
+    const { request, interrupted } = await startServer();
     const edit = await request('/api/personal-agent/profile', 'owner', 'PUT', { name: 'Atlas', memory: 'Prefer Chinese' });
     assert.equal((await edit.json()).profile.memory, 'Prefer Chinese');
     const create = await request('/api/personal-agent/goals', 'owner', 'POST', { title: 'Morning', prompt: 'Read the news', schedule: 'daily', time: '09:00', timezone: 'America/Los_Angeles' });
@@ -262,7 +276,10 @@ describe('personal agent API', () => {
     assert.equal((await request(`/api/personal-agent/goals/${goal.id}/run`, 'other', 'POST', {})).status, 404);
     const pause = await request(`/api/personal-agent/goals/${goal.id}`, 'owner', 'PATCH', { enabled: false });
     assert.equal((await pause.json()).goal.nextRunAt, undefined);
+    assert.deepEqual(interrupted, ['goal-task/owner/active']);
     assert.equal((await request(`/api/personal-agent/goals/${goal.id}/run`, 'owner', 'POST', {})).status, 202);
+    assert.equal((await request(`/api/personal-agent/goals/${goal.id}`, 'owner', 'PATCH', { title: 'New name' })).status, 200);
+    assert.deepEqual(interrupted, ['goal-task/owner/active']);
     assert.equal((await request(`/api/personal-agent/goals/${goal.id}`, 'owner', 'DELETE', {})).status, 200);
   });
 

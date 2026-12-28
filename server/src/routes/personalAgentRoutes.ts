@@ -16,9 +16,9 @@ import { PersonalAgentResultService } from '../services/personalAgentResults';
 import express, { Express, Request, Response } from 'express';
 import { Logger } from '../logger';
 import { PersonalAgentGoalConflictError, PersonalAgentIdeaConflictError, RoomStore } from '../repositories/store';
-import { PersonalAgentGoal, PersonalAgentProfile, Room } from '../types';
+import { PersonalAgentProfile, Room } from '../types';
 import { PersonalAgentMemoryConflict, readPersonalMemories, savePersonalMemory, forgetPersonalMemory, mergePersonalMemories } from '../services/personalAgentMemory';
-import { savePersonalAgentGoal } from '../services/personalAgentGoals';
+import { cancelPersonalAgentGoal, PersonalAgentGoalExecution, savePersonalAgentGoal } from '../services/personalAgentGoals';
 
 export interface PersonalAgentRouteOptions {
   store: RoomStore;
@@ -37,8 +37,7 @@ export interface PersonalAgentRouteOptions {
   getClientId: (req: Request) => string | null;
   authorizeClientRequest: (req: Request, res: Response, clientId: string, endpoint: string) => Promise<boolean>;
   reviewDecided?:()=>Promise<void>;
-  cancelGoal?: (goal: PersonalAgentGoal, expectedUpdatedAt?: string, remove?: boolean) => Promise<PersonalAgentGoal>;
-  startGoal?: (goal: PersonalAgentGoal) => Promise<{ room: Room } | { roomId: string }>;
+  goalExecution?: PersonalAgentGoalExecution;
 }
 
 const textField = (value: unknown, name: string, maxLength: number, allowEmpty = false): string => {
@@ -360,16 +359,16 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   app.patch('/api/personal-agent/goals/:id', withProfile(async (req, res, profile) => {
     const existing = (await store.readPersonalAgentGoals!(profile.clientId)).find(goal => goal.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'Goal not found' });
-    const goal=await savePersonalAgentGoal(store, profile.clientId, req.body || {}, existing);
-    await options.tasks?.pauseGoal(goal);
-    return res.json({goal});
+    const goal = await savePersonalAgentGoal(store, profile.clientId, req.body || {}, existing, options.goalExecution);
+    return res.json({ goal });
   }));
 
   app.post('/api/personal-agent/goals/:id/cancel', withProfile(async (req, res, profile) => {
     const goal = (await store.readPersonalAgentGoals!(profile.clientId)).find(item => item.id === req.params.id);
     if (!goal) return res.status(404).json({ error: 'Goal not found' });
-    if (!options.cancelGoal) return res.status(503).json({ error: 'Personal agent cancellation is unavailable' });
-    return res.json({ goal: await options.cancelGoal(goal, req.body?.expectedUpdatedAt), cancellationRequested: true });
+    if (!options.goalExecution) return res.status(503).json({ error: 'Personal agent cancellation is unavailable' });
+    const stopped = await cancelPersonalAgentGoal(store, goal, options.goalExecution, req.body?.expectedUpdatedAt);
+    return res.json({ goal: stopped, cancellationRequested: true });
   }));
 
   app.delete('/api/personal-agent/goals/:id', withProfile(async (req, res, profile) => {
@@ -378,15 +377,15 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     if (req.body?.expectedUpdatedAt !== undefined && req.body.expectedUpdatedAt !== goal.updatedAt) {
       throw new PersonalAgentGoalConflictError('Goal changed. Refresh before deleting.');
     }
-    if (!options.cancelGoal) return res.status(503).json({ error: 'Personal agent cancellation is unavailable' });
-    await options.cancelGoal(goal, goal.updatedAt, true);
+    if (!options.goalExecution) return res.status(503).json({ error: 'Personal agent cancellation is unavailable' });
+    await cancelPersonalAgentGoal(store, goal, options.goalExecution, goal.updatedAt, true);
     return res.json({ success: true });
   }));
 
   app.post('/api/personal-agent/goals/:id/run', withProfile(async (req, res, profile) => {
     const goal = (await store.readPersonalAgentGoals!(profile.clientId)).find(item => item.id === req.params.id);
     if (!goal) return res.status(404).json({ error: 'Goal not found' });
-    if (!options.startGoal) return res.status(503).json({ error: 'Personal agent execution is unavailable' });
-    return res.status(202).json(await options.startGoal(goal));
+    if (!options.goalExecution) return res.status(503).json({ error: 'Personal agent execution is unavailable' });
+    return res.status(202).json(await options.goalExecution.startGoal(goal));
   }));
 }

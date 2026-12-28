@@ -25,7 +25,7 @@ Ported from OpenMuse GoalsScreen, GoalForm and GoalCard in agent-ui.tsx (73a7149
 */
 import React from 'react';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Textarea} from '@heroui/react';
-import {ChevronRight,CircleCheck,CirclePause,Heart,Target,Users,Wallet} from 'lucide-react';
+import {ChevronRight,CircleCheck,CirclePause,Heart,LoaderCircle,Target,Users,Wallet} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {createPersonalAgentGoal,updatePersonalAgentGoal,cancelPersonalAgentGoal,deletePersonalAgentGoal,delegatePersonalAgentTask,answerPersonalAgentTaskInput,type PersonalAgentGoal} from '../utils/personalAgent';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
@@ -37,7 +37,7 @@ interface PersonalAgentGoalsProps {
   onRefresh:()=>void;
   showSuccess:(message:string)=>void;showError:(message:string)=>void;
 }
-interface GoalAction { ():Promise<void> }
+type GoalAction='create'|'confirm'|'schedule'|'complete'|'plan'|`milestone:${string}`;
 const categories=[
   {name:'Health',icon:Heart},{name:'Relationships',icon:Users},
   {name:'Finances',icon:Wallet},{name:'Something else',icon:Target},
@@ -53,14 +53,24 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const [title,setTitle]=React.useState('');
   const [description,setDescription]=React.useState('');
   const [milestones,setMilestones]=React.useState('');
-  const [busy,setBusy]=React.useState(false);
+  const [pending,setPending]=React.useState<GoalAction>();
+  const busy=!!pending;
   const [error,setError]=React.useState('');
   const goal=goals.find(item=>item.id===selected);
   const activeGoals=goals.filter(item=>!item.completedAt);
   const completedGoals=goals.filter(item=>item.completedAt);
-  async function act(action:GoalAction) {
+  // A loading HeroUI button becomes disabled and drops keyboard focus outside
+  // the modal. Keep the active control focusable and guard its submission here.
+  const spinner=<LoaderCircle size={14} aria-hidden="true" className="motion-safe:animate-spin"/>;
+  const progress=(action:GoalAction,disabled=false)=>({
+    isDisabled:disabled || (busy && pending!==action),
+    'aria-disabled':pending===action || undefined,
+    'aria-busy':pending===action || undefined,
+    startContent:pending===action ? spinner : undefined,
+  });
+  async function act(name:GoalAction,action:()=>Promise<void>) {
     if (busy) return;
-    setBusy(true);
+    setPending(name);
     setError('');
     try {
       await action();
@@ -71,9 +81,9 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
         setError(t('personalGoalChanged'));
         showError(t('personalGoalChanged'));
       } else setError(failure instanceof Error ? failure.message : String(failure));
-    } finally { setBusy(false); }
+    } finally { setPending(undefined); }
   }
-  const update=(body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(async()=>{
+  const update=(name:GoalAction,body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(name,async()=>{
     if(!goal)return;const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);onGoalsChange(previous=>previous.map(item=>item.id===goal.id?saved.goal:item));
     if(saved.goal.completedAt && !goal.completedAt)setSelected(undefined);
   });
@@ -83,7 +93,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     setConfirmation({action,goal});
   };
   const changed = confirmation && confirmation.goal.updatedAt !== goal?.updatedAt;
-  const submitConfirmation = () => act(async () => {
+  const submitConfirmation = () => act('confirm',async () => {
     if (!confirmation || changed) return;
     const {action,goal:target} = confirmation;
     if (action === 'delete') {
@@ -105,7 +115,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setError('');}}>
       <GoalIcon size={18} className="shrink-0 text-default-600" aria-hidden="true"/>
       <span className="min-w-0 flex-1">
-        <span className="block font-medium">{goal.title}</span>
+        <span className="line-clamp-2 font-medium">{goal.title}</span>
         {!goal.completedAt && <span className="mt-0.5 line-clamp-2 text-sm text-default-500">{goal.prompt || t(status(goal))}</span>}
       </span>
       <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden="true"/>
@@ -136,17 +146,17 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
         })}
       </div>
     </section>
-    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();void act(async()=>{
+    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();void act('create',async()=>{
       const saved=await createPersonalAgentGoal(clientId,{title:title.trim(),prompt:description,category,schedule:'manual',time:'09:00',timezone:'UTC',milestones:milestones.split('\n').map(line=>line.trim()).filter(Boolean).map(title=>({id:crypto.randomUUID(),title,done:false}))});onGoalsChange(previous=>[saved.goal,...previous.filter(item=>item.id!==saved.goal.id)]);setCategory(undefined);
     });}}>
       <Input variant="bordered" labelPlacement="outside" label={t('personalGoalYourGoal')} placeholder={t('personalGoalExample')} value={title} onValueChange={setTitle} maxLength={160}/>
       <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoalSuccess')} value={description} onValueChange={setDescription} maxLength={4000}/>
       <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoalMilestoneLines')} value={milestones} onValueChange={setMilestones}/>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      <Button type="submit" color="secondary" isLoading={busy} isDisabled={!title.trim()}>{t('personalGoalCreateButton')}</Button>
+      <Button type="submit" color="secondary" {...progress('create',!title.trim())}>{t('personalGoalCreateButton')}</Button>
     </form></ModalBody></ModalContent></Modal>
-    <Modal isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);}} scrollBehavior="inside" isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
-      <ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
+    <Modal isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);}} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
+      <ModalContent className="personal-agent-theme max-h-[90dvh] overflow-y-auto rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
         <ModalHeader className="pr-10 text-base">{confirmation ? t(confirmation.action==='delete'?'personalGoalDelete':'personalAgentCancelWork') : goal?.title}</ModalHeader>
         <ModalBody className="pb-6">{confirmation ? <div className="space-y-4" data-testid="personal-goal-confirmation">
           <h3 className="font-semibold">{confirmation.goal.title}</h3>
@@ -155,7 +165,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
           {(changed || error) && <p role="alert" className="text-sm text-danger">{changed ? t('personalGoalChanged') : error}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button autoFocus size="sm" variant="light" isDisabled={busy} onPress={()=>{setConfirmation(undefined);setError('');}}>{t('personalGoalBack')}</Button>
-            <Button size="sm" color="danger" isLoading={busy} isDisabled={changed || busy} onPress={()=>void submitConfirmation()}>
+            <Button size="sm" color="danger" {...progress('confirm',changed)} onPress={()=>void submitConfirmation()}>
               {t(confirmation.action==='delete'?'personalGoalConfirmDelete':'personalGoalConfirmCancel')}
             </Button>
           </div>
@@ -163,12 +173,22 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       <p className="text-sm font-medium text-default-600">{t(status(goal))}</p>
       {goal.prompt && <p className="whitespace-pre-wrap text-sm">{goal.prompt}</p>}
       {Boolean(goal.milestones?.length) && <p className="text-xs text-default-500">{t('personalGoalProgress',{done:goal.milestones!.filter(item=>item.done).length,total:goal.milestones!.length})}</p>}
-      {(goal.milestones || []).map(milestone=><Checkbox key={milestone.id} className="flex" isDisabled={busy || Boolean(goal.completedAt)} isSelected={milestone.done} onValueChange={done=>void update({milestones:goal.milestones!.map(item=>item.id===milestone.id?{...item,done}:item)})}>{milestone.title}</Checkbox>)}
+      {goal.milestones?.map(milestone=>{
+        const action=`milestone:${milestone.id}` as const;
+        const saving=pending===action;
+        return <Checkbox key={milestone.id} className="flex" classNames={{label:'flex items-center gap-1'}} isReadOnly={saving} aria-busy={saving || undefined}
+          isDisabled={Boolean(goal.completedAt) || (busy && !saving)} isSelected={milestone.done}
+          onValueChange={done=>void update(action,{milestones:goal.milestones!.map(item=>item.id===milestone.id?{...item,done}:item)})}>
+          {milestone.title}{saving && spinner}
+        </Checkbox>;
+      })}
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      {!goal.completedAt && <div className="flex flex-wrap gap-2"><Button size="sm" isLoading={busy} onPress={()=>void update({enabled:!goal.enabled,completed:false})}>{t(goal.enabled?'personalAgentPause':'personalAgentResume')}</Button>
-        <Button size="sm" isLoading={busy} onPress={()=>void update({completed:true})}>{t('personalAgentCompleteGoal')}</Button>
-        <Button size="sm" color="secondary" isLoading={busy} onPress={()=>void act(async()=>{
-          const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:`Plan: ${goal.title}`,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,input:{}});
+      {!goal.completedAt && <div className="flex flex-wrap gap-2">
+        <Button size="sm" {...progress('schedule')} onPress={()=>void update('schedule',{enabled:!goal.enabled,completed:false})}>{t(goal.enabled?'personalAgentPause':'personalAgentResume')}</Button>
+        <Button size="sm" {...progress('complete')} onPress={()=>void update('complete',{completed:true})}>{t('personalAgentCompleteGoal')}</Button>
+        <Button size="sm" color="secondary" {...progress('plan')} onPress={()=>void act('plan',async()=>{
+          const taskTitle=`Plan: ${goal.title}`;
+          const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:taskTitle.length<=160?taskTitle:goal.title,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,input:{}});
           setSelected(undefined);
           setTaskId(saved.room.id);
           onRefresh();

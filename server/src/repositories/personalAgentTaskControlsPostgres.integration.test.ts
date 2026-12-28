@@ -5,6 +5,8 @@ import {createPostgresPool} from './postgresPool';
 import {PostgresStore} from './postgresStore';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
 import {PersonalAgentTaskService} from '../services/personalAgentTasks';
+import {savePersonalAgentGoal} from '../services/personalAgentGoals';
+import {CompositeRoomStore, type RealtimeRoomStore} from './store';
 import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
 const url = isolatedPostgresTestUrl();
@@ -505,11 +507,16 @@ test('source goal pause holds its running work while goal completion preserves t
     const tasks=new PersonalAgentTaskService(store as any,{create:(clientId,roomId,content)=>scheduler.createQueuedMessage(clientId,roomId,content),wake:async()=>{}});
     const now=new Date().toISOString(),goal=await store.savePersonalAgentGoal({id:randomUUID(),clientId:owner,title:'Original goal',prompt:'Source description',category:'Personal',schedule:'manual',time:'09:00',timezone:'UTC',enabled:true,milestones:[],createdAt:now,updatedAt:now});
     const delegated=await scheduler.delegate(owner,{kind:'plan',prompt:'Plan the original goal',goalId:goal.id,input:{}});
-    await tasks.pauseGoal({...goal,enabled:false,completedAt:now});
+    const [current] = await store.readPersonalAgentGoals(owner);
+    const app = new CompositeRoomStore(store, {} as RealtimeRoomStore);
+    const completed = await savePersonalAgentGoal(app, owner, { completed: true }, current);
     assert.equal((await tasks.detail(owner,delegated.room.id)).room.personalAgentTaskStatus,'queued');
-    await tasks.pauseGoal({...goal,enabled:false});
+    const reopened = await savePersonalAgentGoal(app, owner, { completed: false, enabled: true }, completed);
+    const paused = await savePersonalAgentGoal(app, owner, { enabled: false }, reopened);
     assert.equal((await tasks.detail(owner,delegated.room.id)).room.personalAgentTaskStatus,'paused');
     assert.equal(await store.claimNextCodeAgentQueuedMessage(delegated.room.id),null);
+    await savePersonalAgentGoal(app, owner, { enabled: true }, paused);
+    assert.equal((await tasks.detail(owner,delegated.room.id)).room.personalAgentTaskStatus,'paused');
     await tasks.control(owner,delegated.room.id,{action:'resume'});
     assert.equal((await store.readMessagesByRoom(delegated.room.id)).length,1);
   }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}

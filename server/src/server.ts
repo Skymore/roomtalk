@@ -50,7 +50,7 @@ import { registerApiRoutes } from './routes/apiRoutes';
 import { registerCodeWorkspaceAssetRoutes } from './routes/codeWorkspaceAssetRoutes';
 import { registerPublishedStaticSiteRoutes } from './routes/publishedStaticSiteRoutes';
 import { registerCodeAgentRoomContextRoutes } from './routes/codeAgentRoomContextRoutes';
-import { cancelPersonalAgentGoal } from './services/personalAgentGoals';
+import type { PersonalAgentGoalExecution } from './services/personalAgentGoals';
 import { registerPersonalAgentGoalContextRoutes } from './routes/personalAgentGoalContextRoutes';
 import { registerPersonalAgentContextRoutes } from './routes/personalAgentContextRoutes';
 import { PersonalAgentScheduler } from './services/personalAgentScheduler';
@@ -948,6 +948,11 @@ const personalAgentComputer=new PersonalAgentComputerService(new ComputerService
 
 const personalAgentTasks=new PersonalAgentTaskService(store,{create:(clientId,roomId,content)=>personalAgentScheduler.createQueuedMessage(clientId,roomId,content),wake:room=>personalAgentScheduler.wakeTask(room),onNotification:notice=>personalAgentNotifications.deliver(notice),interrupt:(roomId,clientId)=>codeAgentSessionService.interruptTurn(roomId,clientId),delegate:(clientId,input)=>personalAgentScheduler.delegate(clientId,input),google:personalAgentGoogle,tracking:personalAgentTracking});
 
+const personalAgentGoalExecution: PersonalAgentGoalExecution = {
+  startGoal: goal => personalAgentScheduler.startGoal(goal),
+  interruptTurn: (roomId, clientId, reason, turnId) => codeAgentSessionService.interruptTurn(roomId, clientId, reason, turnId),
+};
+
 registerApiRoutes(app, {
   personalAgentGoogle,
   personalAgentReviewDecided:()=>personalAgentScheduler.tick(),
@@ -973,10 +978,7 @@ registerApiRoutes(app, {
   codeAgentDefaultMode: codeAgentRuntimeConfig.defaultMode,
   codeAgentAvailableBackends,
   codeAgentDefaultBackend: codeAgentRuntimeConfig.backend,
-  personalAgentStartGoal: goal => personalAgentScheduler.startGoal(goal),
-  personalAgentCancelGoal: (goal, expectedUpdatedAt, remove) => cancelPersonalAgentGoal(store, goal, {
-    interruptTurn: (roomId, clientId, reason) => codeAgentSessionService.interruptTurn(roomId, clientId, reason),
-  }, expectedUpdatedAt, remove),
+  personalAgentGoalExecution,
   codexConnections: {
     enabled: codexConnectionConfig.enabled,
     service: codexConnectionService,
@@ -1034,11 +1036,8 @@ registerPersonalAgentContextRoutes(app, {
 });
 
 registerPersonalAgentGoalContextRoutes(app, {
-  tasks:personalAgentTasks,store, roomContext: codeAgentRoomContextService, logger: codeAgentLogger,
-  execution: {
-    startGoal: goal => personalAgentScheduler.startGoal(goal),
-    interruptTurn: (roomId, clientId, reason) => codeAgentSessionService.interruptTurn(roomId, clientId, reason),
-  },
+  store, roomContext: codeAgentRoomContextService, logger: codeAgentLogger,
+  execution: personalAgentGoalExecution,
 });
 
 if (codexConnectionService) {

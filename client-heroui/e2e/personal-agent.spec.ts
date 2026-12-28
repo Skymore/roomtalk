@@ -1753,6 +1753,44 @@ test('reviews a standalone email from Updates without an implicit decision', asy
   await expect(item).toHaveCount(0);
 });
 
+test('retries a manual plan with the full goal title after a service error on mobile', async ({page,request}) => {
+  await page.setViewportSize({width:320,height:568});
+  const headers = await signInToPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const title = 'W'.repeat(160);
+  const created = await request.post(`${root}/goals`,{headers,data:{title,enabled:false}});
+  expect(created.status()).toBe(201);
+  const {goal} = await created.json();
+  await page.reload();
+  await page.getByRole('button',{name:'Goals',exact:true}).click();
+  const row = page.getByRole('button',{name:'Open goal: '+title,exact:true});
+  const summary = row.getByText(title,{exact:true});
+  await expect(summary).toBeVisible();
+  expect(await summary.evaluate(element => element.clientHeight <= 2 * parseFloat(getComputedStyle(element).lineHeight) + 1)).toBe(true);
+  await row.press('Enter');
+  const dialog = page.getByRole('dialog');
+  const plan = dialog.getByRole('button',{name:'Plan next steps',exact:true});
+  await page.setViewportSize({width:568,height:320});
+  await plan.scrollIntoViewIfNeeded();
+  await expect(plan).toBeInViewport({ratio:0.98});
+  await page.route(`${root}/tasks`, route => route.fulfill({status:503,json:{error:'Planning unavailable'}}),{times:1});
+  await plan.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('Planning unavailable');
+  await expect(dialog.getByRole('alert')).toBeInViewport({ratio:0.98});
+  await expect(plan).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await page.setViewportSize({width:320,height:568});
+  await row.press('Enter');
+  const [response] = await Promise.all([page.waitForResponse(`${root}/tasks`),plan.press('Enter')]);
+  expect(response.status()).toBe(201);
+  expect((await response.json()).room).toMatchObject({name:title,personalAgentGoalId:goal.id});
+  await expect(dialog.getByRole('banner')).toHaveText(title);
+  const snapshot = await (await request.get(root,{headers})).json();
+  expect(snapshot.goals).toMatchObject([{id:goal.id,enabled:false}]);
+});
+
 test('rejects old confirmations when another device plans new work before the request arrives', async ({page,request}) => {
   await page.setViewportSize({width:390,height:844});
   const headers = await signInToPersonalAgent(page);
@@ -1766,12 +1804,13 @@ test('rejects old confirmations when another device plans new work before the re
   await page.getByRole('button',{name:'Open goal: '+title,exact:true}).click();
   const dialog = page.getByRole('dialog');
   for (const [action,confirm,suffix,task] of [
+    ['Pause','','','Find a hotel'],
     ['Cancel work','Confirm cancellation','/cancel','Check the train schedule'],
     ['Delete goal','Confirm deletion','','Plan walking routes'],
   ]) {
     const url = `${root}/goals/${goal.id}${suffix}`;
-    await dialog.getByRole('button',{name:action,exact:true}).click();
-    // Delay only the outgoing confirmation. Both operations reach the real API.
+    if (confirm) await dialog.getByRole('button',{name:action,exact:true}).click();
+    // Delay only the outgoing change. Both operations reach the real API.
     let roomId: string | undefined;
     await page.route(url,async route => {
       const response = await request.post(`${root}/tasks`,{headers,data:{
@@ -1781,12 +1820,12 @@ test('rejects old confirmations when another device plans new work before the re
       await route.continue();
     },{times:1});
     const [response] = await Promise.all([
-      page.waitForResponse(url),dialog.getByRole('button',{name:confirm,exact:true}).click(),
+      page.waitForResponse(url),dialog.getByRole('button',{name:confirm || action,exact:true}).click(),
     ]);
     expect(roomId).toBeTruthy();
     expect(response.status()).toBe(409);
     await expect(dialog.getByRole('alert')).toContainText('The goal changed.');
-    await expect(dialog.getByRole('button',{name:confirm,exact:true})).toHaveCount(0);
+    if (confirm) await expect(dialog.getByRole('button',{name:confirm,exact:true})).toHaveCount(0);
     await expect(dialog.getByRole('button').filter({hasText:task})).toBeVisible();
     const {room} = await (await request.get(`${root}/tasks/${roomId}`,{headers})).json();
     expect(room.personalAgentGoalId).toBe(goal.id);

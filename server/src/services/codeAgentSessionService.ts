@@ -2002,9 +2002,9 @@ export class CodeAgentSessionService {
     }
   }
 
-  async interruptTurn(roomId: string, clientId: string, reason?: string): Promise<CodeAgentControlAck> {
+  async interruptTurn(roomId: string, clientId: string, reason?: string, expectedTurnId?: string): Promise<CodeAgentControlAck> {
     const active = this.activeTurns.get(roomId);
-    if (!active || (active.personalAgent && active.terminalClosing)) {
+    if (!active || (expectedTurnId !== undefined && active.turnId !== expectedTurnId) || (active.personalAgent && active.terminalClosing)) {
       return { success: false, error: 'No agent turn is running in this workspace' };
     }
     if (active.clientId !== clientId) {

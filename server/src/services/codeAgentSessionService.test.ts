@@ -1436,6 +1436,22 @@ describe('CodeAgentSessionService', () => {
     assert.equal(store.agentTurns.get('turn-1')?.status, 'cancelled');
   });
 
+  it('ignores a late goal pause for a previous turn in the same room', async () => {
+    const store = personalTaskStore();
+    const runner = new ControlBlockingRunner();
+    const { service } = createService({ store, runner });
+    const active = service.startTurn({ roomId: 'room-1', clientId: 'client-1', selectedModel });
+    try {
+      await runner.started;
+      const response = await service.interruptTurn('room-1', 'client-1', 'Paused', 'previous-turn');
+      assert.equal(response.success, false);
+    } finally {
+      runner.release();
+      await active;
+    }
+    assert.equal(store.agentTurns.get('turn-1')?.status, 'complete');
+  });
+
   it('does not interrupt a completed personal task while its cleanup lease is still held', async () => {
     const store = personalTaskStore();
     const runner = new ControlBlockingRunner();

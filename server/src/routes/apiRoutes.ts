@@ -17,7 +17,8 @@ import { RedisClientType } from 'redis';
 import { v4 as uuidv4 } from 'uuid';
 import { Logger } from '../logger';
 import { AudioTranscriptionRecord, ClientAccount, MediaHistoryPageCursor, PendingMediaUpload, RoomStore } from '../repositories/store';
-import { CodeAgentBackend, MediaAsset, MediaKind, Message, PersonalAgentGoal, Room } from '../types';
+import { CodeAgentBackend, MediaAsset, MediaKind, Message, Room } from '../types';
+import type { PersonalAgentGoalExecution } from '../services/personalAgentGoals';
 import { registerPersonalAgentRoutes } from './personalAgentRoutes';
 import { AIRoleDraft, MAX_AI_ROLE_IDEA_LENGTH } from '../services/aiRoleGenerator';
 import { hasRoomAccess } from '../socket/roomAccess';
@@ -76,10 +77,9 @@ interface ApiRouteOptions {
   personalAgentTracking?: PersonalAgentTrackingService;
   personalAgentNotifications?: PersonalAgentNotificationService;
   personalAgentAcceptIdea?: (clientId: string, id: string, prompt: string, expectedUpdatedAt: string) => Promise<{ idea: import('../types').PersonalAgentIdea; room: Room }>;
-  personalAgentCancelGoal?: (goal: PersonalAgentGoal, expectedUpdatedAt?: string, remove?: boolean) => Promise<PersonalAgentGoal>;
+  personalAgentGoalExecution?: PersonalAgentGoalExecution;
   personalAgentTasks?:PersonalAgentTaskService;
   personalAgentReviewDecided?:()=>Promise<void>;
-  personalAgentStartGoal?: (goal: PersonalAgentGoal) => Promise<{ room: Room } | { roomId: string }>;
   store: RoomStore;
   io: Server;
   redisClient: RedisClientType;
@@ -627,8 +627,7 @@ export function registerApiRoutes(app: Express, options: ApiRouteOptions) {
     acceptIdea: options.personalAgentAcceptIdea,
     getClientId: req => getQueryClientId(req) || getBodyClientId(req),
     authorizeClientRequest,
-    startGoal: options.personalAgentStartGoal,
-    cancelGoal: options.personalAgentCancelGoal,
+    goalExecution: options.personalAgentGoalExecution,
   });
 
   const resolveAccountRoles = async (account: ClientAccount) => {
