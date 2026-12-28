@@ -202,3 +202,7 @@
 **第二批**
 
 核对任务列表、详情和待办状态一致。原任务需要用户答复或审批时，优先显示相应操作。用户仍能移除自己排队的补充，但不可误删系统汇总。另测任务等待期间直接发送、选项、失败重试及丢失确认后的同 ID 重发。保留图片、草稿与送达状态，不能让直发绕过原任务，也不能把尚未排队的内容标为已接收。
+
+### PA-07 多语言界面
+
+用 320×568 浏览器切换韩语，普通聊天室标签已是韩语，个人助理栏却仍叫“Personal agent sections”。日语和韩语词典都在写入助理文案后又整份展开英文资源，同名键被覆盖。沿用已有的统一补全逻辑，确保目标语言的显式值优先。参照 [i18next 语言回退](https://www.i18next.com/principles/fallback)与 [JavaScript 同名属性覆盖规则](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Spread_syntax#overriding_properties)。检查五种语言实际解析到的栏目与对话示例，另在窄屏按真实导航名称核对聊天、应用、记忆、编辑和跟踪表单。输入标签不得遮挡文字，短屏能滚到提交按钮。
