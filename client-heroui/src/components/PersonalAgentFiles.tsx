@@ -9,14 +9,16 @@ interface FileAction { (current: number): Promise<void> }
 interface FileProps {
   clientId: string;
   initialFileId?: string;
+  initialFile?: PersonalAgentFile;
   detailOnly?: boolean;
+  onFileOpen?: (file: PersonalAgentFile) => void;
   onFileClose?: () => void;
   onUnavailable?: () => void;
   showError: (message: string) => void;
 }
 
 // Port of OpenMuse FilesScreen / FileDetail; personal account APIs replace its workspace API.
-export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId,detailOnly,onFileClose,onUnavailable,showError }) => {
+export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId,initialFile,detailOnly,onFileOpen,onFileClose,onUnavailable,showError }) => {
   const { t,i18n } = useTranslation();
   const [files,setFiles] = React.useState<PersonalAgentFile[]>([]),[total,setTotal] = React.useState(0);
   const [busy,setBusy] = React.useState(false),[selected,setSelected] = React.useState<PersonalAgentFile>();
@@ -41,7 +43,10 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
       setFiles([]);
       setTotal(0);
       if (onUnavailable) onUnavailable();
-      else showError(unavailable);
+      else {
+        showError(unavailable);
+        if (detailOnly) onFileClose?.();
+      }
       return;
     }
     showError(error instanceof Error ? error.message : failed);
@@ -65,20 +70,22 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
     setUrl(URL.createObjectURL(blob));
     setValues(Object.fromEntries(file.fields.filter(field => field.type !== 'unsupported')
       .map(field => [field.name,field.type === 'checkbox' ? field.value === 'true' || field.value === 'Yes' : field.value])));
-  }, [clientId]);
+    onFileOpen?.(file);
+  }, [clientId, onFileOpen]);
 
   React.useEffect(() => {
     // Keep the metadata and PDF reads bound to the same selection.
     resetPreview();
     const current = version.current;
-    if (!initialFileId) return;
-    void readPersonalAgentFiles(clientId, 0, initialFileId).then(result => {
+    if (!initialFile && !initialFileId) return;
+    const load = initialFile ? open(initialFile, current) : readPersonalAgentFiles(clientId, 0, initialFileId).then(result => {
       if (current !== version.current) return;
       const file = result.files.find(item => item.id === initialFileId);
       if (!file) return fail({status:404}, true);
       return open(file, current);
-    }).catch(error => { if (current === version.current) fail(error, true); });
-  }, [clientId, initialFileId, open, resetPreview, fail]);
+    });
+    void load.catch(error => { if (current === version.current) fail(error, true); });
+  }, [clientId, initialFileId, initialFile, open, resetPreview, fail]);
 
   const close = () => {
     resetPreview();
@@ -118,10 +125,10 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
       setFiles(previous=>[...previous,...found.files]);setTotal(found.total);
     })}>{t('loadMore')}</Button>}
     </div>
-    <Modal isOpen={Boolean(selected)} onClose={close} isDismissable={!busy} scrollBehavior="inside" size="4xl" classNames={{base:'max-h-[90dvh] bg-content1'}}>
-      <ModalContent className="personal-agent-theme">{selected && <><ModalHeader className="break-words">{selected.name}</ModalHeader><ModalBody>
+    <Modal isOpen={Boolean(selected)} onClose={close} isDismissable={!busy} scrollBehavior="inside" size="4xl" classNames={{base:'max-h-[90dvh] bg-content1',closeButton:'flex size-11 items-center justify-center'}}>
+      <ModalContent className="personal-agent-theme">{selected && <><ModalHeader className="max-h-[30dvh] overflow-y-auto pe-14 [overflow-wrap:anywhere]">{selected.name}</ModalHeader><ModalBody>
         {url && <iframe src={url} title={selected.name} className="h-[50dvh] w-full rounded-xl border border-default-200" />}
-        <Button variant="flat" onPress={() => { const link=document.createElement('a');link.href=url;link.download=selected.name;link.click(); }} startContent={<Icon icon="lucide:download" />}>{t('personalFilesDownload')}</Button>
+        <Button className="min-h-11" variant="flat" onPress={() => { const link=document.createElement('a');link.href=url;link.download=selected.name;link.click(); }} startContent={<Icon icon="lucide:download" />}>{t('personalFilesDownload')}</Button>
         {selected.fields.length > 0 && <section className="space-y-4 rounded-2xl bg-default-50 p-4"><h3 className="font-semibold">{t('personalFilesFill')}</h3><p className="text-sm text-default-600">{t('personalFilesCopyHint')}</p>
           {selected.fields.map(function (field) {
             if (field.type === 'text') return <Input variant="bordered" labelPlacement="outside" key={field.name} label={field.name} value={String(values[field.name] ?? '')} onValueChange={value => setValues(previous => ({ ...previous,[field.name]: value }))} />;

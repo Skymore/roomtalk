@@ -396,3 +396,12 @@
 - 同一份任务 PDF 目前反复展示去掉后缀的标题、完整文件名、PDF 标签和两层背景。精简成一个[可用键盘操作的入口](https://www.w3.org/WAI/ARIA/apg/patterns/button/)，完整文件名只显示一次，有表单时预览前四项，否则显示页数。320、390 和 1280 宽用相同文件对比，长文件名和字段换行，点击区至少 44 像素高，回车或空格打开原 ID，不丢编辑中的内容。
 
 **再验收导入**　另一次隔离回放中，两次并行导入同一附件生成两份 PDF，旧下载还能覆盖重连后的映射。第一次读取后，返回的附件引用变成文件 ID，工具再次导入报 400。下一步按[原始 Gmail 引用](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get)与来源连接复用文件，覆盖同一任务、跨任务、首屏 50 之外、并发、换号和落库失败。文件、任务关联和映射一起提交，失败仅清理本次未采用的对象。此步独立验收。
+
+### PA-04 与 PA-07 从邮件打开原附件
+
+**复现**　同一附件在两个页面、两个任务、页面与任务并发时均生成两条文件记录。强制映射写失败，文件与任务关联却仍在。工具按重读线程中的文件 ID 导入返回 400。邮件页仅检查最新 50 个文件，导入后忽略响应，只打开文件列表。
+
+1. [Gmail 附件](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments)由授权用户、邮件 ID 和[附件 ID](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get)定位。邮件、线程、工具始终返回原引用。旧客户端传文件 ID 时，只复用当前用户、当前连接中确有附件映射的文件，不遍历最近 500 条，不接受无关 PDF。保持原有响应结构和未携带连接的旧调用。
+2. 页面从已打开的线程传 expectedConnectionId，点附件用服务端返回的 file.id 打开原文件，关闭后回到原邮件。旧请求在切换线程或退出后不能跳页，换号须提示，换回同名邮箱也算新连接。首屏外、同名文件、错误后再试、重复点击与键盘激活都要检验。
+3. 下载和对象写入期间不占数据库行锁。提交时在短[事务](https://www.postgresql.org/docs/17/tutorial-transactions.html)中核对任务、凭据与映射。[行锁](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)等待结束后用[读已提交](https://www.postgresql.org/docs/17/transaction-iso.html)的新语句读取胜出的映射。文件、引用和任务链接一起生效。请求到达时无权访问任务仍返回 403，读取期间任务过期、断开或换号返回 409，不覆盖新连接。并发成功只留一个文件和对象，各任务可访问同一原件。仅清理本次确定未采用的对象，不能删除先前文件或提交结果不明的对象。
+4. 任务 PDF 下方的收支摘要仍有深色外框、三张等宽卡、三次币种说明和装饰图案，窄屏标题贴近关闭按钮。按[标签与数值的对应关系](https://www.w3.org/WAI/tutorials/tables/one-header/)对齐金额，币种说明一次，保留来源、期间、笔数、正负、分类、明细限制与建立目标。点按入口和键盘均能展开收起，状态可读，操作区至少 44 像素高。[弹窗关闭按钮](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)有独立空间。在 320、390、1280 宽用同一份模拟交易验证，另测长金额与负结余。

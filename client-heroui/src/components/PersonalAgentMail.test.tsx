@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalAgentMail } from './PersonalAgentMail';
 import type { PersonalEmailDraft, PersonalMail, PersonalGoogleAction } from '../utils/personalAgent';
 
-const api = vi.hoisted(() => ({personalGoogleRequest:vi.fn(), readPersonalAgentFiles:vi.fn()}));
+const api = vi.hoisted(() => ({personalGoogleRequest:vi.fn(), readPersonalAgentFiles:vi.fn(),readPersonalAgentFile:vi.fn()}));
 vi.mock('../utils/personalAgent', () => api);
 vi.mock('@iconify/react', () => ({Icon:()=>null}));
 vi.mock('react-i18next', () => ({useTranslation:()=>({t:(key:string)=>key, i18n:{language:'en'}})}));
@@ -23,7 +23,7 @@ const draft: PersonalEmailDraft = {
   id:'draft', subject:'Existing draft', body:'Original text', to:['first@example.org','second@example.org'],
   cc:['cc@example.org'], bcc:['bcc@example.org'], attachmentIds:['doc1','doc51'],
 };
-const props = {clientId:'owner', showError:vi.fn(), onOpenFiles:vi.fn()};
+const props = {clientId:'owner', showError:vi.fn()};
 const delayed = () => {
   let resolve!: (data:unknown) => void;
   let reject!: (error:Error) => void;
@@ -50,7 +50,129 @@ beforeEach(() => {
   });
   api.readPersonalAgentFiles.mockResolvedValueOnce({files:Array.from({length:50}, (_,i) => file(i+1)), total:51});
 });
-afterEach(() => {cleanup();localStorage.clear();});
+afterEach(() => {cleanup();vi.unstubAllGlobals();localStorage.clear();});
+
+describe('opening a mail attachment',()=>{
+  const name='File 1.pdf', first='A:first:File%201.pdf', second='A:second:File%201.pdf';
+  const result={file:{...file(51),name,fields:[]}};
+  const open=async (attachments=[first])=>{
+    const view=render(<PersonalAgentMail {...props}/>);
+    await screen.findByText('Subject A');
+    api.personalGoogleRequest.mockResolvedValueOnce({...source,mail:[{...message('A'),body:'Original thread',attachments}]});
+    fireEvent.click(screen.getByText('Subject A'));
+    await screen.findByText('Original thread');
+    return view;
+  };
+  beforeEach(()=>{
+    vi.stubGlobal('URL',class extends URL {
+      static createObjectURL=vi.fn(()=>'blob:mail');
+      static revokeObjectURL=vi.fn();
+    });
+    api.readPersonalAgentFile.mockResolvedValue(new Blob());
+  });
+
+  it('opens the exact older file once, then returns to the thread with the file available for replies',async()=>{
+    await open([first,second]);
+    const pending=delayed();
+    api.personalGoogleRequest.mockReturnValueOnce(pending.promise);
+    const target=screen.getAllByRole('button',{name})[1];
+    fireEvent.click(target);
+    fireEvent.click(target);
+    expect(posted('/mail/attachments')).toEqual([{reference:second,expectedConnectionId:source.connectionId}]);
+    await act(async()=>pending.resolve(result));
+    expect(await screen.findByTitle(name)).toHaveProperty('src','blob:mail');
+    expect(api.readPersonalAgentFile.mock.calls).toEqual([['owner','doc51']]);
+    expect(api.readPersonalAgentFiles).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('close'));
+    await waitFor(()=>expect(screen.queryByTitle(name)).toBeNull());
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mail');
+    expect(screen.getByText('Original thread')).toBeTruthy();
+    fireEvent.click(button('personalGoogleReply'));
+    expect(await screen.findAllByRole('checkbox',{name})).toHaveLength(2);
+  });
+
+  it('retries only the failed import and checks a legacy file ID against the current thread',async()=>{
+    await open(['doc1']);
+    const existing={file:{...result.file,id:'doc1'}};
+    api.personalGoogleRequest.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(existing);
+    fireEvent.click(button(name));
+    await screen.findByText('Offline');
+    fireEvent.click(button('retry'));
+    await screen.findByTitle(name);
+    expect(posted('/mail/attachments')).toEqual(Array(2).fill({reference:'doc1',expectedConnectionId:source.connectionId}));
+    expect(api.readPersonalAgentFile.mock.calls).toEqual([['owner','doc1']]);
+  });
+
+  it('keeps a card attachment available for replies when the original mailbox page finishes last',async()=>{
+    const mailbox=delayed();
+    api.personalGoogleRequest.mockReturnValueOnce(mailbox.promise).mockResolvedValueOnce({drafts:[]})
+      .mockResolvedValueOnce({...source,mail:[{...message('A'),attachments:[first]}]}).mockResolvedValueOnce(result);
+    render(<PersonalAgentMail {...props} initialMail={{...message('A'),connectionId:source.connectionId}}/>);
+    fireEvent.click(await screen.findByRole('button',{name}));
+    await screen.findByTitle(name);
+    fireEvent.click(button('close'));
+    await act(async()=>mailbox.resolve({...source,mail:[message('B')]}));
+    fireEvent.click(button('personalGoogleReply'));
+    expect(await screen.findAllByRole('checkbox',{name})).toHaveLength(2);
+    expect(api.readPersonalAgentFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a new selection after the file owner loses access to the preview',async()=>{
+    await open([first,second]);
+    api.personalGoogleRequest.mockResolvedValueOnce(result).mockResolvedValueOnce(result);
+    api.readPersonalAgentFile.mockRejectedValueOnce({status:403});
+    fireEvent.click(screen.getAllByRole('button',{name})[0]);
+    await waitFor(()=>expect(props.showError).toHaveBeenCalledWith('personalPendingUnavailable'));
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole('button',{name})[1]);
+    await screen.findByTitle(name);
+    expect(posted('/mail/attachments').map(item=>item.reference)).toEqual([first,second]);
+  });
+
+  it('does not open an old PDF when the content arrives after changing threads',async()=>{
+    const view=await open();
+    const pending=delayed();
+    api.personalGoogleRequest.mockResolvedValueOnce(result)
+      .mockResolvedValueOnce({...source,mail:[{...message('B'),body:'Next thread'}]});
+    api.readPersonalAgentFile.mockReturnValueOnce(pending.promise);
+    fireEvent.click(button(name));
+    await waitFor(()=>expect(api.readPersonalAgentFile).toHaveBeenCalledWith('owner','doc51'));
+    view.rerender(<PersonalAgentMail {...props} initialMail={message('B')}/>);
+    await screen.findByText('Next thread');
+    await act(async()=>pending.resolve(new Blob()));
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(screen.queryByTitle(name)).toBeNull();
+  });
+
+  it('discards a switched attachment and prevents retries with the invalid connection',async()=>{
+    await open();
+    api.personalGoogleRequest.mockRejectedValueOnce(Object.assign(new Error('Changed'),{status:409}));
+    fireEvent.click(button(name));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent','personalGoogleConnectionChanged');
+    expect(screen.queryByText('Original thread')).toBeNull();
+    expect(button('personalGoogleReply').disabled).toBe(true);
+    expect(screen.queryByRole('button',{name:'retry'})).toBeNull();
+    expect(api.readPersonalAgentFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['close','switch','exit'])('ignores a late import after %s',async action=>{
+    const view=await open();
+    const pending=delayed();
+    api.personalGoogleRequest.mockReturnValueOnce(pending.promise);
+    fireEvent.click(button(name));
+    expect(posted('/mail/attachments')).toHaveLength(1);
+    if (action==='close') fireEvent.click(button('Close'));
+    if (action==='exit') view.unmount();
+    if (action==='switch') {
+      api.personalGoogleRequest.mockResolvedValueOnce({...source,mail:[{...message('B'),body:'Next thread'}]});
+      view.rerender(<PersonalAgentMail {...props} initialMail={message('B')}/>);
+      await screen.findByText('Next thread');
+    }
+    await act(async()=>pending.resolve(result));
+    expect(api.readPersonalAgentFile).not.toHaveBeenCalled();
+    expect(props.showError).not.toHaveBeenCalled();
+  });
+});
 
 describe('mail thread selection', () => {
   const changed = () => Object.assign(new Error('Connection switched'),{status:409});

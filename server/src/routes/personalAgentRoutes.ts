@@ -122,7 +122,12 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   const readConnection = (req: Request) => req.query.expectedConnectionId === undefined
     ? undefined : textField(req.query.expectedConnectionId,'Google connection',100);
   app.get('/api/personal-agent/mail/threads/:id',withProfile(async (req,res,profile)=>res.json(await google().thread(profile.clientId,req.params.id,readConnection(req)))));
-  app.post('/api/personal-agent/mail/attachments',withProfile(async (req,res,profile)=>res.status(201).json(await google().importAttachment(profile.clientId,textField(req.body?.reference,'attachment reference',4000)))));
+  app.post('/api/personal-agent/mail/attachments',withProfile(async (req,res,profile)=>{
+    const expected = req.body?.expectedConnectionId;
+    if (expected !== undefined) textField(expected,'Google connection',100);
+    const reference = textField(req.body?.reference,'attachment reference',4000);
+    return res.status(201).json(await google().importAttachment(profile.clientId,reference,undefined,expected));
+  }));
   app.get('/api/personal-agent/calendars',withProfile(async (_req,res,profile)=>res.json(await google().calendars(profile.clientId))));
   app.get('/api/personal-agent/calendar/events',withProfile(async (req,res,profile)=>res.json(await google().events(profile.clientId,req.query,readConnection(req)))));
   app.get('/api/personal-agent/drafts',withProfile(async (_req,res,profile)=>res.json(await google().drafts(profile.clientId))));

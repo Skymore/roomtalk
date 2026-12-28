@@ -272,7 +272,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         </section>}
 
 
-        {tab === 'mail' && <PersonalAgentMail initialMail={initialMail} onMailOpened={()=>setInitialMail(undefined)} clientId={clientId} showError={showError} onOpenFiles={()=>setTab('files')} />}
+        {tab === 'mail' && <PersonalAgentMail initialMail={initialMail} onMailOpened={()=>setInitialMail(undefined)} clientId={clientId} showError={showError} />}
         {tab === 'calendar' && <PersonalAgentCalendar clientId={clientId} />}
         {tab === 'files' && <PersonalAgentFiles key={clientId} clientId={clientId} initialFileId={fileId} showError={showError} />}
         {tab === 'tracking' && <PersonalAgentTracking key={clientId} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} />}

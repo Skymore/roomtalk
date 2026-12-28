@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'openmuse-zod';
 import { Logger } from '../logger';
 import { RoomStore } from '../repositories/store';
-import { PersonalAgentFileService } from './personalAgentFiles';
+import { PersonalAgentFileService, personalFileMetadata } from './personalAgentFiles';
 import { PersonalAgentGoogleAuth, PersonalGoogleError } from './personalAgentGoogleAuth';
 import { GoogleClient, OutcomeUnknownError } from './personalAgentGoogleClient';
 import { CalendarEvent, Mail, PersonalGoogleAction, PersonalGoogleRecord, PersonalGoogleDraft, emailDraftSchema, proposalSchema, ProposalInput } from './personalAgentGoogleTypes';
@@ -51,14 +51,7 @@ export class PersonalAgentGoogleService {
     return saved;
   }
   private async cacheMail(clientId: string, mail: Mail[], connectionId: string) {
-    const imports = await this.records(clientId,'attachment');
-    for (const message of mail) {
-      message.attachments = message.attachments.map(ref=>{
-        const saved = imports.find(item=>item.id === ref && item.connectionId === connectionId);
-        return saved ? String(saved.data.fileId) : ref;
-      });
-      await this.put(clientId,'mail',message.id,message,connectionId);
-    }
+    for (const message of mail) await this.put(clientId,'mail',message.id,message,connectionId);
     return mail;
   }
   async mail(clientId: string, query = 'in:inbox') {
@@ -118,23 +111,24 @@ export class PersonalAgentGoogleService {
     const saved = await this.put(clientId,'draft',id,{...draft,id,createdAt:existing?.data.createdAt ?? new Date().toISOString()},undefined,expectedUpdatedAt);
     return {draft:{...saved.data as unknown as PersonalGoogleDraft,updatedAt:saved.updatedAt}};
   }
-  async importAttachment(clientId: string, reference: string,claim?:{roomId:string;turnId:string}) {
-    const connection = await this.connection(clientId);
-    const cached = (await this.records(clientId,'attachment',reference))[0];
-    if(cached?.connectionId===connection.connectionId){
-      const file=(await this.files.get(clientId,String(cached.data.fileId))).file;
-      if(claim && !await this.store.linkPersonalAgentTaskFile!(clientId,file.id,claim))throw new PersonalGoogleError('This agent turn ended',409);
-      return {file};
-    }
+  async importAttachment(clientId: string, reference: string, claim?: {roomId:string;turnId:string}, expectedConnectionId?: string) {
+    const { connectionId } = await this.connection(clientId, expectedConnectionId);
+    const cached = await this.store.resolvePersonalGoogleAttachment!({ clientId, connectionId, reference, claim });
+    if (!cached) throw new PersonalGoogleError('Google connection changed or this task ended',409);
+    if (cached !== 'missing') return { file: personalFileMetadata(cached) };
+    if (!reference.includes(':')) throw new PersonalGoogleError('Attachment not found',404);
     const [messageId,attachmentId,filename] = reference.split(':');
     if (!messageId || !attachmentId || !filename) throw new RangeError('Invalid attachment reference');
     const message = (await this.records(clientId,'mail',messageId))[0];
     const attachments = message?.data.attachments as string[] | undefined;
-    if (message?.connectionId !== connection.connectionId || !attachments?.includes(reference)) throw new PersonalGoogleError('Refresh the current account mail thread before importing this attachment',404);
-    const bytes = await this.google(clientId,connection.connectionId).getAttachment(messageId,attachmentId);
-    const result = await this.files.import(clientId,decodeURIComponent(filename),Buffer.from(bytes),`Gmail · ${message.data.subject}`,undefined,claim);
-    await this.put(clientId,'attachment',reference,{fileId:result.file.id},connection.connectionId);
-    return result;
+    if (message?.connectionId !== connectionId || !attachments?.includes(reference)) {
+      await this.connection(clientId, connectionId);
+      throw new PersonalGoogleError('Refresh the current account mail thread before importing this attachment',404);
+    }
+    const bytes = await this.google(clientId,connectionId).getAttachment(messageId,attachmentId)
+      .finally(() => this.connection(clientId, connectionId));
+    return this.files.import(clientId, decodeURIComponent(filename), Buffer.from(bytes),
+      `Gmail · ${message.data.subject}`, undefined, claim, { connectionId, reference });
   }
   async propose(clientId: string, raw: unknown, source?:{roomId:string;turnId:string}, expectedConnectionId?: string) {
     const connection = await this.connection(clientId);

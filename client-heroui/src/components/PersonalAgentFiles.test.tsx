@@ -34,6 +34,25 @@ const taskFile = () => ({
   onFileClose: vi.fn(), onUnavailable: vi.fn(), showError: vi.fn(),
 });
 
+it('opens imported metadata without reloading the library and makes the filled copy available to Mail',async()=>{
+  const initialFile = {...pdf,source:'Gmail',name:'Receipt: '+'记录'.repeat(50)+'.pdf',
+    fields:[{name:'City',type:'text' as const,value:'London'}]};
+  const copy = {...initialFile,id:'copy',name:'Copy.pdf',fields:[]};
+  const props = {clientId:'owner',initialFile,detailOnly:true,onFileOpen:vi.fn(),showError:vi.fn()};
+  api.fillPersonalAgentFile.mockResolvedValueOnce({file:copy});
+  const view=render(<PersonalAgentFiles {...props}/>);
+  await screen.findByTitle(initialFile.name);
+  expect(screen.getByRole('button',{name:'personalFilesDownload'})).toBeTruthy();
+  fireEvent.change(screen.getByDisplayValue('London'),{target:{value:'Tokyo'}});
+  view.rerender(<PersonalAgentFiles {...props}/>);
+  fireEvent.click(screen.getByText('personalFilesSaveCopy'));
+  await screen.findByTitle(copy.name);
+  expect(api.fillPersonalAgentFile).toHaveBeenCalledWith('owner','form',{City:'Tokyo'});
+  expect(props.onFileOpen.mock.calls).toEqual([[initialFile],[copy]]);
+  expect(api.readPersonalAgentFile.mock.calls).toEqual([['owner','form'],['owner','copy']]);
+  expect(api.readPersonalAgentFiles).not.toHaveBeenCalled();
+});
+
 it('reports a missing exact file to its task without trying another PDF', async () => {
   const props = taskFile();
   api.readPersonalAgentFiles.mockResolvedValueOnce({ files: [], total: 0 });

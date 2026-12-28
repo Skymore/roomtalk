@@ -149,7 +149,7 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
         : result.kind === 'document' ? result.filename.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase() : undefined;
       return <article key={result.id} className="space-y-2 rounded-lg bg-content2 px-3 py-2 [overflow-wrap:anywhere]" data-testid="personal-result-card">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div className="min-w-0 flex-1 basis-32">
+          <div className={`min-w-0 flex-1 ${result.kind === 'finance' ? 'basis-24' : 'basis-32'}`}>
             {result.kind !== 'finance' && <h3 className="text-base font-semibold">{result.title}</h3>}
             <p className="text-xs text-default-600" title={result.turnId}>
               {!inline && <>{t('personalResultSourceTurn', {turn: ordinals.get(result.turnId) ?? result.turnId})} · </>}

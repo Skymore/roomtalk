@@ -11,9 +11,11 @@ test('conversation mail tools keep upstream bounded summaries, full thread excer
   const context=new CodeAgentRoomContextService(rooms,{tokenSecret:'mail-context-test'}),evidence:unknown[][]=[];
   let current='thread-source', reconnect=false;
   rooms.readPersonalGoogleCredential=async()=>({connectionId:current});
-  const app=express();registerPersonalAgentGoogleContextRoutes(app,{
+  const imports:unknown[][]=[];
+  const app=express();app.use(express.json());registerPersonalAgentGoogleContextRoutes(app,{
     store:rooms,roomContext:context,
-    google:{mail:async()=>({mail}),thread:async()=>({mail,connectionId:current})} as any,
+    google:{mail:async()=>({mail}),thread:async()=>({mail,connectionId:current}),
+      importAttachment:async(...args:unknown[])=>{imports.push(args);return {file:{id:'original'}};}} as any,
     choices:{noteEvidence:async(...args:unknown[])=>{
       evidence.push(args);
       if(reconnect) current='replacement';
@@ -27,6 +29,11 @@ test('conversation mail tools keep upstream bounded summaries, full thread excer
   const read=await(await fetch(`${url}?operation=thread&id=thread`,{headers})).json() as any;
   assert.equal(read.connectionId,'thread-source');
   assert.equal(read.messages.length,20);assert.equal(read.messages[0].id,'message-5');assert.equal(read.messages.at(-1).id,'message-24');assert.equal(read.messages[0].body.length,12000);assert.equal(read.truncated,true);assert.deepEqual(evidence,[['owner','room','turn','mail','thread']]);
+  const attach=(expectedConnectionId?:unknown)=>fetch(url,{method:'PATCH',headers:{...headers,'content-type':'application/json'},
+    body:JSON.stringify({operation:'import-attachment',reference:'message:part:Form.pdf',expectedConnectionId})});
+  assert.equal((await attach(null)).status,422);
+  for(const grant of [undefined,read.connectionId])assert.deepEqual(await (await attach(grant)).json(),{file:{id:'original'}});
+  assert.deepEqual(imports,[undefined,read.connectionId].map(grant=>['owner','message:part:Form.pdf',{roomId:'room',turnId:'turn'},grant]));
   reconnect=true;
   const stale=await fetch(`${url}?operation=thread&id=thread`,{headers});
   assert.equal(stale.status,409);

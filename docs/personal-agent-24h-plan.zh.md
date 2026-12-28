@@ -140,3 +140,7 @@
 ### 12 月 28 日 11:58 · 等待邮件和日程时切换账号
 
 [记忆入口](https://github.com/Skymore/roomtalk/actions/runs/52368992256)和[文件结果](https://github.com/Skymore/roomtalk/actions/runs/52371298338)已一起上线。按[读取与附件验收](personal-agent-24h-spec.zh.md#pa-04-与-pa-07-等待邮件和日程时切换账号)分两步交付。先固定读操作的连接，分别验证服务、数据库、页面和对话入口。同步精简任务 PDF。再处理附件复用和导入事务。所有 Google 响应、文件和人物均为本地模拟。
+
+### 12 月 28 日 12:33 · 从邮件打开原附件
+
+[换号保护与任务 PDF](https://github.com/Skymore/roomtalk/actions/runs/52377188774)已上线。继续[附件与收支结果](personal-agent-24h-spec.zh.md#pa-04-与-pa-07-从邮件打开原附件)。服务端负责文件复用与回滚，客户端负责从邮件直达原件，独立复核用两条连接暂停下载、写入和提交，再交换执行顺序。同步整理同屏的收支结果。先在旧版本复现，再用同一份合成数据验收。下一项回到 PA-05 的跨端操作。

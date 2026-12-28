@@ -78,6 +78,20 @@ test('rechecks the grant after the last message cache write', async () => {
   assert.equal(state.requests[0].headers.get('authorization'), 'Bearer first');
 });
 
+test('distinguishes a revoked in-flight attachment read from a provider authentication error', async () => {
+  const { state, store, service } = fixture();
+  const reference = 'message:part:Form.pdf';
+  store.resolvePersonalGoogleAttachment = async () => 'missing';
+  store.readPersonalGoogleRecords = async () => [{
+    clientId: owner, kind: 'mail', id: message.id, connectionId: 'first',
+    data: { attachments: [reference] }, updatedAt: new Date().toISOString(),
+  }];
+  state.respond = () => Response.json({}, { status: 401 });
+  await assert.rejects(service.importAttachment(owner, reference), { status: 401 });
+  state.respond = () => { state.grant = 'second'; return Response.json({}, { status: 401 }); };
+  await assert.rejects(service.importAttachment(owner, reference), conflict);
+});
+
 test('returns the original message and preserves upstream errors for an unchanged grant', async () => {
   const { state, service } = fixture();
   assert.equal((await service.message(owner, message.id)).mail.id, message.id);

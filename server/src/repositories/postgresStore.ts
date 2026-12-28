@@ -13,7 +13,7 @@ import { AICost, CodeAgentQueueState, MediaAsset, Message, MessageMediaAsset, Pe
 import { getAIStreamFence, getAIStreamOwnerId, InterruptedStreamingMessageRecoveryOptions, withAIStreamRecoveryMetadata } from '../services/aiStreamRecovery';
 import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput, AccountMembershipChangeInput, AccountRole, ActiveTaskDispatchQueryOptions, AIStreamClaimResult, AIStreamOwnership, AITerminalTransitionResult, AssistantRunClaim, AssistantRunClaimOptions, AssistantRunClaimToken, AssistantRunProjectionResult, AssistantRunRecord, AssistantRunTerminalPayloadV1, AudioTranscriptionRecord, AudioTranscriptionUpdate, ClientAccount, ClientAuthTokenRecord, ClientPresenceEventInput, CodeAgentCheckpointBoundary, CodeAgentCheckpointRestoreCommitInput, CodeAgentCheckpointRestoreCommitResult, CodeAgentCheckpointRestorePlan, CodeAgentCheckpointRestoreStep, CodeAgentMessageMutationResult, CodeAgentQueueMessageUpdate, CodeAgentRoomLease, CodeAgentTurnClaim, CodeAgentTurnStartInput, CodeAgentTurnStartResult, CodeAgentTurnTerminalInput, CodeAgentTurnTerminalResult, CodeAgentWorkspaceCheckpointRecord, CodeAgentWorkspaceRevisionRecord, CreateGoogleAccountInput, CreatePasswordAccountInput, DEFAULT_ROOM_MESSAGE_PAGE_LIMIT, DisconnectGoogleAccountInput, DisconnectGoogleAccountResult, DurableRoomStore, GoogleAccountProfile, GrantAccountRoleInput, IdempotentMessageAppendResult, MediaHistoryPage, MediaHistoryPageOptions, MediaMessageAppendResult, MessageUpdateResult, OutboxClaimOptions, OutboxClaimToken, OutboxEventRecord, OutboxFailOptions, PendingMediaUpload, PushSubscriptionRecord, RoomAIUsageInput, RoomAIUsageSettlement, RoomEventCursorAheadError, RoomEventCursorExpiredError, RoomEventPageOptions, RoomEventPayloadInvalidError, RoomEventRetentionOptions, RoomEventTooLargeError, MessageContext, MessageHistoryCursor, RoomMessagePageOptions, RoomPaginationBoundaryExpiredError, RoomSandboxReplacement, RoomSettingsUpdate, SavePushSubscriptionInput, SetPasswordAccountCredentialsInput, TaskDispatchClaimOptions, TaskDispatchClaimToken, TaskDispatchMetrics, TaskDispatchRecord, UpdateAccountMembershipInput } from './store';
 import { POSTGRES_MIGRATIONS, POSTGRES_SCHEMA_SQL } from './postgresSchema';
-import { PersonalAgentGoalConflictError, PersonalAgentMemoryConflictError } from './store';
+import { PersonalAgentGoalConflictError, PersonalAgentMemoryConflictError, PersonalGoogleAttachment, PersonalGoogleAttachmentRollback } from './store';
 import { nextPersonalAgentGoalRunAt } from '../services/personalAgentSchedule';
 import { MediaObjectStorage } from '../services/mediaObjectStorage';
 import { getMediaThumbnailObjectKey } from '../services/mediaThumbnail';
@@ -1831,8 +1831,53 @@ export class PostgresStore implements DurableRoomStore {
     });
   }
 
-  async savePersonalAgentFile(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }): Promise<PersonalAgentFile | null> {
-    const result = await this.pool.query(`WITH saved AS (INSERT INTO personal_agent_files
+  async resolvePersonalGoogleAttachment(source: PersonalGoogleAttachment, candidate?: PersonalAgentFile): Promise<PersonalAgentFile | 'missing' | null> {
+    const { clientId, connectionId, reference, claim } = source;
+    const legacy = !reference.includes(':');
+    let adopting = false;
+    try {
+      return await this.transaction(async client => {
+        if (claim) {
+          const { room, latest } = await this.lockPersonalAgentRound(client, clientId, claim.roomId);
+          if (!room || room.personal_agent_task_control || latest?.id !== claim.turnId || latest.status !== 'running') return null;
+        }
+        // Serialize only the database work. The following statement gets a fresh
+        // snapshot after waiting for another importer or a grant replacement.
+        const grant = await client.query(`SELECT 1 FROM personal_google_credentials
+          WHERE client_id=$1 AND connection_id=$2 FOR UPDATE`, [clientId, connectionId]);
+        if (!grant.rowCount) return null;
+        if (claim && !(await client.query(`SELECT 1 FROM code_agent_room_leases
+          WHERE room_id=$1 AND turn_id=$2 AND expires_at>clock_timestamp() FOR SHARE`, [claim.roomId, claim.turnId])).rowCount) return null;
+        const mapped = await client.query(`SELECT file.* FROM personal_google_records attachment
+          JOIN personal_agent_files file ON file.client_id=attachment.client_id AND file.id=attachment.data->>'fileId'
+          WHERE attachment.client_id=$1 AND attachment.connection_id=$2 AND attachment.kind='attachment'
+            AND ${legacy ? 'file.id' : 'attachment.id'}=$3 LIMIT 1`, [clientId, connectionId, reference]);
+        if (mapped.rows.length) {
+          const file = this.mapPersonalAgentFile(mapped.rows[0]);
+          if (claim && !await this.linkPersonalAgentTaskFile(clientId, file.id, claim, client)) return null;
+          return file;
+        }
+        if (!candidate) return 'missing';
+        if (legacy || candidate.clientId !== clientId) return null;
+        const saved = await this.savePersonalAgentFile(candidate, claim, client);
+        if (!saved) return null;
+        await client.query(`INSERT INTO personal_google_records(client_id,kind,id,connection_id,data)
+          VALUES($1,'attachment',$2,$3,jsonb_build_object('fileId',$4::text))
+          ON CONFLICT(client_id,kind,id) DO UPDATE SET connection_id=EXCLUDED.connection_id,
+            data=EXCLUDED.data, updated_at=clock_timestamp()`, [clientId, reference, connectionId, saved.id]);
+        adopting = true;
+        return saved;
+      });
+    } catch (error) {
+      // Once COMMIT may have been sent, losing its acknowledgement does not
+      // establish a rollback. Keep the object until the outcome is known.
+      if (candidate && !adopting) throw new PersonalGoogleAttachmentRollback(error);
+      throw error;
+    }
+  }
+
+  async savePersonalAgentFile(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }, db: PostgresQueryable = this.pool): Promise<PersonalAgentFile | null> {
+    const result = await db.query(`WITH saved AS (INSERT INTO personal_agent_files
       (id,client_id,name,byte_size,page_count,fields,object_key,source,parent_id)
       SELECT $1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9
       WHERE ($9::text IS NULL OR EXISTS(SELECT 1 FROM personal_agent_files WHERE id=$9 AND client_id=$2))
@@ -1850,8 +1895,8 @@ export class PostgresStore implements DurableRoomStore {
       fields: row.fields,objectKey: row.object_key,source: row.source,parentId: row.parent_id || undefined,createdAt: toIsoString(row.created_at) };
   }
 
-  async linkPersonalAgentTaskFile(clientId:string,fileId:string,claim:{roomId:string;turnId:string}):Promise<boolean>{
-    const saved=await this.pool.query(`INSERT INTO personal_agent_task_files(room_id,file_id,turn_id)
+  async linkPersonalAgentTaskFile(clientId:string,fileId:string,claim:{roomId:string;turnId:string},db:PostgresQueryable = this.pool):Promise<boolean>{
+    const saved=await db.query(`INSERT INTO personal_agent_task_files(room_id,file_id,turn_id)
       SELECT room.id,file.id,turn.id FROM rooms room
       JOIN room_agent_turns turn ON turn.room_id=room.id AND turn.id=$4
       JOIN code_agent_room_leases lease ON lease.room_id=room.id AND lease.turn_id=turn.id

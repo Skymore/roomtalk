@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { before,after,describe,it,type TestContext } from 'node:test';
+import { PDFDocument } from 'pdf-lib';
 import { createPostgresPool } from './postgresPool';
 import { PostgresStore,PostgresPool } from './postgresStore';
 import { PersonalAgentGoogleAuth, PersonalGoogleError } from '../services/personalAgentGoogleAuth';
 import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalAgentFileService } from '../services/personalAgentFiles';
+import type { MediaObjectStorage } from '../services/mediaObjectStorage';
 import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
 const url = isolatedPostgresTestUrl();
@@ -652,5 +654,124 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     assert.deepEqual(await service.action(owner, action.id), result);
     await service.decide(owner, action.id, result.action.updatedAt, 'approve');
     assert.equal(requests.slice(before).filter(request => request.method === 'POST').length, 1);
+  });
+
+  async function attachmentFixture(onPut?: () => Promise<unknown>, database = store) {
+    await connect();
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    const body = Buffer.from(await pdf.save());
+    const objects = new Set<string>(), id = randomUUID(), reference = `${id}:part:Form.pdf`;
+    const storage = {
+      async putMediaObject({objectKey}) { objects.add(objectKey); await onPut?.(); },
+      async deleteMediaObject(key) { objects.delete(key); },
+    } as MediaObjectStorage;
+    const library = new PersonalAgentFileService(database as any, storage, logger as any);
+    let downloads = 0;
+    const google = new PersonalAgentGoogleService(database as any, auth, library, async input => {
+      if (String(input).includes('/attachments/part')) {
+        downloads++;
+        return Response.json({data:body.toString('base64url')});
+      }
+      return Response.json({id, messages:[{id,threadId:id,payload:{filename:'Form.pdf',body:{attachmentId:'part'}}}]});
+    });
+    const { connectionId } = await google.thread(owner, id);
+    return { google, id, reference, objects, connectionId, downloads: () => downloads };
+  }
+
+  it('uses the same original for concurrent task imports and keeps Gmail references stable', {timeout:10000}, async () => {
+    const a = await runningSource(), b = await runningSource();
+    let resume!: () => void, puts = 0;
+    const both = new Promise<void>(resolve => { resume = resolve; });
+    const { google, id, reference, objects, downloads } = await attachmentFixture(async () => {
+      if (++puts === 2) resume();
+      await both;
+    });
+    const before = (await store.readPersonalAgentFiles(owner)).total;
+    const [first, second] = await Promise.all([a,b].map(task => google.importAttachment(owner, reference, task.source)));
+    assert.deepEqual(first, second);
+    assert.equal('objectKey' in first.file, false);
+    assert.equal((await store.readPersonalAgentFiles(owner)).total, before + 1);
+    for (const task of [a,b]) {
+      const linked = await store.readPersonalAgentFiles(owner, {roomId:task.room.id});
+      assert.deepEqual(linked.files.map(file => file.id), [first.file.id]);
+      assert.deepEqual([...objects], [linked.files[0].objectKey]);
+    }
+    assert.deepEqual((await google.message(owner, id)).mail.attachments, [reference]);
+    await pool.query(`INSERT INTO personal_google_records(client_id,kind,id,connection_id,data)
+      SELECT $1,'attachment','other-'||n,connection_id,'{}' FROM personal_google_credentials,generate_series(1,501) n WHERE client_id=$1`,[owner]);
+    assert.deepEqual(await google.importAttachment(owner, first.file.id, a.source), first);
+    assert.deepEqual(await google.importAttachment(owner, reference), first);
+    await a.finish('complete'); await b.finish('complete');
+    await assert.rejects(google.importAttachment(owner, first.file.id, b.source), conflict);
+    assert.equal(downloads(), 2);
+  });
+
+  it('imports the same Gmail reference under a different account without reusing or deleting the old PDF', async () => {
+    const { google, id, reference, objects, downloads } = await attachmentFixture();
+    const first = await google.importAttachment(owner, reference);
+    onRequest = async request => request.url.endsWith('/profile')
+      ? Response.json({emailAddress:'replacement@example.org'}) : defaultRequest(request);
+    try { await connect(); } finally { onRequest = defaultRequest; }
+    await assert.rejects(google.importAttachment(owner, first.file.id), {status:404});
+    await assert.rejects(google.importAttachment(owner, reference), {status:404});
+    const current = await google.thread(owner, id);
+    assert.equal(current.account, 'replacement@example.org');
+    const next = await google.importAttachment(owner, reference, undefined, current.connectionId);
+    assert.notEqual(next.file.id, first.file.id);
+    assert.deepEqual(await google.importAttachment(owner, reference), next);
+    assert.equal(downloads(), 2);
+    assert.equal(objects.size, 2);
+  });
+
+  it('rejects a changed grant before downloading and after uploading, including same-email reconnects', async () => {
+    const {google,reference,objects,connectionId,downloads} = await attachmentFixture(connect);
+    await assert.rejects(google.importAttachment(owner, reference, undefined, 'stale'), conflict);
+    assert.equal(downloads(), 0);
+    await assert.rejects(google.importAttachment(owner, reference, undefined, connectionId), {statusCode:409});
+    assert.equal(objects.size, 0);
+    assert.equal((await store.readPersonalGoogleRecords(owner, 'attachment', reference)).length, 0);
+  });
+
+  it('rolls back the file and task link if recording the Gmail mapping fails', async () => {
+    const { google, reference, objects } = await attachmentFixture();
+    const task = await runningSource(), before = (await store.readPersonalAgentFiles(owner)).total;
+    await pool.query("ALTER TABLE personal_google_records ADD CONSTRAINT fail_mapping CHECK (kind <> 'attachment') NOT VALID");
+    try {
+      await assert.rejects(google.importAttachment(owner, reference, task.source), /fail_mapping/);
+    } finally {
+      await pool.query('ALTER TABLE personal_google_records DROP CONSTRAINT fail_mapping');
+    }
+    assert.equal((await store.readPersonalAgentFiles(owner)).total, before);
+    assert.equal((await store.readPersonalAgentFiles(owner, {roomId:task.room.id})).total, 0);
+    assert.equal(objects.size, 0);
+    await task.finish('complete');
+  });
+
+  it('preserves a committed PDF after an unconfirmed attachment commit and reuses it on retry', async () => {
+    let loseReply = false;
+    const interrupted = new PostgresStore({
+      query: pool.query.bind(pool),
+      async connect() {
+        const client = await pool.connect();
+        return {
+          release: () => client.release(),
+          async query<T>(sql: string, params?: unknown[]) {
+            const result = await client.query<T>(sql, params);
+            if (sql === 'COMMIT' && loseReply) {
+              loseReply = false;
+              throw Error('Commit acknowledgement lost');
+            }
+            return result;
+          },
+        };
+      },
+    }, logger as any);
+    const { google, reference, objects, downloads } = await attachmentFixture(async () => { loseReply = true; }, interrupted);
+    await assert.rejects(google.importAttachment(owner, reference), /acknowledgement lost/);
+    const { file } = await google.importAttachment(owner, reference);
+    const original = await store.readPersonalAgentFiles(owner, {id:file.id});
+    assert.deepEqual([...objects], [original.files[0].objectKey]);
+    assert.equal(downloads(), 1);
   });
 });

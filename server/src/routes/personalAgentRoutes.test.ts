@@ -111,6 +111,23 @@ describe('personal agent API', () => {
     assert.deepEqual(grants, ['old', 'current', undefined, 'old', 'current', undefined]);
   });
 
+  it('binds attachment imports to the exact displayed grant while accepting legacy callers', async () => {
+    const google = { importAttachment: async (_owner: string, _ref: string, _claim: unknown, expected?: string) => {
+      if (expected !== undefined && expected !== 'current') throw new PersonalGoogleError('Changed grant', 409);
+      return {file:{id:'original'}};
+    }} as PersonalAgentGoogleService;
+    const { request } = await startServer({ google });
+    const post = (expectedConnectionId?: unknown) => request('/api/personal-agent/mail/attachments','owner','POST',
+      {reference:'mail:part:Form.pdf', expectedConnectionId});
+    for (const invalid of [null, '', ['current']]) assert.equal((await post(invalid)).status, 400);
+    for (const old of ['stale', ' current ']) assert.equal((await post(old)).status, 409);
+    for (const grant of ['current', undefined]) {
+      const reply = await post(grant);
+      assert.equal(reply.status, 201);
+      assert.deepEqual(await reply.json(), {file:{id:'original'}});
+    }
+  });
+
   it('requires the displayed Google grant and wakes tasks only on committed connection changes', async () => {
     let wakes = 0;
     const attempts: string[] = [];

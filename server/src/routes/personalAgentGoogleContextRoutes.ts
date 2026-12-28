@@ -52,7 +52,13 @@ export function registerPersonalAgentGoogleContextRoutes(app: Express,options: {
         case 'actions': output = await google.actions(clientId); break;
         case 'save-draft': if (!write) throw new RangeError('Use a write operation'); output = await google.saveDraft(clientId,input.data); break;
         case 'propose': if (!write) throw new RangeError('Use a write operation'); output = await google.propose(clientId,input.data,{roomId:claims.roomId,turnId:claims.turnId}); break;
-        case 'import-attachment': if (!write) throw new RangeError('Use a write operation'); output = await google.importAttachment(clientId,z.string().parse(input.reference),{roomId:claims.roomId,turnId:claims.turnId}); break;
+        case 'import-attachment': {
+          if (!write) throw new RangeError('Use a write operation');
+          const expected = z.string().min(1).max(100).optional().parse(input.expectedConnectionId);
+          output = await google.importAttachment(clientId, z.string().min(1).parse(input.reference),
+            {roomId:claims.roomId,turnId:claims.turnId}, expected);
+          break;
+        }
         default: throw new RangeError('Unknown Google operation');
       }
       return res.json(output);

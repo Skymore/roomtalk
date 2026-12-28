@@ -18,6 +18,13 @@ export class PersonalAgentIdeaConflictError extends Error {}
 export class PersonalAgentMemoryConflictError extends Error {
   constructor(message: string, readonly existingMemory?: PersonalAgentMemory) { super(message); }
 }
+export interface PersonalGoogleAttachment {
+  clientId: string; connectionId: string; reference: string;
+  claim?: { roomId: string; turnId: string };
+}
+export class PersonalGoogleAttachmentRollback extends Error {
+  constructor(readonly reason: unknown) { super('Google attachment was not saved'); }
+}
 
 export type ClientPresenceEventAction = 'online' | 'offline';
 
@@ -852,6 +859,8 @@ export interface DurableRoomStore {
   readPersonalAgentInputRequests?(clientId: string, roomId: string): Promise<PersonalAgentRoundInput[]>;
   answerPersonalAgentInputRequest?(clientId: string, id: string, answer: NonNullable<PersonalAgentInputRequest['answer']>, continuation: Message): Promise<{ request: PersonalAgentInputRequest; outcome: PersonalAgentRoundResult; changed: boolean } | null>;
   savePersonalAgentFile?(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }): Promise<PersonalAgentFile | null>;
+  // 'missing' permits a first download. A null result rejects a stale connection or turn.
+  resolvePersonalGoogleAttachment?(source: PersonalGoogleAttachment, candidate?: PersonalAgentFile): Promise<PersonalAgentFile | 'missing' | null>;
   linkPersonalAgentTaskFile?(clientId:string,fileId:string,claim:{roomId:string;turnId:string}):Promise<boolean>;
   readPersonalAgentFiles?(clientId: string, options?: { id?: string; roomId?:string; limit?: number; offset?: number }): Promise<{ files: PersonalAgentFile[]; total: number }>;
   savePersonalAgentResult?(result: PersonalAgentResult): Promise<PersonalAgentResult | null>;
@@ -1202,6 +1211,10 @@ export class CompositeRoomStore implements RoomStore {
   savePersonalAgentFile(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }) {
     if (!this.durableStore.savePersonalAgentFile) throw new Error('Personal files require PostgreSQL');
     return this.durableStore.savePersonalAgentFile(file, claim);
+  }
+
+  resolvePersonalGoogleAttachment(source: PersonalGoogleAttachment, candidate?: PersonalAgentFile) {
+    return this.durableStore.resolvePersonalGoogleAttachment!(source, candidate);
   }
 
   linkPersonalAgentTaskFile(clientId:string,fileId:string,claim:{roomId:string;turnId:string}){

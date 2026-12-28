@@ -211,6 +211,35 @@ describe('result refresh and authenticated files', () => {
     expect(screen.getByRole('alert').textContent).toContain('Unavailable');
   });
 
+  it('shows the original unit once and keeps signed amounts and the 100-row limit in the breakdown', async () => {
+    const transactions = Array.from({length:101}, (_,i) => ({
+      id:String(i), description:`Purchase ${i}`, date:'2026-10-01', category:'Food', amount:i ? 10 : -15,
+    }));
+    const data = { income:15, spending:1000, saved:-985, transactions,
+      categories:[{name:'Food',amount:1000}], period:{from:'2026-10-01',to:'2026-10-01'} };
+    api.readPersonalAgentResults.mockResolvedValue({ results:[{...result,kind:'finance',data}], total:1 });
+    render(<PersonalAgentResults clientId="owner" turn={turn} canInteract />);
+    const summary = await screen.findByRole('button',{name:'personalResultKind_finance'});
+    expect(summary.getAttribute('aria-expanded')).toBe('false');
+    expect(summary.textContent?.match(/personalFinanceCurrency/g)).toHaveLength(1);
+    expect(screen.getByText('-985.00')).toBeTruthy();
+    expect(screen.getByText('2026-10-01')).toBeTruthy();
+    fireEvent.click(summary);
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    const show = screen.getByRole('button',{name:'personalFinanceTransactions'});
+    expect(show.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(show);
+    await screen.findByText('Purchase 99');
+    expect(show.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByText('Purchase 100')).toBeNull();
+    expect(screen.getByText('personalFinanceFirst100')).toBeTruthy();
+    expect(screen.getByText('personalFinanceConvention')).toBeTruthy();
+    expect(screen.getByText('-15.00')).toBeTruthy();
+    fireEvent.click(summary);
+    expect(screen.queryByText('Purchase 99')).toBeNull();
+    expect(summary.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it.each([
     ['csv', 'finance', 'text/csv'],
     ['json', 'comparison', 'application/json'],

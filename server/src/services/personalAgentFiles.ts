@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '../logger';
-import { RoomStore } from '../repositories/store';
+import { PersonalGoogleAttachmentRollback, RoomStore } from '../repositories/store';
 import { PersonalAgentFile } from '../types';
 import { MediaObjectStorage } from './mediaObjectStorage';
 import { inspectPdf, fillPdf } from './personalAgentPdf';
@@ -37,22 +37,35 @@ export class PersonalAgentFileService {
     return { file: personalFileMetadata(file),body: object.body };
   }
 
-  async import(clientId: string, name: string, bytes: Buffer, source = 'Imported by you', parentId?: string, claim?: { roomId: string; turnId: string }) {
+  async import(clientId: string, name: string, bytes: Buffer, source = 'Imported by you', parentId?: string,
+    claim?: { roomId: string; turnId: string }, attachment?: { reference: string; connectionId: string }) {
     if (typeof name !== 'string' || !name.trim()) throw new RangeError('Provide a filename');
     const safeName = name.split(/[\\/]/).at(-1)!.replace(/[\x00-\x1f\x7f]/g,'').slice(0,180) || 'document.pdf';
     const metadata = await inspectPdf(bytes);
     const id = randomUUID();
     const file: PersonalAgentFile = { ...metadata,id,clientId,name: safeName,byteSize: bytes.length,
       objectKey: `personal-agent-files/${clientId}/${id}`,source,parentId,createdAt: new Date().toISOString() };
-    await this.storage.putMediaObject({ objectKey: file.objectKey,body: bytes,mimeType: 'application/pdf',byteSize: bytes.length });
+    let discard = true;
     try {
-      const saved = await this.store.savePersonalAgentFile!(file,claim);
-      if (!saved) throw new PersonalAgentFileError('This file source or agent turn is no longer available',409);
+      await this.storage.putMediaObject({ objectKey: file.objectKey,body: bytes,mimeType: 'application/pdf',byteSize: bytes.length });
+      // A lost commit acknowledgement may still mean this object is in use.
+      // Only a definite rollback, rejection or different winner permits removal.
+      discard = !attachment;
+      const saved = attachment
+        ? await this.store.resolvePersonalGoogleAttachment!({ clientId, claim, ...attachment }, file)
+        : await this.store.savePersonalAgentFile!(file,claim);
+      discard = !saved || saved === 'missing' || saved.id !== id;
+      if (!saved || saved === 'missing') throw new PersonalAgentFileError('This file source or agent turn is no longer available',409);
       return { file: personalFileMetadata(saved) };
     } catch (error) {
-      try { await this.storage.deleteMediaObject!(file.objectKey); }
-      catch (cleanupError) { this.logger.error('Failed to remove an unsaved personal file', { error: cleanupError,fileId: id }); }
-      throw error;
+      if (!(error instanceof PersonalGoogleAttachmentRollback)) throw error;
+      discard = true;
+      throw error.reason;
+    } finally {
+      if (discard) {
+        try { await this.storage.deleteMediaObject!(file.objectKey); }
+        catch (cleanupError) { this.logger.error('Failed to remove an unsaved personal file', { error: cleanupError,fileId: id }); }
+      }
     }
   }
 

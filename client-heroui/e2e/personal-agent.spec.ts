@@ -1296,6 +1296,60 @@ test('reopens the inbox after a stale thread read without using the replacement 
   await expect(row).toHaveCount(0);
 });
 
+test('opens the exact mail attachment outside the first 50 files and returns to the thread',async({page,request})=>{
+  await page.setViewportSize({width:320,height:640});
+  const headers=await signInToPersonalAgent(page);
+  const {PDFDocument}=createRequire(new URL('../../server/package.json',import.meta.url))('pdf-lib') as typeof import('pdf-lib');
+  const pdf=await PDFDocument.create();
+  pdf.addPage().drawText('Original attachment');
+  const bytes=Buffer.from(await pdf.save());
+  const uploaded=await request.post(`${serverURL}/api/personal-agent/files?name=Trip%20receipt.pdf`,{
+    headers:{...headers,'content-type':'application/pdf'},data:bytes,
+  });
+  expect(uploaded.status()).toBe(201);
+  const {file}=await uploaded.json();
+  const root='**/api/personal-agent',connection={account:'owner@example.org',connectionId:'source'};
+  const reference='message:attachment:Trip%20receipt.pdf';
+  const mail={id:'message',threadId:'thread',from:'sender@example.org',sender:'Riley',to:[connection.account],
+    subject:'Trip receipts',body:'The original receipt.',date:'2026-12-28T11:00:00Z',unread:false,label:'Inbox',attachments:[reference]};
+  await page.route(root+'/google',route=>route.fulfill({json:{...connection,configured:true,connected:true}}));
+  await page.route(root+'/mail',route=>route.fulfill({json:{...connection,mail:[mail]}}));
+  await page.route(root+'/mail/threads/thread?expectedConnectionId=source',route=>route.fulfill({json:{...connection,mail:[mail]}}));
+  const otherFiles=Array.from({length:50},()=>({...file,id:randomUUID()}));
+  await page.route(root+'/files?*',route=>route.fulfill({json:{files:otherFiles,total:51}}));
+  const imports:unknown[]=[],reads:string[]=[];
+  await page.route(root+'/mail/attachments',route=>{
+    imports.push(route.request().postDataJSON());
+    if (imports.length===1) return route.fulfill({status:503,json:{error:'Attachment temporarily unavailable'}});
+    if (imports.length>2) return route.fulfill({status:409,json:{error:'Stale connection'}});
+    return route.fulfill({status:201,json:{file}});
+  });
+  page.on('request',req=>{
+    const path=new URL(req.url()).pathname;
+    if (path.startsWith('/api/personal-agent/files/') && path.endsWith('/content')) reads.push(path);
+  });
+  await page.getByRole('button',{name:'Apps',exact:true}).click();
+  await page.getByRole('button',{name:'Gmail',exact:true}).click();
+  await page.getByRole('button').filter({hasText:mail.subject}).click();
+  const attachment=page.getByRole('button',{name:file.name,exact:true});
+  await expect(attachment).toBeVisible();
+  expect((await attachment.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await attachment.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Attachment temporarily unavailable');
+  await page.getByRole('button',{name:'Retry',exact:true}).click();
+  await expect(page.getByTitle(file.name)).toBeVisible();
+  expect(reads).toEqual([`/api/personal-agent/files/${file.id}/content`]);
+  const download=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Open / download',exact:true}).click();
+  expect(readFileSync((await (await download).path())!)).toEqual(bytes);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog',{name:mail.subject}).getByText(mail.body,{exact:true})).toBeVisible();
+  await attachment.click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText(/Google connection changed/);
+  expect(imports).toEqual(Array(3).fill({clientId:headers['X-Client-Id'],reference,expectedConnectionId:'source'}));
+  expect(reads).toHaveLength(1);
+});
+
 test('resumes a persisted PDF input request and replays a real computed finance result',async({page,context,request})=>{
   test.setTimeout(120000);
   const {createRequire} = await import('node:module');
@@ -1353,15 +1407,26 @@ test('resumes a persisted PDF input request and replays a real computed finance 
   await expect(page.getByTitle('verified-form.pdf')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTitle('verified-form.pdf')).toHaveCount(0);
-  const financeCard=page.getByTestId('personal-result-card').filter({has:page.getByTestId('personal-finance-result')});
+  const financeCard=page.getByRole('dialog').last().getByTestId('personal-result-card').filter({has:page.getByTestId('personal-finance-result')});
   const download=page.waitForEvent('download');
   await financeCard.getByRole('button',{name:'Download',exact:true}).click();
   const original=await download;
   expect(original.suggestedFilename()).toBe('spending.csv');
   expect(readFileSync((await original.path())!,'utf8')).toBe(csv);
-  await page.getByTestId('personal-finance-result').getByRole('button',{name:/Read from your imported transactions/}).click();
+  const summary=financeCard.getByRole('button',{name:'Income and spending',exact:true});
+  await expect(summary).toHaveAttribute('aria-expanded','false');
+  await expect(summary).toContainText('3 transactions');
+  await expect(summary).toContainText('No currency conversion');
+  await expect(summary).toContainText('1,895.00');
+  await summary.press('Enter');
+  await expect(summary).toHaveAttribute('aria-expanded','true');
   await expect(page.getByText('Where your money went',{exact:true})).toBeVisible();
-  await expect(page.getByRole('dialog').last()).toContainText('105.00');
+  await expect(financeCard).toContainText('105.00');
+  const transactions=financeCard.getByRole('button',{name:'View transactions',exact:true});
+  await transactions.click();
+  await expect(financeCard).toContainText('-2,000.00');
+  await financeCard.getByRole('button',{name:'Hide transactions',exact:true}).click();
+  await expect(transactions).toHaveAttribute('aria-expanded','false');
   await page.getByLabel('Turn this into a savings goal',{exact:true}).fill('Actual spending review');
   await page.getByRole('button',{name:'Create savings goal',exact:true}).click();
   await expect(page.getByText('Your savings goal is saved in Goals.',{exact:true})).toBeVisible();
