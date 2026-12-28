@@ -9,6 +9,7 @@ import { registerPersonalAgentGoogleContextRoutes } from '../routes/personalAgen
 import { registerPersonalAgentRoutes } from '../routes/personalAgentRoutes';
 import { registerPersonalAgentTaskContextRoutes } from '../routes/personalAgentTaskContextRoutes';
 import { CodeAgentRoomContextService } from '../services/codeAgentRoomContext';
+import type { MediaObjectStorage } from '../services/mediaObjectStorage';
 import { PersonalAgentFileService } from '../services/personalAgentFiles';
 import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalAgentGoogleAuth } from '../services/personalAgentGoogleAuth';
@@ -68,6 +69,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     const app = express();
     app.use(express.json());
     registerPersonalAgentRoutes(app, { store, logger, tasks, google, notifications,
+      files: new PersonalAgentFileService(store, {} as MediaObjectStorage, logger),
       getClientId: req => req.header('x-client-auth-token') || null, authorizeClientRequest: async () => true });
     registerPersonalAgentTaskContextRoutes(app, { store, logger, tasks, roomContext: context });
     registerPersonalAgentGoogleContextRoutes(app, { store, logger, google, roomContext: context });
@@ -81,6 +83,61 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     await pool!.query('DELETE FROM rooms WHERE creator_id=ANY($1::text[])', [[owner, other]]);
     await pool!.query('DELETE FROM accounts WHERE id=ANY($1::text[])', [[owner, other]]);
     await pool!.end?.();
+  });
+
+  it('pages linked files after the first hundred without mixing in the rest of the account', async () => {
+    const task = await store.createPersonalAgentThread(owner, 'Files in this task');
+    const turnId = randomUUID(), startedAt = new Date().toISOString();
+    await store.upsertRoomAgentTurn({id:turnId, roomId:task.id, status:'running', startedAt,
+      updatedAt:startedAt, backend:'codex-app-server',assistantName:'Agent'});
+    const lease = await database.acquireCodeAgentRoomLease(task.id,turnId,'linked-files',startedAt,60000);
+    assert.ok(lease);
+    const linked: string[] = [];
+    const pdfQuestion = randomUUID(), plainQuestion = randomUUID();
+    try {
+      for (let n = 0; n < 102; n++) {
+        const id = randomUUID();
+        const file = await database.savePersonalAgentFile({
+          id, clientId:owner, name:`document-${n}.pdf`, fields:[], byteSize:345, pageCount:1,
+          objectKey:`private/${id}`, source:'fixture', createdAt:startedAt,
+        }, n < 101 ? {roomId:task.id,turnId} : undefined);
+        assert.ok(file);
+        if (n < 101) linked.push(id);
+      }
+      // Force ties and an older last row to exercise both ordering columns.
+      linked.sort();
+      linked.unshift(linked.pop()!);
+      await pool!.query(`UPDATE personal_agent_files SET created_at = CASE WHEN id=$1 THEN '2026-01-02'::timestamptz
+        ELSE '2026-01-01'::timestamptz END WHERE id=ANY($2::text[])`,[linked[0],linked]);
+      const question = {clientId:owner,roomId:task.id,turnId,question:'Confirm?',fields:[],createdAt:startedAt};
+      assert.ok(await database.savePersonalAgentInputRequest({...question,id:pdfQuestion,fileId:linked[100]}));
+      assert.ok(await database.savePersonalAgentInputRequest({...question,id:plainQuestion}));
+    } finally {
+      await database.releaseCodeAgentRoomLease(task.id,turnId,'linked-files',lease.fence);
+    }
+    const detail = await (await request('tasks/' + task.id)).json();
+    assert.equal(detail.files.length,100);
+    assert.equal(detail.fileTotal,101);
+    const endpoint = `files?roomId=${task.id}`;
+    const response = await request(endpoint + '&offset=100&limit=50');
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'private, no-store');
+    const next = await response.json();
+    assert.equal(next.total,101);
+    assert.equal(next.files.length,1);
+    assert.deepEqual([...detail.files,...next.files].map(file=>file.id),linked);
+    assert.equal('objectKey' in next.files[0],false);
+    assert.equal('clientId' in next.files[0],false);
+    assert.equal((await (await request('files?roomId=' + roomId)).json()).total,0);
+    assert.equal((await request(endpoint,other)).status,404);
+    assert.equal((await request('files?roomId=missing')).status,404);
+    assert.equal((await request('files?roomId=')).status,400);
+    const selected = await (await request(`tasks/${task.id}?requestId=${pdfQuestion}`)).json();
+    assert.equal(selected.fileTotal,1);
+    assert.deepEqual(selected.files,next.files);
+    const plain = await (await request(`tasks/${task.id}?requestId=${plainQuestion}`)).json();
+    assert.equal(plain.fileTotal,0);
+    assert.deepEqual(plain.files,[]);
   });
 
   it('locates only an owned notification and room without marking it read or pushing again', async () => {

@@ -1,9 +1,11 @@
 import type {Message} from './types';
 import type {PersonalMail} from './personalAgent';
+import {z} from 'openmuse-zod';
 export type PersonalWorkspaceTarget='mail'|'goals'|'memory'|'activity';
-export type PersonalWorkspaceOpener=(tab:PersonalWorkspaceTarget,mail?:PersonalMail)=>void;
+export type PersonalWorkspaceOpener=(tab:PersonalWorkspaceTarget,detail?:PersonalMail|string)=>void;
 export type PersonalInlineKind='mail-search'|'mail-thread'|'search'|'goal'|'memory'|'status';
-export interface PersonalInlineStep {id:string;kind:PersonalInlineKind;loading:boolean;result:unknown;savedToFile?:boolean}
+export interface PersonalInlineStep {id:string;kind:PersonalInlineKind;loading:boolean;result:unknown;savedToFile?:boolean;memoryId?:string}
+const savedMemory = z.object({success:z.literal(true),tool:z.literal('PersonalMemory'),memory:z.object({id:z.string().trim().min(1).max(100)})});
 const sourceKinds:Record<string,PersonalInlineKind>={search_mail:'mail-search',read_mail_thread:'mail-thread',search_web:'search',create_goal:'goal',remember_fact:'memory',agent_status:'status'};
 export function personalToolReceipt(message:Message):unknown {
   // Full durable output is necessary: the workspace preview can stop before the JSON receipt.
@@ -30,6 +32,10 @@ export function readPersonalInlineSteps(messages:Message[]):PersonalInlineStep[]
     if(!kind)return [];
     const result=call.toolCallId?results.get(call.toolCallId):undefined;
     const savedToFile=kind==='search' && typeof command==='string' && /--json\s*>{1,2}\s*\S/.test(command) && result?.exitCode===0 && !result.isError && !result.content.trim();
-    return [{id:call.id,kind,loading:!result,result:result?personalToolReceipt(result):null,savedToFile}];
+    const receipt = result ? personalToolReceipt(result) : null;
+    const saved = kind === 'memory' && typeof command === 'string' && /\broomtalk\s+memory\s+(save|merge)\b/.test(command)
+      && result && !result.isError && !result.exitCode && savedMemory.safeParse(receipt);
+    return [{id:call.id,kind,loading:!result,result:receipt,savedToFile,
+      ...(saved && saved.success ? {memoryId:saved.data.memory.id} : {})}];
   });
 }

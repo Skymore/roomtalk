@@ -15,68 +15,142 @@ const privateWebPreview = (html: string) => {
   return `${policy.outerHTML}${html}`;
 };
 
-export const PersonalAgentResults: React.FC<{ clientId: string; turn: RoomAgentTurn; canInteract: boolean }> = ({ clientId, turn, canInteract }) => {
+type ResultScope = { roomId: string; turns: RoomAgentTurn[]; turnId?: string };
+type ResultProps = { clientId: string; canInteract: boolean } & (ResultScope | { turn: RoomAgentTurn });
+
+export function PersonalAgentResults(props: ResultProps) {
+  if (!props.canInteract) return null;
+  const { clientId } = props;
+  const scope = 'turn' in props ? { roomId: props.turn.roomId, turnId: props.turn.id, turns: [props.turn] } : props;
+  const { roomId, turns, turnId } = scope;
+  const current = turnId === undefined ? turns.at(-1) : turns.find(turn => turn.id === turnId);
+  if (!current || current.roomId !== roomId) return null;
+  return <ResultList key={JSON.stringify([clientId, roomId, turnId])} clientId={clientId} current={current}
+    roomId={roomId} turns={turns} turnId={turnId} inline={'turn' in props}/>;
+}
+
+function ResultList({ clientId, current, roomId, turns, turnId, inline }: ResultScope & {
+  clientId: string; current: RoomAgentTurn; inline: boolean;
+}) {
   const { t } = useTranslation();
   const [results, setResults] = React.useState<PersonalAgentResult[]>([]);
   const [total, setTotal] = React.useState(0);
-  const [error, setError] = React.useState('');
+  const [error, setError] = React.useState<string>();
+  const [revoked, setRevoked] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
   const [busy, setBusy] = React.useState('');
   const [copied, setCopied] = React.useState(false);
   const [preview, setPreview] = React.useState<{ result: PersonalAgentResult; text?: string; url?: string }>();
-  const mounted = React.useRef(true);
-  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  React.useEffect(() => () => { if (preview?.url) URL.revokeObjectURL(preview.url); }, [preview]);
-  React.useEffect(() => {
-    let live = true;
-    setResults([]); setTotal(0); setError(''); setPreview(undefined);
-    if (!canInteract) return;
-    const load = async () => {
+  const [account] = React.useState(() => localStorage.getItem('clientId'));
+  const revision = React.useRef(0);
+  const queue = React.useRef(Promise.resolve());
+  const urls = React.useRef(new Set<string>());
+  const release = React.useCallback((url: string) => {
+    if (urls.current.delete(url)) URL.revokeObjectURL(url);
+  }, []);
+  const invalidate = React.useCallback(() => {
+    revision.current++;
+    urls.current.forEach(release);
+  }, [release]);
+  React.useLayoutEffect(() => invalidate, [invalidate]);
+  React.useEffect(() => () => { if (preview?.url) release(preview.url); }, [preview, release]);
+
+  const fail = React.useCallback((failure: unknown) => {
+    if ([401,403,404].includes((failure as {status?:number})?.status ?? 0)) {
+      invalidate();
+      setRevoked(true); setPreview(undefined); setResults([]); setTotal(0); setBusy('');
+    }
+    setError(failure instanceof Error ? failure.message : '');
+  }, [invalidate]);
+  const active = React.useCallback((version: number) => {
+    if (revision.current !== version) return false;
+    if (localStorage.getItem('clientId') === account) return true;
+    fail({status:401});
+    return false;
+  }, [account, fail]);
+
+  // Serialize refreshes and pagination so a slow first page cannot undo "more".
+  const load = React.useCallback((offset = 0) => {
+    const version = revision.current;
+    if (offset) setBusy('more');
+    queue.current = queue.current.then(async () => {
+      if (!active(version)) return;
       try {
-        const found = await readPersonalAgentResults(clientId, turn.roomId, turn.id);
-        if (live) { setResults(found.results); setTotal(found.total); setError(''); }
-      } catch (failure) { if (live) setError(failure instanceof Error ? failure.message : t('personalAgentLoadFailed')); }
+        const found = offset
+          ? await readPersonalAgentResults(clientId, roomId, turnId, offset)
+          : await readPersonalAgentResults(clientId, roomId, turnId);
+        if (!active(version)) return;
+        setResults(previous => {
+          if (offset) return previous.length === offset ? [...previous, ...found.results] : previous;
+          // Saved results are immutable and ordered oldest first. Only retain a matching prefix's tail.
+          if (!found.results.length || !found.results.every((item, i) => item.id === previous[i]?.id)) return found.results;
+          return [...found.results, ...previous.slice(found.results.length, found.total)];
+        });
+        setTotal(found.total); setError(undefined);
+      } catch (failure) { if (active(version)) fail(failure); }
+      finally { if (offset && active(version)) setBusy(''); }
+    });
+    return queue.current;
+  }, [clientId, roomId, turnId, active, fail]);
+  React.useEffect(() => {
+    if (revoked) return;
+    let reading = false;
+    const refresh = async () => {
+      if (reading) return;
+      reading = true;
+      await load();
+      reading = false;
     };
-    void load();
-    const interval = turn.status === 'running' ? window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 5000) : undefined;
-    return () => { live = false; window.clearInterval(interval); };
-  }, [clientId, turn.roomId, turn.id, turn.status, canInteract, attempt, t]);
+    void refresh();
+    const interval = current.status === 'running' ? window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, 5000) : undefined;
+    return () => window.clearInterval(interval);
+  }, [current.id, current.status, attempt, revoked, load]);
 
   const open = async (result: PersonalAgentResult, download = false) => {
-    if (busy || !canInteract) return;
-    setBusy(result.id); setError(''); setCopied(false);
+    const version = revision.current;
+    if (busy || revoked || !active(version)) return;
+    setBusy(result.id); setError(undefined); setCopied(false);
     try {
       const file = await readPersonalAgentResultFile(clientId, result.id);
-      if (!mounted.current) return;
+      if (!active(version)) return;
       if (download) {
         const url = URL.createObjectURL(file);
+        urls.current.add(url);
+        window.setTimeout(() => release(url), 1000);
         const link = document.createElement('a'); link.href = url; link.download = result.filename; link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       } else if (result.mimeType.startsWith('text/')) {
         const text = await file.text();
-        if (mounted.current) setPreview({ result, text });
+        if (active(version)) setPreview({ result, text });
       } else if (result.mimeType === 'application/pdf' || result.mimeType.startsWith('image/')) {
-        setPreview({ result, url: URL.createObjectURL(file) });
+        const url = URL.createObjectURL(file);
+        urls.current.add(url);
+        setPreview({ result, url });
       } else setPreview({ result });
-    } catch (failure) { if (mounted.current) setError(failure instanceof Error ? failure.message : t('personalAgentLoadFailed')); }
-    finally { if (mounted.current) setBusy(''); }
+    } catch (failure) { if (active(version)) fail(failure); }
+    finally { if (active(version)) setBusy(''); }
   };
-  if (!results.length && !error && !preview) return null;
+  if (!results.length && error === undefined && !preview) return null;
+  const ordinals = new Map(turns.map((turn, index) => [turn.id, index + 1]));
   return <div className="mx-auto w-full max-w-3xl space-y-3 px-1">
     {results.map(result => <article key={result.id} className="space-y-3 rounded-[22px] bg-content2 p-[18px]" data-testid="personal-result-card">
+      <p className="text-xs text-default-500" title={result.turnId}>
+        {!inline && <>{t('personalResultSourceTurn', {turn: ordinals.get(result.turnId) ?? result.turnId})} · </>}
+        <time dateTime={result.createdAt}>{new Date(result.createdAt).toLocaleString()}</time>
+      </p>
       {result.kind!=='finance' && <><div className="flex items-start justify-between gap-3"><h3 className="break-words text-base font-semibold">{result.title}</h3><span className="shrink-0 rounded-full bg-default-100 px-2 py-1 text-xs text-default-500">{t(`personalResultKind_${result.kind}`)}</span></div>{result.summary && <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-default-600">{result.summary}</p>}</>}
-      {result.data?<div className="mt-3"><PersonalAgentStructuredResult clientId={clientId} result={result}/></div>:<div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" color="secondary" variant="flat" isDisabled={!canInteract || Boolean(busy)} isLoading={busy === result.id} onPress={() => void open(result)}>{t('personalResultOpen')}</Button>
-        <Button size="sm" variant="light" isDisabled={!canInteract || Boolean(busy)} onPress={() => void open(result, true)} startContent={<Icon icon="lucide:download" />}>{t('personalResultDownload')}</Button>
-      </div>}
+      {result.data && <div className="mt-3"><PersonalAgentStructuredResult clientId={clientId} result={result}/></div>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {!result.data && <Button size="sm" color="secondary" variant="flat" isDisabled={Boolean(busy)} isLoading={busy === result.id} onPress={() => void open(result)}>{t('personalResultOpen')}</Button>}
+        <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void open(result, true)} startContent={<Icon icon="lucide:download" />}>{t('personalResultDownload')}</Button>
+      </div>
     </article>)}
-    {results.length < total && <Button size="sm" variant="light" isDisabled={!canInteract || Boolean(busy)} onPress={() => {
-      setBusy('more'); void readPersonalAgentResults(clientId, turn.roomId, turn.id, results.length)
-        .then(found => { if (mounted.current) { setResults(previous => [...previous, ...found.results]); setTotal(found.total); } })
-        .catch(failure => { if (mounted.current) setError(failure.message); }).finally(() => { if (mounted.current) setBusy(''); });
-    }}>{t('personalResultMore')}</Button>}
-    {error && <div className="text-sm" role="alert"><p className="text-danger">{error}</p><Button size="sm" variant="light" onPress={() => setAttempt(value => value + 1)}>{t('retry')}</Button></div>}
-    <Modal isOpen={Boolean(preview)} onClose={() => setPreview(undefined)} size="4xl" scrollBehavior="inside" classNames={{ base: 'max-h-[90dvh] bg-content1' }}>
+    {results.length < total && <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void load(results.length)}>{t('personalResultMore')}</Button>}
+    {error !== undefined && <div className="text-sm" role="alert"><p className="text-danger">{error || t('personalAgentLoadFailed')}</p>
+      <Button size="sm" variant="light" onPress={() => { setRevoked(false); setAttempt(value => value + 1); }}>{t('retry')}</Button>
+    </div>}
+    {!revoked && <Modal isOpen={Boolean(preview)} onClose={() => setPreview(undefined)} size="4xl" scrollBehavior="inside" classNames={{ base: 'max-h-[90dvh] bg-content1' }}>
       <ModalContent className="personal-agent-theme">{preview && <><ModalHeader className="min-w-0 break-words">{preview.result.title}</ModalHeader>
         <ModalBody>
           {preview.result.data ? <PersonalAgentStructuredResult clientId={clientId} result={preview.result} />
@@ -92,6 +166,6 @@ export const PersonalAgentResults: React.FC<{ clientId: string; turn: RoomAgentT
           <Button variant="flat" isDisabled={Boolean(busy)} onPress={() => void open(preview.result, true)}>{busy ? <Spinner size="sm" /> : t('personalResultDownload')}</Button>
           <Button variant="light" onPress={() => setPreview(undefined)}>{t('close')}</Button>
         </ModalFooter></> }</ModalContent>
-    </Modal>
+    </Modal>}
   </div>;
-};
+}

@@ -35,7 +35,7 @@ export const PersonalAgentUpdates: React.FC<{
   clientId: string; rooms: Room[]; mode: 'banner'|'list'; enabled: boolean;
   showEmpty?: boolean;
   onUnreadChange: (count: number) => void;
-  onRoomSelect: (room: Room)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
+  onRoomSelect?: (room: Room)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
 }> = ({clientId,rooms,mode,enabled,showEmpty=true,onUnreadChange,onRoomSelect,onOpenUpdates,showError})=>{
   const {t}=useTranslation();
   const [updates,setUpdates]=React.useState<PersonalAgentNotification[]>([]),[total,setTotal]=React.useState(0),[unread,setUnread]=React.useState(0);
@@ -43,7 +43,11 @@ export const PersonalAgentUpdates: React.FC<{
   const [loading,setLoading]=React.useState(true);
   const [failed,setFailed]=React.useState(false);
   const receipts=React.useRef(new Map<string,PersonalAgentNotification>());
-  const pendingRead=React.useRef<{id:string;remaining:number}>();
+  const pendingRead=React.useRef<{id:string;remaining:number;navigate:boolean}>();
+  React.useLayoutEffect(()=>{
+    // Keep the read receipt, but never let it interrupt a newer question or review.
+    if(pendingRead.current && (!enabled || !onRoomSelect)) pendingRead.current.navigate=false;
+  },[enabled,onRoomSelect]);
   const live=React.useRef(true),version=React.useRef(0),loaded=React.useRef(50);loaded.current=Math.max(50,updates.length);
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;version.current += 1;}},[]);
   const refresh=React.useCallback(async(offset=0,background=false)=>{
@@ -87,7 +91,7 @@ export const PersonalAgentUpdates: React.FC<{
   const markRead=async(notice:PersonalAgentNotification)=>{
     if(pendingRead.current)return false;
     if(notice.readAt)return true;
-    const pending={id:notice.id,remaining:Math.max(0,unread-1)};
+    const pending={id:notice.id,remaining:Math.max(0,unread-1),navigate:true};
     pendingRead.current=pending;
     setBusy(notice.id);
     try {const saved=await markPersonalAgentNotificationRead(clientId,notice.id);if(!live.current)return false;
@@ -95,7 +99,7 @@ export const PersonalAgentUpdates: React.FC<{
       setUpdates(previous=>mode==='banner' ? previous.filter(item=>item.id!==notice.id) : previous.map(item=>item.id===notice.id ? saved.notification : item));
       setUnread(pending.remaining);
       onUnreadChange(pending.remaining);
-      return true;
+      return pending.navigate;
     }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));return false;}finally{pendingRead.current=undefined;if(live.current)setBusy(undefined)}
   };
   if(!enabled||(mode==='banner'&&!updates.length))return null;
@@ -112,7 +116,7 @@ export const PersonalAgentUpdates: React.FC<{
       <div className="flex items-start justify-between gap-3"><h4 className="break-words font-semibold">{notice.title}</h4>{!notice.readAt && <span className="shrink-0 rounded-full bg-content1/60 px-2 py-1 text-xs dark:bg-black/20">{t('personalNotificationNew')}</span>}</div>
       <p className="whitespace-pre-wrap break-words text-sm text-default-500">{notice.body}</p>
       <time className="block text-xs text-default-500">{new Date(notice.createdAt).toLocaleString()}</time>
-      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy || (notice.readAt && !room))} onPress={()=>{void markRead(notice).then(saved=>{if(saved && room)onRoomSelect(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
+      <div className="flex flex-wrap gap-2"><Button size="sm" isDisabled={Boolean(busy || (notice.readAt && !room))} onPress={()=>{void markRead(notice).then(navigate=>{if(navigate && room)onRoomSelect?.(room);});}}>{t(room?'personalUpdateViewTask':notice.readAt?'personalNotificationRead':'personalUpdateRead')}</Button>
         {mode==='banner'&&unread>1&&<Button size="sm" variant="light" onPress={onOpenUpdates}>{t('personalUpdateMore',{count:unread-1})}</Button>}
       </div>
     </article>})}

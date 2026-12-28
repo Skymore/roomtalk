@@ -25,8 +25,24 @@ it('deduplicates real search URLs, excludes unreadable unsafe results and report
 });
 it('opens memory and goals directly from their saved receipts',()=>{
  const open=vi.fn(),{rerender}=render(<PersonalInlineTools messages={history('roomtalk memory save --file memory.json --json',{tool:'PersonalMemory',success:true,memory:{id:'memory'}})} active={false} open={open}/>);
- fireEvent.click(screen.getByRole('button'));expect(open).toHaveBeenCalledWith('memory');
+ fireEvent.click(screen.getByRole('button'));expect(open).toHaveBeenCalledWith('memory','memory');
+ rerender(<PersonalInlineTools messages={history('roomtalk memory merge --file entries.json --json',{tool:'PersonalMemory',success:true,memory:{id:'combined'}})} active={false} open={open}/>);
+ fireEvent.click(screen.getByRole('button'));expect(open).toHaveBeenLastCalledWith('memory','combined');
  rerender(<PersonalInlineTools messages={history('roomtalk goal create --file goal.json --json',{tool:'PersonalGoal',success:true,goal:{id:'goal'}})} active={false} open={open}/>);fireEvent.click(screen.getByRole('button'));expect(open).toHaveBeenCalledWith('goals');
+});
+it('does not treat a tool message, profile, forgotten note or failed write as a saved memory',()=>{
+ const open=vi.fn(),receipt={tool:'PersonalMemory',success:true,memory:{id:'private-entry'}};
+ const {rerender}=render(<PersonalInlineTools messages={[]} active={false} open={open}/>);
+ for (const messages of [
+  history('roomtalk memory set --json',{...receipt,memory:'about me'}),
+  history('roomtalk memory forget --json',{...receipt,id:'gone'}),
+  history('roomtalk memory save --json',{...receipt,success:false,error:'Rejected'}),
+  history('roomtalk memory save --json',receipt).map(message=>({...message,isError:true})),
+  history('roomtalk memory save --json',receipt).slice(0,1),
+ ]){
+  rerender(<PersonalInlineTools messages={messages} active={false} open={open}/>);
+  fireEvent.click(screen.getByRole('button'));expect(open).toHaveBeenLastCalledWith('memory');
+ }
 });
 it('shows successful redirected searches as saved results and preserves actual failures',()=>{
  const messages=history('/bin/sh -lc "roomtalk search web --objective research --query public --json > /workspace/ski-search.json"',null);

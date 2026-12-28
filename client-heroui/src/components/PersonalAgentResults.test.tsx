@@ -1,18 +1,18 @@
 import { Blob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PersonalAgentResults } from './PersonalAgentResults';
 import type { PersonalAgentResult } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
 
 const api = vi.hoisted(() => ({ readPersonalAgentResults: vi.fn(), readPersonalAgentResultFile: vi.fn(), translate: (key: string) => key }));
 vi.mock('../utils/personalAgent', () => api);
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: api.translate }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: api.translate, i18n: { language: 'en' } }) }));
 vi.mock('@iconify/react', () => ({ Icon: ({ icon }: { icon: string }) => <span data-icon={icon} /> }));
 vi.mock('./MarkdownContent', () => ({ MarkdownContent: ({ content }: { content: string }) => <div>{content}</div> }));
 const turn: RoomAgentTurn = { id: 'turn', roomId: 'room', status: 'complete', startedAt: '2026-10-06T10:00:00Z', updatedAt: '2026-10-06T10:01:00Z', backend: 'codex-app-server', assistantName: 'Codex' };
 const result: PersonalAgentResult = { id: 'saved', roomId: 'room', turnId: 'turn', kind: 'plan', title: 'Confirmed plan', summary: 'Real next steps', filename: 'plan.md', mimeType: 'text/markdown', byteSize: 40, createdAt: turn.startedAt };
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.resetAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 describe('private result cards', () => {
   it('loads saved records on replay and opens the actual persisted plan', async () => {
     api.readPersonalAgentResults.mockResolvedValue({ results: [result], total: 1 });
@@ -45,5 +45,136 @@ describe('private result cards', () => {
     view.rerender(<PersonalAgentResults clientId="owner" turn={turn} canInteract={false} />);
     await waitFor(() => expect(screen.queryByTestId('personal-result-card')).toBeNull());
     expect(api.readPersonalAgentResults).not.toHaveBeenCalled();
+  });
+});
+
+function trackDownloads() {
+  const urls = { createObjectURL: vi.fn((_file: Blob) => 'blob:private'), revokeObjectURL: vi.fn() };
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, urls));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  return { ...urls, click };
+}
+function interceptPoll() {
+  const timer = vi.spyOn(window, 'setInterval');
+  return () => {
+    const tick = timer.mock.calls.find(([, ms]) => ms === 5000)?.[0];
+    if (typeof tick !== 'function') throw new Error('Expected a running turn timer');
+    tick();
+  };
+}
+describe('result refresh and authenticated files', () => {
+  it('keeps user-loaded pages in server order after a running turn refresh and completion', async () => {
+    const tick = interceptPoll();
+    const first = Array.from({length:50}, (_, index) => ({...result,id:'id'+index, title:'Item '+index}));
+    const page = { results:first, total:51 };
+    api.readPersonalAgentResults.mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({results:[result], total:51}).mockResolvedValue(page);
+    const view = render(<PersonalAgentResults clientId="owner" turn={{ ...turn, status:'running' }} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultMore'));
+    await screen.findByText(result.title);
+    expect(api.readPersonalAgentResults).toHaveBeenNthCalledWith(2, 'owner','room','turn',50);
+    await act(async () => tick());
+    expect(api.readPersonalAgentResults).toHaveBeenCalledTimes(3);
+    expect(screen.getAllByTestId('personal-result-card')).toHaveLength(51);
+    view.rerender(<PersonalAgentResults clientId="owner" turn={turn} canInteract />);
+    await waitFor(() => expect(api.readPersonalAgentResults).toHaveBeenCalledTimes(4));
+    expect(screen.getAllByRole('heading').map(node=>node.textContent)).toEqual([...first,result].map(item=>item.title));
+    expect(screen.queryByText('personalResultMore')).toBeNull();
+  });
+
+  it('serializes a slow refresh with pagination and drops a repeated timer tick', async () => {
+    const tick = interceptPoll();
+    const first = Array.from({length:50}, (_, index) => ({...result,id:'id'+index, title:'Item '+index}));
+    const page = { results:first, total:51 };
+    let complete!: (reply: typeof page) => void;
+    api.readPersonalAgentResults.mockResolvedValueOnce(page)
+      .mockImplementationOnce(() => new Promise(resolve=>{complete=resolve;}))
+      .mockResolvedValueOnce({results:[result], total:51});
+    render(<PersonalAgentResults clientId="owner" turn={{...turn,status:'running'}} canInteract />);
+    const more = await screen.findByText('personalResultMore');
+    await act(async () => { tick(); tick(); });
+    fireEvent.click(more);
+    expect(api.readPersonalAgentResults).toHaveBeenCalledTimes(2);
+    await act(async () => complete(page));
+    expect(api.readPersonalAgentResults).toHaveBeenNthCalledWith(3,'owner','room','turn',50);
+    expect(screen.getAllByTestId('personal-result-card')).toHaveLength(51);
+    expect(screen.getAllByTestId('personal-result-card').at(-1)?.textContent).toContain(result.title);
+  });
+
+  it('does not restore private cards from a poll that finishes after a file access failure', async () => {
+    const tick = interceptPoll();
+    const page = {results:[result], total:1};
+    let complete!: (reply: typeof page) => void;
+    api.readPersonalAgentResults.mockResolvedValueOnce(page)
+      .mockImplementationOnce(() => new Promise(resolve=>{complete=resolve;}));
+    api.readPersonalAgentResultFile.mockRejectedValue(Object.assign(new Error('Unavailable'), {status:404}));
+    render(<PersonalAgentResults clientId="owner" turn={{...turn,status:'running'}} canInteract />);
+    const download = await screen.findByText('personalResultDownload');
+    await act(async () => tick());
+    fireEvent.click(download);
+    await screen.findByText('Unavailable');
+    expect(screen.queryByText(result.title)).toBeNull();
+    await act(async () => complete(page));
+    expect(screen.queryByText(result.title)).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('Unavailable');
+  });
+
+  it.each(['csv','json'])('downloads the original structured %s instead of reserializing the preview', async extension => {
+    const { createObjectURL, click } = trackDownloads();
+    const filename = 'original.' + extension;
+    const original = new Blob(['original,not-preview']);
+    api.readPersonalAgentResults.mockResolvedValue({ results: [{...result,filename,kind:extension==='csv'?'finance':'comparison',data:{ category:'preview' }}], total:1 });
+    api.readPersonalAgentResultFile.mockResolvedValue(original);
+    render(<PersonalAgentResults clientId="owner" turn={turn} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultDownload'));
+    await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+    expect(api.readPersonalAgentResultFile).toHaveBeenCalledWith('owner','saved');
+    expect(createObjectURL.mock.calls[0][0]).toBe(original);
+    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe(filename);
+  });
+
+  it.each([401,403,404])('clears a preview and releases its URL when refresh returns %s', async status => {
+    const tick = interceptPoll();
+    const {revokeObjectURL} = trackDownloads();
+    api.readPersonalAgentResults.mockResolvedValueOnce({ results: [{...result,mimeType:'application/pdf'}], total:1 })
+      .mockRejectedValue(Object.assign(new Error('No access'), {status}));
+    api.readPersonalAgentResultFile.mockResolvedValue(new Blob(['private']));
+    render(<PersonalAgentResults clientId="owner" turn={{...turn,status:'running'}} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultOpen'));
+    await screen.findByTitle(result.title);
+    await act(async () => tick());
+    await waitFor(() => expect(screen.queryByTitle(result.title)).toBeNull());
+    expect(screen.queryByText(result.title)).toBeNull();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:private');
+  });
+
+  it.each(['account','room','permission','denial'])('discards a late download after a change in %s', async change => {
+    const tick = interceptPoll();
+    const { click, createObjectURL } = trackDownloads();
+    let complete!: (file: Blob) => void;
+    api.readPersonalAgentResults.mockResolvedValueOnce({results:[result], total:1}).mockRejectedValue(Object.assign(new Error('Gone'), {status:403}));
+    api.readPersonalAgentResultFile.mockImplementation(() => new Promise(resolve=>{complete=resolve;}));
+    const view = render(<PersonalAgentResults clientId="owner" turn={{...turn,status:'running'}} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultDownload'));
+    if (change==='denial') await act(async () => tick());
+    else view.rerender(<PersonalAgentResults clientId={change==='account'?'other':'owner'}
+      turn={change==='room'?{...turn,roomId:'other'}:turn} canInteract={change!=='permission'} />);
+    await act(async () => complete(new Blob(['secret'])));
+    expect(click).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(screen.queryByText(result.title)).toBeNull();
+  });
+
+  it('rechecks the account after asynchronous text decoding', async () => {
+    localStorage.setItem('clientId','owner');
+    api.readPersonalAgentResults.mockResolvedValue({results:[result], total:1});
+    api.readPersonalAgentResultFile.mockResolvedValue({text: async ()=> {
+      localStorage.setItem('clientId','other');
+      return 'private preview';
+    }});
+    render(<PersonalAgentResults clientId="owner" turn={turn} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultOpen'));
+    await waitFor(() => expect(screen.queryByTestId('personal-result-card')).toBeNull());
+    expect(screen.queryByText('private preview')).toBeNull();
   });
 });

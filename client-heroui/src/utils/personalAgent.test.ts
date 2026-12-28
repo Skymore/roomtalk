@@ -1,9 +1,69 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
+
+  it('requests exact memory IDs and rejects stale or missing entries', async () => {
+    const memory = { id: 'a/b&c', title: 'Selected' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ memories: [memory] }))
+      .mockResolvedValueOnce(Response.json({ memories: [{ id: 'other' }] }))
+      .mockResolvedValueOnce(Response.json({ memories: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toEqual(memory);
+    await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toBeNull();
+    await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toBeNull();
+    expect(fetchMock.mock.calls[0][0]).toContain('/memories?id=a%2Fb%26c&limit=1');
+  });
+
+  it('distinguishes room pages, individual turns and task files', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json({}));
+    vi.stubGlobal('fetch', fetchMock);
+    await readPersonalAgentResults('owner', 'room&1');
+    await readPersonalAgentResults('owner', 'room&1', 'turn/2', 50);
+    await readPersonalAgentTaskFiles('owner', 'room&1', 100);
+    const query = (index: number) => Object.fromEntries(new URL(fetchMock.mock.calls[index][0], location.href).searchParams);
+    expect(query(0)).toEqual({ roomId: 'room&1', limit: '50', offset: '0' });
+    expect(query(1)).toEqual({ roomId: 'room&1', turnId: 'turn/2', limit: '50', offset: '50' });
+    expect(fetchMock.mock.calls[2][0]).toContain('/files?roomId=room%261&limit=50&offset=100');
+  });
+
+  it.each([
+    { kind: 'result', read: readPersonalAgentResultFile, path: '/results/private%2F1/content?clientId=owner' },
+    { kind: 'PDF', read: readPersonalAgentFile, path: '/files/private%2F1/content' },
+  ])('checks the account before opening a $kind and again when the body is ready', async ({ read, path }) => {
+    localStorage.setItem('clientId', 'owner');
+    localStorage.setItem('clientAuthToken', 'owner-token');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, blob: async () => {
+      localStorage.setItem('clientId', 'new-account');
+      return new Blob(['secret']);
+    } });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(read('owner', 'private/1')).rejects.toMatchObject({ status: 401 });
+    await expect(read('owner', 'private/2')).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain(path);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      cache: 'no-store', headers: { 'X-Client-Id': 'owner', 'X-Client-Auth-Token': 'owner-token' },
+    });
+  });
+
+  it('preserves a non-JSON 403 when opening a private PDF', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Forbidden', {status:403})));
+    await expect(readPersonalAgentFile('owner','private')).rejects.toMatchObject({status:403});
+  });
+
+  it('preserves access errors on result content with and without a JSON body', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({error:'Denied'}, { status: 403 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 })));
+    await expect(readPersonalAgentResultFile('owner','private')).rejects.toMatchObject({status:403, message:'Denied'});
+    await expect(readPersonalAgentResultFile('owner','private')).rejects.toMatchObject({status:404});
+    await expect(readPersonalAgentResults('owner','room')).rejects.toMatchObject({status:401});
+  });
 
   it('passes the account credential on private reads and goal mutations', async () => {
     localStorage.setItem('clientAuthToken', 'account-token');

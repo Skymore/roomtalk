@@ -449,6 +449,56 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   } finally { await otherContext.close(); }
 });
 
+test('corrects an auto-titled memory, searches it, and clears saved profile context on mobile', async ({page,context,request}) => {
+  const clientId = await seedClient(context,uniqueName('memory-mobile'));
+  await openRoomsPage(page);
+  await page.getByRole('button',{name:'Settings',exact:true}).first().click();
+  await page.getByLabel('User ID password',{exact:true}).first().fill('Memory-mobile-2026');
+  await page.getByRole('button',{name:'Set password',exact:true}).click();
+  await expect(page.getByText('User ID password saved.',{exact:true})).toBeVisible();
+  await openPersonalAgent(page);
+  const headers = accountHeaders(clientId,(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!);
+  await page.setViewportSize({width:390,height:844});
+  await openMemorySettings(page);
+  const summary = page.getByTestId('personal-agent-profile-summary');
+  const about = page.getByLabel('About you',{exact:true});
+  const instructions = page.getByLabel('How to work with you',{exact:true});
+  const save = page.getByRole('button',{name:'Save',exact:true});
+  await about.fill('I travel by train.');
+  await instructions.fill('List direct trains first.');
+  await save.click();
+  await expect(summary).toContainText('I travel by train.');
+  await expect(summary).toContainText('List direct trains first.');
+  const library = page.getByTestId('personal-memory-library');
+  const entry = library.getByTestId('personal-memory-entry');
+  await library.getByLabel('Remember something about me',{exact:true}).fill('我住在上海');
+  await library.getByRole('button',{name:'Remember',exact:true}).click();
+  await expect(entry).toContainText('我住在上海');
+  await entry.getByRole('button',{name:'Edit',exact:true}).click();
+  await entry.getByLabel('Memory',{exact:true}).fill('我住在杭州');
+  await entry.getByRole('button',{name:'Save correction',exact:true}).click();
+  await expect(entry).toContainText('我住在杭州');
+  const search = library.getByLabel('Search memories',{exact:true});
+  await search.fill('上海');
+  await expect(library.getByText('No matching memories.',{exact:true})).toBeVisible();
+  const memories = async (query: string) => (await request.get(`${serverURL}/api/personal-agent/memories`,{headers, params:{query}})).json();
+  expect((await memories('上海')).total).toEqual(0);
+  expect((await memories('杭州')).memories).toMatchObject([{title:'我住在杭州',content:'我住在杭州'}]);
+  await library.getByRole('button',{name:'Clear search'}).click();
+  await expect(entry).toContainText('我住在杭州');
+  await summary.getByRole('button',{name:'Edit',exact:true}).click();
+  await about.clear();
+  await instructions.clear();
+  await save.click();
+  await expect(summary).toBeVisible();
+  await page.reload();
+  await openMemorySettings(page);
+  await expect(about).toHaveValue('');
+  await expect(instructions).toHaveValue('');
+  await expect(entry).toContainText('我住在杭州');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
 test('inspects and corrects source memory inline, preserves conflicting drafts, and forgets it',async({page,context,request})=>{
   const clientId=await seedClient(context,uniqueName('memory-source-owner'));
   await openRoomsPage(page);await page.getByRole('button',{name:'Settings',exact:true}).first().click();
@@ -902,7 +952,18 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   await page.route('**/api/personal-agent/mail',route=>route.fulfill({json:{mail:[message]}}));
   await page.route('**/api/personal-agent/mail/threads/thread-1',route=>route.fulfill({json:{mail:[message,{...message,id:'message-2',sender:'You',from:'owner@example.com',body:'A second message outside the inbox.',date:'2026-10-06T11:00:00Z'}]}}));
   let proposed:Record<string,unknown> | undefined;
-  const action = {id:randomUUID(),kind:'email.send',title:'Reviewed reply',account:'owner@example.com',status:'awaiting_review',updatedAt:'2026-10-06T18:00:00.000Z',expiresAt:'2026-10-06T18:30:00.000Z',data:{}};
+  const attachment = {id:randomUUID(),name:'Journey.pdf',fields:[],pageCount:1,byteSize:40,source:'upload',createdAt:new Date().toISOString()};
+  let firstReview = true;
+  await page.route('**/api/personal-agent/files?*', route => {
+    const id=new URL(route.request().url()).searchParams.get('id');
+    if (id && id!==attachment.id) return route.fulfill({json:{files:[],total:0}});
+    if (id && firstReview) {
+      firstReview=false;
+      return route.fulfill({status:503,json:{error:'Temporary attachment outage'}});
+    }
+    return route.fulfill({json:{files:[attachment],total:1}});
+  });
+  const action = {id:randomUUID(),kind:'email.send',title:'Reviewed reply',account:'owner@example.com',status:'awaiting_review',updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+600000).toISOString(),data:{}};
   await page.route('**/api/personal-agent/actions',async route=>{
     if(route.request().method() === 'GET')return route.fulfill({json:{actions:[]}});
     proposed = route.request().postDataJSON();
@@ -926,6 +987,7 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   await expect(page.getByText('A second message outside the inbox.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Write a reply',exact:true}).click();
   await page.getByLabel('Message',{exact:true}).fill('A privately saved reply.');
+  await page.getByRole('checkbox',{name:attachment.name,exact:true}).check();
   await page.getByRole('button',{name:'Save draft',exact:true}).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button',{name:'Drafts',exact:true}).click();
@@ -937,6 +999,12 @@ test('ports OpenMuse mail/thread/review UI with Google response fixtures and per
   await expect(page.getByRole('dialog').getByText('One last look',{exact:true})).toBeVisible();
   expect((proposed!.data as {to:string[]}).to).toEqual(['first@example.com','second@example.com']);
   expect((proposed!.data as {threadId:string}).threadId).toBe('thread-1');
+  expect((proposed!.data as {attachmentIds:string[]}).attachmentIds).toEqual([attachment.id]);
+  const send = page.getByRole('button',{name:'Send email',exact:true});
+  await expect(send).toBeDisabled();
+  await page.getByRole('button',{name:'Retry',exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText(attachment.name);
+  await expect(send).toBeEnabled();
   await page.getByRole('button',{name:'Decline',exact:true}).click();
   await expect(page.getByText('Declined; no changes made',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Close',exact:true}).last().click();
@@ -1001,6 +1069,12 @@ test('resumes a persisted PDF input request and replays a real computed finance 
   expect(answer.fields).toEqual({'Full name':'Confirmed PDF User',Confirmed:false});
   await expect.poll(async()=>((await (await request.get(`${serverURL}/api/personal-agent/tasks/${room.id}`,{headers})).json()).turns.length)).toBe(2);
   await expect(page.getByTestId('personal-file-thread-card')).toContainText('verified-form.pdf');
+  const financeCard=page.getByTestId('personal-result-card').filter({has:page.getByTestId('personal-finance-result')});
+  const download=page.waitForEvent('download');
+  await financeCard.getByRole('button',{name:'Download',exact:true}).click();
+  const original=await download;
+  expect(original.suggestedFilename()).toBe('spending.csv');
+  expect(readFileSync((await original.path())!,'utf8')).toBe(csv);
   await page.getByTestId('personal-finance-result').getByRole('button',{name:/Read from your imported transactions/}).click();
   await expect(page.getByText('Where your money went',{exact:true})).toBeVisible();
   await expect(page.getByRole('dialog').last()).toContainText('105.00');
@@ -1285,10 +1359,21 @@ test('opens source mail and memory cards from the personal chat with explicit to
   const requireServer=createRequire(new URL('../../server/package.json',import.meta.url)),{createPostgresPool}=requireServer('./dist/src/repositories/postgresPool.js'),{PostgresStore}=requireServer('./dist/src/repositories/postgresStore.js');
   const logger={debug(){},info(){},warn(){},error(){}},pool=createPostgresPool(process.env.E2E_DATABASE_URL!,logger),store=new PostgresStore(pool,logger);
   try{
+    const memoryId=randomUUID(),originalTime=new Date(Date.now()-60000).toISOString();
+    await store.savePersonalAgentMemory({id:memoryId,clientId,kind:'fact',title:'Original journey',content:'I travel to Kyoto by train.',
+      source:'Remembered in conversation',sourceRoomId:roomId,sourceTurnId:turnId,createdAt:originalTime,updatedAt:originalTime});
+    for(let i=0;i<50;i++){
+      const now=new Date().toISOString();
+      await store.savePersonalAgentMemory({id:randomUUID(),clientId,kind:'fact',title:'Recent note '+i,content:'Unrelated note '+i,
+        source:'Added by you',createdAt:now,updatedAt:now});
+    }
+    const firstPage=await (await request.get(`${serverURL}/api/personal-agent/memories?limit=50`,{headers:accountHeaders(clientId,token)})).json();
+    expect(firstPage.memories).toHaveLength(50);
+    expect(firstPage.memories.map((item:{id:string})=>item.id)).not.toContain(memoryId);
     for(const [command,result] of [
       ['roomtalk google thread --id thread-inline --json',{success:true,tool:'PersonalGoogle',messages:[mail],truncated:false}],
       ['roomtalk search web --objective public --query public --json',{success:true,tool:'PersonalSearch',results:[{url:'https://github.com/CopilotKit/openmuse',title:'Source fixture repository'},{url:'https://github.com/CopilotKit/openmuse',title:'Source fixture repository'}],warnings:[],truncated:false}],
-      ['roomtalk memory save --file memory.json --json',{success:true,tool:'PersonalMemory',memory:{id:'fixture-memory'}}],
+      ['roomtalk memory save --file memory.json --json',{success:true,tool:'PersonalMemory',memory:{id:memoryId}}],
     ] as const){
       const callId=randomUUID(),common={clientId:'ai',roomId,turnId,timestamp:new Date().toISOString(),username:'Agent',status:'complete'};
       await store.appendMessage({...common,id:randomUUID(),content:command,messageType:'tool_call',toolCallId:callId,toolName:'exec_command',toolArgs:{cmd:command}});
@@ -1312,7 +1397,13 @@ test('opens source mail and memory cards from the personal chat with explicit to
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();await page.getByRole('button',{name:'Chat',exact:true}).click();
     await page.getByRole('button',{name:'View Memory',exact:true}).click();await expect(page.getByTestId('personal-memory-library')).toBeVisible();await expect(page.getByTestId('personal-agent-profile-summary')).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    const entry=page.getByTestId('personal-memory-entry');
+    await expect(entry).toHaveCount(1);
+    await expect(entry).toContainText('I travel to Kyoto by train.');
     await page.screenshot({path:'/tmp/roomtalk-openmuse-source-memory-mobile.png',fullPage:true});
+    await entry.getByRole('button',{name:'View conversation',exact:true}).click();
+    await expect(page.getByTestId('personal-mail-tool-card')).toContainText('Source email card');
+    await expect(page.getByTestId('personal-memory-library')).toHaveCount(0);
   }finally{await pool.end();}
 });
 

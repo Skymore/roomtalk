@@ -8,7 +8,7 @@ import { PersonalAgentTaskDetailView } from './PersonalAgentTaskDetail';
 import { signalPersonalAgentUpdate } from '../utils/personalAgentUpdates';
 
 const api = vi.hoisted(() => ({
-  readPersonalAgentPending: vi.fn(), readPersonalAgentNotifications: vi.fn(),
+  readPersonalAgentPending: vi.fn(), readPersonalAgentNotifications: vi.fn(), readPersonalAgentFiles: vi.fn(),
   markPersonalAgentNotificationRead: vi.fn(), readPersonalAgentTask: vi.fn(),
   answerPersonalAgentTaskInput: vi.fn(), personalGoogleRequest: vi.fn(), readPersonalAgentAction: vi.fn(),
 }));
@@ -28,6 +28,10 @@ function action(): PersonalGoogleAction {
     data:{title:'Meet at the library', description:'Private draft details'},
   };
 }
+const email = (...attachmentIds:string[]):PersonalGoogleAction => ({
+  ...action(),kind:'email.send',data:{attachmentIds,to:['test@example.org']},
+});
+const sendButton = () => screen.getByRole('button',{name:'personalGoogleSend'}) as HTMLButtonElement;
 const task = (answered = false): PersonalAgentTaskDetail => ({
   room: {id:'main', name:'Main chat', creatorId:'owner', createdAt:time, personalAgentThreadKind:'main', personalAgentTaskStatus:'running'},
   turns:[{id:'run',roomId:'main',status:'running',startedAt:time,updatedAt:time,backend:'codex-app-server',assistantName:'Agent'}],
@@ -54,6 +58,79 @@ describe('Personal Agent pending items', () => {
     api.readPersonalAgentTask.mockResolvedValue(task());
   });
   afterEach(()=>{cleanup();localStorage.clear();});
+
+  it('resolves the exact attachment outside the first page without fetching unrelated files again', async()=>{
+    const mail = email('pdf-51');
+    api.readPersonalAgentFiles.mockImplementation(async (_owner, _offset, id)=>({
+      files: id==='pdf-51' ? [{id,name:'Signed copy.pdf'}] : [{id:'pdf-1',name:'Unrelated.pdf'}], total:1,
+    }));
+    api.readPersonalAgentAction.mockResolvedValue({action:{...mail,data:{...mail.data,attachmentIds:['pdf-51']}}});
+    render(<PersonalAgentGoogleReview clientId="owner" action={mail} onClose={()=>{}} onDone={()=>{}}/>);
+    expect(await screen.findByText('Signed copy.pdf')).toBeTruthy();
+    expect(api.readPersonalAgentFiles).toHaveBeenCalledWith('owner',0,'pdf-51');
+    signalPersonalAgentUpdate('owner');
+    await waitFor(()=>expect(api.readPersonalAgentAction).toHaveBeenCalled());
+    expect(sendButton().disabled).toBe(false);
+    expect(api.readPersonalAgentFiles).toHaveBeenCalledTimes(1);
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+  });
+
+  it('waits for all attachment names, retries only the failed lookup and approves the reviewed revision', async()=>{
+    const mail = email('pdf-1','pdf-51');
+    let timeout!: () => void;
+    api.readPersonalAgentFiles.mockResolvedValueOnce({files:[{id:'pdf-1',name:'First.pdf'}]})
+      .mockReturnValueOnce(new Promise((_,reject)=>{timeout=()=>reject(new Error('Timeout'));}))
+      .mockResolvedValueOnce({files:[{id:'pdf-51',name:'Last.pdf'}]});
+    api.personalGoogleRequest.mockResolvedValue({action:{...mail,status:'succeeded'}});
+    render(<PersonalAgentGoogleReview clientId="owner" action={mail} onClose={vi.fn()} onDone={vi.fn()}/>);
+    await screen.findByText('First.pdf');
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.click(sendButton());
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+    await act(async()=>timeout());
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'retry'}));
+    await screen.findByText('Last.pdf');
+    expect(api.readPersonalAgentFiles.mock.calls).toEqual([
+      ['owner',0,'pdf-1'],['owner',0,'pdf-51'],['owner',0,'pdf-51'],
+    ]);
+    expect(sendButton().disabled).toBe(false);
+    fireEvent.click(sendButton());
+    await screen.findByText('personalGoogleAction_succeeded');
+    expect(api.personalGoogleRequest).toHaveBeenCalledTimes(1);
+    expect(api.personalGoogleRequest).toHaveBeenCalledWith('owner','/actions/action/decide','POST',{expectedUpdatedAt:time,decision:'approve'});
+  });
+
+  it.each(['missing','different','pending'])('allows only a decline when the attachment is %s', async state=>{
+    const mail = email('pdf-51');
+    api.readPersonalAgentAction.mockResolvedValue({action:mail});
+    if (state==='pending') api.readPersonalAgentFiles.mockReturnValue(new Promise(()=>{}));
+    else api.readPersonalAgentFiles.mockResolvedValue({files:state==='missing' ? [] : [{id:'pdf-1',name:'Unrelated.pdf'}]});
+    api.personalGoogleRequest.mockResolvedValue({action:{...mail,status:'denied'}});
+    render(<PersonalAgentGoogleReview clientId="owner" actionId={mail.id} onClose={vi.fn()} onDone={vi.fn()}/>);
+    await screen.findByText('personalGoogleAttachments');
+    expect(screen.queryByText('Unrelated.pdf')).toBeNull();
+    expect(sendButton().disabled).toBe(true);
+    if(state!=='pending')expect(screen.getByRole('button',{name:'retry'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'personalGoogleDecline'}));
+    await screen.findByText('personalGoogleAction_denied');
+    expect(api.personalGoogleRequest).toHaveBeenCalledTimes(1);
+    expect(api.personalGoogleRequest).toHaveBeenCalledWith('owner','/actions/action/decide','POST',{expectedUpdatedAt:time,decision:'deny'});
+  });
+
+  it('checks newly attached files on refresh without blocking mail that has no attachments', async()=>{
+    const mail = email();
+    api.readPersonalAgentAction.mockResolvedValue({action:email('new')});
+    api.readPersonalAgentFiles.mockReturnValue(new Promise(()=>{}));
+    render(<PersonalAgentGoogleReview clientId="owner" action={mail} onClose={vi.fn()} onDone={vi.fn()}/>);
+    expect(sendButton().disabled).toBe(false);
+    expect(api.readPersonalAgentFiles).not.toHaveBeenCalled();
+    fireEvent.focus(window);
+    await screen.findByText('personalGoogleAttachments');
+    expect(sendButton().disabled).toBe(true);
+    expect(api.readPersonalAgentFiles).toHaveBeenCalledWith('owner',0,'new');
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+  });
 
   it('shows a slow response during a continuing burst with at most one pending read in flight', async()=>{
     let peak=0,inFlight=0,completed=0;
@@ -344,6 +421,30 @@ describe('Personal Agent pending items', () => {
     fireEvent.click(screen.getByRole('button',{name:'retry'}));
     await screen.findByText('personalNotificationCaughtUp');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([false,true])('limits a delayed notification receipt to the current choice (switch=%s)', async switchToQuestion=>{
+    const notice={id:'earlier',roomId:'older-room',title:'Earlier update',body:'Done',createdAt:time};
+    let reply!: (value: unknown)=>void;
+    api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{reply=resolve;}));
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],unread:1,total:1});
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    const onTask=vi.fn();
+    render(<PersonalAgentInbox clientId="owner" rooms={[{...task().room,id:notice.roomId}]}
+      onChange={vi.fn()} onTask={onTask} showError={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
+    fireEvent.click(await screen.findByRole('button',{name:'personalUpdateViewTask'}));
+    if(switchToQuestion){
+      fireEvent.click(await screen.findByText(input.title));
+      fireEvent.change(await screen.findByLabelText('personalTaskAnswer'),{target:{value:'Unsent city'}});
+    }
+    await act(async()=>{reply({notification:{...notice,readAt:time}});});
+    expect(api.markPersonalAgentNotificationRead).toHaveBeenCalledTimes(1);
+    if(!switchToQuestion)expect(onTask).toHaveBeenCalledWith('older-room');
+    else {
+      expect(onTask).not.toHaveBeenCalled();
+      expect(screen.getByDisplayValue('Unsent city')).toBeTruthy();
+    }
   });
 
   it('ignores stale results from both a badge read and an open list refresh',async()=>{

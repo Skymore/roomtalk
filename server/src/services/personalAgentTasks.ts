@@ -47,19 +47,39 @@ export class PersonalAgentTaskService {
       room.personalAgentTaskKind='monitor';
       room.personalAgentTaskStatus=watch.status==='active'?'scheduled':watch.status==='paused'?'paused':'cancelled';
       room.personalAgentTaskSummary=watch.error || watch.lastText?.slice(0,1000);
-      return {room,canRetry:false,task:{kind:'monitor' as const,prompt:`Watch ${watch.url}. ${watch.condition==='change'?'Notify me when it changes.':watch.condition==='contains'?`Notify me when it contains “${watch.value}”.`:`Notify me when the price is below $${watch.value}.`}`},watch:personalWatchMetadata(watch),turns:[],messages:[],requests:[],actions:[],files:[],browsers:[],hasMore:false};
+      return {room,canRetry:false,task:{kind:'monitor' as const,prompt:`Watch ${watch.url}. ${watch.condition==='change'?'Notify me when it changes.':watch.condition==='contains'?`Notify me when it contains “${watch.value}”.`:`Notify me when the price is below $${watch.value}.`}`},watch:personalWatchMetadata(watch),turns:[],messages:[],requests:[],actions:[],files:[],fileTotal:0,browsers:[],hasMore:false};
     }
-    const [turns,page,requests,task,actions,files,observations]=await Promise.all([this.store.readRoomAgentTurns!(roomId),this.store.readMessagePageByRoom(roomId,{limit:100,...(beforeMessageId?{beforeMessageId:beforeMessageId as string}:{})}),this.store.readPersonalAgentInputRequests!(clientId,roomId),this.store.readPersonalAgentTask?.(clientId,roomId),this.store.readPersonalAgentTaskReviews!(clientId,roomId),this.store.readPersonalAgentFiles!(clientId,{roomId,limit:100}),this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,limit:100})]);
+    const [turns,page,requests,task,actions,roomArtifacts]=await Promise.all([
+      this.store.readRoomAgentTurns!(roomId),
+      this.store.readMessagePageByRoom(roomId,{limit:100,...(beforeMessageId?{beforeMessageId:beforeMessageId as string}:{})}),
+      this.store.readPersonalAgentInputRequests!(clientId,roomId),
+      this.store.readPersonalAgentTask?.(clientId,roomId),
+      this.store.readPersonalAgentTaskReviews!(clientId,roomId),
+      requestId ? null : Promise.all([
+        this.store.readPersonalAgentFiles!(clientId,{roomId,limit:100}),
+        this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,limit:100}),
+      ]),
+    ]);
     const latest = turns.at(-1);
     const validTurn = latest && (latest.status === 'running' || latest.status === 'complete'
       || (latest.status === 'cancelled' && room.personalAgentResumedTurnId === latest.id));
     const visible = (request: PersonalAgentInputRequest) => request.answeredAt || (validTurn && latest.id === request.turnId);
     const currentRequests = requests.filter(visible);
-    if (requestId && !currentRequests.some(request => request.id === requestId)) {
-      const selected = await this.store.readPersonalAgentInputRequest!(clientId, roomId, requestId);
-      if (!selected || !visible(selected)) throw new PersonalAgentTaskError('Input request not found', 404);
-      currentRequests.unshift(selected);
+    let artifacts = roomArtifacts;
+    if (requestId) {
+      let selected = currentRequests.find(request => request.id === requestId);
+      if (!selected) {
+        const exact = await this.store.readPersonalAgentInputRequest!(clientId, roomId, requestId);
+        if (!exact || !visible(exact)) throw new PersonalAgentTaskError('Input request not found', 404);
+        currentRequests.unshift(exact);
+        selected = exact;
+      }
+      artifacts = await Promise.all([
+        selected.fileId ? this.store.readPersonalAgentFiles!(clientId,{roomId,id:selected.fileId,limit:1}) : {files:[],total:0},
+        this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,turnId:selected.turnId,limit:100}),
+      ]);
     }
+    const [files,observations] = artifacts!;
     const sessionIds=[...new Set(observations.observations.flatMap(visit=>visit.sessionId?[visit.sessionId]:[]))];
     const sessions=await Promise.all(sessionIds.map(id=>this.store.getPersonalAgentBrowserSession!(clientId,id)));
     const browsers=sessions.flatMap(session=>session?[personalBrowserMetadata(session)]:[]);
@@ -81,7 +101,7 @@ export class PersonalAgentTaskService {
     else if(pendingOutcome)room.personalAgentTaskStatus='queued';
     else room.personalAgentTaskStatus=latest?.status || (task || room.personalAgentGoalId ? 'queued' : undefined);
     const canRetry = room.personalAgentTaskStatus === 'error' && !reviews.length;
-    return {room,canRetry,task,turns,files:files.files.map(personalFileMetadata),browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
+    return {room,canRetry,task,turns,files:files.files.map(personalFileMetadata),fileTotal:files.total,browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
   }
   async pauseGoal(goal:import('../types').PersonalAgentGoal){
     if(goal.enabled || goal.completedAt)return;

@@ -18,7 +18,15 @@ export class PersonalAgentFileService {
     const limit = Number(query.limit ?? 50), offset = Number(query.offset ?? 0);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) throw new RangeError('Invalid file page');
     if (query.id !== undefined && (typeof query.id !== 'string' || query.id.length > 100)) throw new RangeError('Invalid file id');
-    const found = await this.store.readPersonalAgentFiles!(clientId, { id: query.id as string | undefined,limit,offset });
+    const { roomId } = query;
+    if (roomId !== undefined) {
+      if (typeof roomId !== 'string' || !roomId.trim() || roomId.length > 100) throw new RangeError('Invalid task id');
+      const room = await this.store.getRoomById(roomId);
+      if (!room || room.creatorId !== clientId || room.personalAgentOwnerId !== clientId) {
+        throw new PersonalAgentFileError('Task not found', 404);
+      }
+    }
+    const found = await this.store.readPersonalAgentFiles!(clientId, { id: query.id as string | undefined,roomId,limit,offset });
     return { files: found.files.map(personalFileMetadata),total: found.total };
   }
 

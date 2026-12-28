@@ -25,9 +25,10 @@ Ported from CopilotKit/OpenMuse 73a714963b57e5cd1747fd3fbc6833e09a36b81a.
 */
 // ReviewDetail port; original MIT notice is retained in personalAgentDateTime.ts.
 import React from 'react';
+import { PersonalAgentAttachmentLookup } from './PersonalAgentAttachmentLookup';
 import { Button,Modal,ModalBody,ModalContent,ModalFooter,ModalHeader,Spinner } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
-import { PersonalGoogleAction,personalGoogleRequest,PersonalAgentFile,readPersonalAgentFiles,readPersonalAgentAction } from '../utils/personalAgent';
+import { PersonalGoogleAction,personalGoogleRequest,type PersonalAgentFile,readPersonalAgentAction } from '../utils/personalAgent';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 
 type ReviewProps = {
@@ -41,9 +42,12 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
   const {t} = useTranslation();
   const id = actionId ?? initial.id;
   const [action,setAction] = React.useState(initial),[busy,setBusy] = React.useState(false),[error,setError] = React.useState('');
-  const [files,setFiles] = React.useState<PersonalAgentFile[]>([]);
   const [readError,setReadError] = React.useState('');
   const [checking,setChecking] = React.useState(false);
+  const [attachmentNames,setAttachmentNames] = React.useState(new Map<string,string>());
+  const loadedAttachment = React.useCallback(({id,name}:PersonalAgentFile) => {
+    setAttachmentNames(previous=>new Map(previous).set(id,name));
+  }, []);
   const version = React.useRef(0);
   const deciding = React.useRef(false);
   const load = React.useCallback(async (foreground = false) => {
@@ -92,10 +96,6 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     const timer = window.setTimeout(expire, Date.parse(action.expiresAt) - Date.now());
     return () => window.clearTimeout(timer);
   }, [action?.expiresAt,action?.status]);
-  const hasFiles = Array.isArray(action?.data.attachmentIds) && action.data.attachmentIds.length > 0;
-  React.useEffect(()=>{
-    if(hasFiles)void readPersonalAgentFiles(clientId).then(result=>setFiles(result.files)).catch(error=>setError(error.message));
-  },[clientId,hasFiles]);
   if (!action) return <Modal isOpen onClose={onClose} scrollBehavior="inside"><ModalContent className="personal-agent-theme">
     <ModalHeader>{t('personalPendingReview')}</ModalHeader>
     <ModalBody className="pb-6">{readError ? <>
@@ -103,8 +103,11 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
       <Button size="sm" onPress={()=>void load()}>{t('retry')}</Button>
     </> : <Spinner size="sm" label={t('personalAgentLoading')}/>}</ModalBody>
   </ModalContent></Modal>;
+  const attachmentIds: string[] = action.kind === 'email.send' && Array.isArray(action.data.attachmentIds)
+    ? action.data.attachmentIds : [];
+  const ready = attachmentIds.every(id=>attachmentNames.has(id));
   const decide = async (decision:'approve'|'deny',edit = false) => {
-    if (deciding.current || checking) return;
+    if (deciding.current || checking || (decision === 'approve' && !ready)) return;
     deciding.current = true;
     version.current += 1;
     setBusy(true);setError('');
@@ -128,7 +131,12 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
       <p className="text-sm text-default-500">{t('personalGoogleReviewDescription')}</p>
       <p className="text-xs text-default-500">{t('personalGoogleAccount')}: {action.account}</p>
       <dl className="space-y-3 rounded-3xl border border-default-200 p-5">{labels.map(([label,value])=><div key={String(label)}><dt className="text-xs text-default-500">{t(String(label))}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{Array.isArray(value) ? value.join(', ') : String(value ?? '')}</dd></div>)}</dl>
-      {Array.isArray(data.attachmentIds) && data.attachmentIds.length > 0 && <div><p className="text-xs text-default-500">{t('personalGoogleAttachments')}</p>{data.attachmentIds.map(id=><p key={String(id)} className="text-sm">{files.find(file=>file.id === id)?.name || String(id)}</p>)}</div>}
+      {attachmentIds.length > 0 && <div>
+        <p className="text-xs text-default-500">{t('personalGoogleAttachments')}</p>
+        {attachmentIds.map(id=>attachmentNames.has(id)
+          ? <p key={id} className="break-words text-sm">{attachmentNames.get(id)}</p>
+          : <PersonalAgentAttachmentLookup key={id} clientId={clientId} id={id} onFound={loadedAttachment}/>)}
+      </div>}
       {action.target && <section className="rounded-3xl bg-default-100 p-4"><p className="text-xs text-default-500">{t('personalGoogleCurrentEvent')}</p><p className="text-sm">{action.target.title}</p><p className="text-xs">{action.target.start} — {action.target.end}</p></section>}
       {action.result && <p className="text-sm" role="status">{action.result}</p>}
       {(error || action.error) && <p className="whitespace-pre-wrap text-sm text-danger" role="alert">{error || action.error}</p>}
@@ -137,7 +145,7 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     <ModalFooter className="flex-wrap">{pending ? <>
       {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
       <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
-      <Button color="secondary" isDisabled={checking} isLoading={busy} onPress={()=>void decide('approve')}>{t(action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}</Button>
+      <Button color="secondary" isDisabled={checking || !ready} isLoading={busy} onPress={()=>void decide('approve')}>{t(action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}</Button>
     </> : <Button onPress={onClose}>{t('close')}</Button>}</ModalFooter>
   </ModalContent></Modal>;
 }

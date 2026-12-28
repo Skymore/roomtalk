@@ -62,11 +62,18 @@ export interface PersonalAgentSnapshot {
 
 export type PersonalAgentGoalInput = Pick<PersonalAgentGoal, 'title' | 'prompt' | 'schedule' | 'time' | 'timezone' | 'weekday' | 'runAt' | 'milestones' | 'category'>;
 
-const request = async <T>(clientId: string, path: string, method = 'GET', data?: Record<string, unknown>): Promise<T> => {
+const checkRequestAccount = (clientId: string) => {
   // A sleeping tab may resume before the storage event reloads its old account.
   const account = localStorage.getItem('clientId');
   const accountChanged = () => Object.assign(new Error('Account changed'), {status: 401});
   if (account && account !== clientId) throw accountChanged();
+  return () => {
+    if (localStorage.getItem('clientId') !== account) throw accountChanged();
+  };
+};
+
+const request = async <T>(clientId: string, path: string, method = 'GET', data?: Record<string, unknown>): Promise<T> => {
+  const checkAccount = checkRequestAccount(clientId);
   const token = localStorage.getItem('clientAuthToken')?.trim();
   const response = await fetch(apiPath(`/api/personal-agent${path}`), {
     method,
@@ -78,8 +85,8 @@ const request = async <T>(clientId: string, path: string, method = 'GET', data?:
     },
     ...(method !== 'GET' ? { body: JSON.stringify({ clientId, ...data }) } : {}),
   });
-  const payload = await response.json();
-  if (localStorage.getItem('clientId') !== account) throw accountChanged();
+  const payload = response.ok ? await response.json() : await response.json().catch(() => null);
+  checkAccount();
   if (!response.ok) throw Object.assign(new Error(typeof payload?.error === 'string' ? payload.error : `Personal agent request failed (${response.status})`), { status: response.status });
   return payload as T;
 };
@@ -130,6 +137,10 @@ export interface PersonalAgentMemory {
 }
 export const readPersonalAgentMemories = (clientId: string, query = '', offset = 0) =>
   request<{ memories: PersonalAgentMemory[]; total: number }>(clientId, `/memories?${new URLSearchParams({ ...(query.trim() ? { query: query.trim() } : {}), offset: String(offset), limit: '50' })}`);
+export const readPersonalAgentMemory = async (clientId: string, id: string): Promise<PersonalAgentMemory | null> => {
+  const { memories } = await request<{ memories: PersonalAgentMemory[] }>(clientId, `/memories?${new URLSearchParams({ id, limit: '1' })}`);
+  return memories[0]?.id === id ? memories[0] : null;
+};
 export const savePersonalAgentMemory = (clientId: string, entry: Pick<PersonalAgentMemory, 'kind' | 'title' | 'content'>, existing?: PersonalAgentMemory) =>
   request<{ memory: PersonalAgentMemory }>(clientId, existing ? `/memories/${encodeURIComponent(existing.id)}` : '/memories', existing ? 'PATCH' : 'POST', { ...entry, ...(existing ? { expectedUpdatedAt: existing.updatedAt } : {}) });
 export const forgetPersonalAgentMemory = (clientId: string, entry: PersonalAgentMemory) =>
@@ -151,19 +162,26 @@ export interface PersonalAgentResult {
   byteSize: number;
   createdAt: string;
 }
-export const readPersonalAgentResults = (clientId: string, roomId: string, turnId: string, offset = 0) =>
-  request<{ results: PersonalAgentResult[]; total: number }>(clientId, `/results?${new URLSearchParams({ roomId, turnId, offset: String(offset), limit: '50' })}`);
-export const readPersonalAgentResultFile = async (clientId: string, id: string): Promise<Blob> => {
+export const readPersonalAgentResults = (clientId: string, roomId: string, turnId?: string, offset = 0) =>
+  request<{ results: PersonalAgentResult[]; total: number }>(clientId, `/results?${new URLSearchParams({ roomId, ...(turnId === undefined ? {} : { turnId }), offset: String(offset), limit: '50' })}`);
+export const readPersonalAgentResultFile = (clientId: string, id: string) =>
+  readPersonalAgentBlob(clientId, `/results/${encodeURIComponent(id)}/content?clientId=${encodeURIComponent(clientId)}`, 'Unable to open result');
+
+async function readPersonalAgentBlob(clientId: string, path: string, error: string): Promise<Blob> {
+  const checkAccount = checkRequestAccount(clientId);
   const token = localStorage.getItem('clientAuthToken')?.trim();
-  const response = await fetch(apiPath(`/api/personal-agent/results/${encodeURIComponent(id)}/content?clientId=${encodeURIComponent(clientId)}`), {
+  const response = await fetch(apiPath(`/api/personal-agent${path}`), {
     cache: 'no-store', headers: { 'X-Client-Id': clientId, ...(token ? { 'X-Client-Auth-Token': token } : {}) },
   });
   if (!response.ok) {
-    const payload = await response.json();
-    throw new Error(typeof payload?.error === 'string' ? payload.error : `Unable to open result (${response.status})`);
+    const payload = await response.json().catch(() => null);
+    checkAccount();
+    throw Object.assign(new Error(typeof payload?.error === 'string' ? payload.error : `${error} (${response.status})`), {status: response.status});
   }
-  return response.blob();
-};
+  const file = await response.blob();
+  checkAccount();
+  return file;
+}
 
 export interface PersonalBrowserObservation {
   id: string; roomId: string; turnId: string; sessionId?:string;browserRoomId?:string;url: string; title: string; createdAt: string;
@@ -241,6 +259,8 @@ export interface PersonalAgentFile {
 }
 export const readPersonalAgentFiles = (clientId: string, offset = 0,id?:string) =>
   request<{ files: PersonalAgentFile[]; total: number }>(clientId, `/files?limit=50&offset=${offset}${id?`&id=${encodeURIComponent(id)}`:''}`);
+export const readPersonalAgentTaskFiles = (clientId: string, roomId: string, offset: number) =>
+  request<{ files: PersonalAgentFile[]; total: number }>(clientId, `/files?${new URLSearchParams({ roomId, limit: '50', offset: String(offset) })}`);
 export const fillPersonalAgentFile = (clientId: string,id: string,fields: Record<string,string | boolean>) =>
   request<{ file: PersonalAgentFile }>(clientId, `/files/${encodeURIComponent(id)}/fill`,'POST',{ fields });
 export const importPersonalAgentFile = async (clientId: string,file: File): Promise<{ file: PersonalAgentFile }> => {
@@ -251,13 +271,8 @@ export const importPersonalAgentFile = async (clientId: string,file: File): Prom
   if (!response.ok) throw new Error(payload.error || 'Unable to import PDF');
   return payload;
 };
-export const readPersonalAgentFile = async (clientId: string,id: string): Promise<Blob> => {
-  const response = await fetch(apiPath(`/api/personal-agent/files/${encodeURIComponent(id)}/content`), {
-    cache: 'no-store',headers: { 'X-Client-Id': clientId,'X-Client-Auth-Token': localStorage.getItem('clientAuthToken') || '' },
-  });
-  if (!response.ok) { const payload = await response.json(); throw new Error(payload.error || 'Unable to read PDF'); }
-  return response.blob();
-};
+export const readPersonalAgentFile = (clientId: string, id: string) =>
+  readPersonalAgentBlob(clientId, `/files/${encodeURIComponent(id)}/content`, 'Unable to read PDF');
 
 export interface PersonalAgentInputRequest {
   id:string; roomId:string; turnId:string; question:string; fields:{name:string;type:'text'|'checkbox'}[];
@@ -267,7 +282,7 @@ export interface PersonalAgentTaskDetail {
   canRetry: boolean;
   task?:{prompt:string;kind:'plan'|'document'|'finance'|'agent'|'monitor'};
   watch?:PersonalAgentWatch;
-  files?:PersonalAgentFile[];browsers?:PersonalBrowserFrame['session'][];
+  files?:PersonalAgentFile[];fileTotal?:number;browsers?:PersonalBrowserFrame['session'][];
   room:Room; turns:import('./types').RoomAgentTurn[]; messages:import('./types').Message[]; hasMore:boolean; requests:PersonalAgentInputRequest[];actions:PersonalGoogleAction[];
 }
 export const delegatePersonalAgentTask=(clientId:string,input:{kind:'plan'|'document'|'finance'|'agent';prompt:string;title?:string;goalId?:string;input:{csv?:string;messageId?:string}})=>request<{room:Room}>(clientId,'/tasks','POST',input);

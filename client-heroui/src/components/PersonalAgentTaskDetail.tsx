@@ -146,13 +146,20 @@ export function PersonalAgentTaskDetailView(props: TaskDetailProps) {
   return <TaskDetail key={JSON.stringify([props.clientId, props.roomId, props.requestId])} {...props} />;
 }
 
+function refreshHistory(current: PersonalAgentTaskDetail | undefined, latest: PersonalAgentTaskDetail) {
+  if (!current || !latest.hasMore) return latest;
+  // Each refresh returns a sliding window of whole turns. Keep the loaded
+  // prefix only when its boundary still connects to this window.
+  const start = current.messages.findIndex(message => message.id === latest.messages[0]?.id);
+  if (start <= 0) return latest;
+  return {...latest, messages:[...current.messages.slice(0,start), ...latest.messages], hasMore:current.hasMore};
+}
+
 function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }: TaskDetailProps) {
   const {t}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
-  const [olderMessages,setOlderMessages]=React.useState<PersonalAgentTaskDetail['messages']>([]);
-  const [hasMoreOlder,setHasMoreOlder]=React.useState<boolean>();
-  const [loadingMore,setLoadingMore]=React.useState(false);
+  const [before,setBefore]=React.useState<string>();
   const readVersion = React.useRef(0);
   const reading = React.useRef(false);
   const [readError, setReadError] = React.useState('');
@@ -165,27 +172,39 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     reported.current = true;
     onLoaded();
   }, [clientId,roomId,detail,review,checking,readError,onLoaded]);
+  const clearUnavailable = React.useCallback((failure: unknown) => {
+    const status = (failure as {status?:number})?.status;
+    if (status !== 401 && status !== 403 && status !== 404) return false;
+    // An older-page request can lose access while a snapshot is still in flight.
+    readVersion.current += 1;
+    reading.current = false;
+    setChecking(false);
+    setDetail(undefined);
+    setReview(undefined);
+    setBefore(undefined);
+    if (status !== 404) setDraftRequests([]);
+    setError('');
+    setReadError('personalPendingUnavailable');
+    return true;
+  }, []);
   const load = React.useCallback(async () => {
     const version = ++readVersion.current;
     reading.current = true;
     try {
       const value = await readPersonalAgentTask(clientId, roomId, undefined, requestId);
       if (version !== readVersion.current) return;
-      setDetail(value);
+      setDetail(current => refreshHistory(current, value));
       setReadError('');
     } catch (failure) {
-      if (version !== readVersion.current) return;
-      const unavailable = [401,403,404].includes((failure as {status:number}).status);
-      if (unavailable) setDetail(undefined);
-      if ([401,403].includes((failure as {status:number}).status)) setDraftRequests([]);
-      setReadError(unavailable ? 'personalPendingUnavailable' : requestId ? 'personalPendingLoadFailed' : 'personalAgentLoadFailed');
+      if (version !== readVersion.current || clearUnavailable(failure)) return;
+      setReadError(requestId ? 'personalPendingLoadFailed' : 'personalAgentLoadFailed');
     } finally {
       if (version === readVersion.current) {
         reading.current = false;
         setChecking(false);
       }
     }
-  }, [clientId, roomId, requestId]);
+  }, [clientId, roomId, requestId, clearUnavailable]);
 
   React.useEffect(() => {
     void load();
@@ -205,23 +224,42 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     };
   }, [clientId,load]);
 
-  const seen = new Set<string>();
-  const messages = [...olderMessages, ...(detail?.messages || [])].filter(message => {
-    if (seen.has(message.id)) return false;
-    seen.add(message.id);
-    return true;
-  });
+  const messages = detail?.messages ?? [];
+  const oldest = detail?.hasMore ? messages[0]?.id : undefined;
+  React.useEffect(() => {
+    if (!before) return;
+    if (before !== oldest) {
+      setBefore(undefined);
+      return;
+    }
+    let active = true;
+    setError('');
+    void readPersonalAgentTask(clientId, roomId, before, requestId).then(page => {
+      if (!active) return;
+      setDetail(current => current?.hasMore && current.messages[0]?.id === before
+        ? {...current, messages:[...page.messages, ...current.messages], hasMore:page.hasMore}
+        : current);
+    }).catch(failure => {
+      if (active && !clearUnavailable(failure)) setError(failure.message);
+    }).finally(() => { if (active) setBefore(undefined); });
+    return () => { active = false; };
+  }, [clientId, roomId, requestId, before, oldest, clearUnavailable]);
+
   const latestPlan=messages.filter(message=>message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan as {step:string;status:string}[]|undefined;
   const latestTurn=detail?.turns.at(-1);
   const actions = detail?.actions.filter(action => action.sourceRoomId === roomId) ?? [];
   const currentActions = actions.filter(action => action.sourceTurnId === latestTurn?.id);
   const previousActions = actions.filter(action => action.sourceTurnId !== latestTurn?.id && action.status !== 'awaiting_review');
   const finalMessage=messages.find(message=>message.id===latestTurn?.finalMessageId);
+  const selected = requestId ? detail?.requests.find(item => item.id === requestId) : undefined;
+  const showArtifacts = !requestId || (selected && detail?.turns.some(turn => turn.id === selected.turnId));
+  const sourceMessages = !showArtifacts ? [] : selected ? messages.filter(message => message.turnId === selected.turnId) : messages;
   const sourceMap=new Map<string,{url:string;title?:string|null;excerpt:string}>();
-  for(const step of readPersonalInlineSteps(messages).filter(step=>step.kind==='search')){
+  for(const step of readPersonalInlineSteps(sourceMessages).filter(step=>step.kind==='search')){
     const parsed=searchEvidenceSchema.safeParse(step.result);
     if(parsed.success)for(const source of parsed.data.results){
-      if(!sourceMap.has(source.url))sourceMap.set(source.url,{url:source.url,title:source.title,excerpt:(source.excerpts || []).join('\n').slice(0,500)});
+      // History is oldest first. A later visit supersedes an earlier excerpt.
+      sourceMap.set(source.url,{url:source.url,title:source.title,excerpt:(source.excerpts || []).join('\n').slice(0,500)});
     }
   }
   const sources=[...sourceMap.values()];
@@ -230,6 +268,13 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     !currentActions.some(item => item.status === 'awaiting_review');
   const taskStatusKey = executing ? 'personalGoogleAction_executing' : detail ? personalTaskStatusKey(detail.room) : '';
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
+  const timeline = new Map<string, PersonalAgentTaskDetail['messages']>();
+  for (const message of messages) {
+    if (!message.turnId || message.id === outcome?.id || message.messageType !== 'ai' || !message.content.trim()) continue;
+    const entries = timeline.get(message.turnId);
+    if (entries) entries.push(message);
+    else timeline.set(message.turnId, [message]);
+  }
   const cancelled=status==='cancelled',paused=status==='paused';
   const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
     if (busy || (action === 'retry' && !detail?.canRetry)) return;
@@ -248,7 +293,6 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
       setBusy(false);
     }
   };
-  const selected = requestId ? detail?.requests.find(item => item.id === requestId) : undefined;
   const activeTurn = latestTurn && (latestTurn.status === 'running' || latestTurn.status === 'complete' ||
     (latestTurn.status === 'cancelled' && detail?.room.personalAgentResumedTurnId === latestTurn.id));
   const canContinue = activeTurn && !detail?.room.personalAgentTaskControl && !paused && !cancelled && status !== 'error';
@@ -308,15 +352,14 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
       {latestTurn?.status==='error' && <p role="alert" className="text-sm text-danger">{finalMessage?.content || t('personalAgentTaskFailed')}</p>}
     </>}
     {/* In a long main chat, only load the results for the turn that asked this question. */}
-    {detail && <PersonalAgentTaskArtifacts clientId={clientId} detail={requestId
-      ? {...detail, turns:detail.turns.filter(turn => turn.id === selected?.turnId)}
-      : detail}/>}
+    {detail && showArtifacts &&
+      <PersonalAgentTaskArtifacts clientId={clientId} detail={detail} turnId={selected?.turnId}/>}
     {detail && status && <>
       {sources.length>0 && <section className="space-y-3.5" data-testid="personal-task-sources"><h3 className="text-sm font-semibold">{t('personalTaskSources')}</h3>{sources.map(source=><div key={source.url} className="space-y-1 border-l-2 border-secondary pl-3"><p className="break-words text-xs font-semibold">{source.title || source.url}</p>{source.excerpt && <p className="whitespace-pre-wrap break-words text-xs text-default-500">{source.excerpt}</p>}<a href={source.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center rounded-full bg-content2 px-4 py-2 text-xs font-semibold">{t('personalTaskOpenSource')}</a></div>)}</section>}
       <section className="space-y-4" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
-        {(hasMoreOlder ?? detail.hasMore) && <Button size="sm" variant="light" isLoading={loadingMore} onPress={()=>{const beforeMessageId=messages[0]?.id;if(!beforeMessageId)return;setLoadingMore(true);void readPersonalAgentTask(clientId,roomId,beforeMessageId).then(page=>{setOlderMessages(previous=>[...page.messages,...previous]);setHasMoreOlder(page.hasMore);}).catch(failure=>setError(failure.message)).finally(()=>setLoadingMore(false));}}>{t('personalTaskMoreHistory')}</Button>}
+        {oldest && <Button size="sm" variant="light" isLoading={!!before} onPress={()=>setBefore(oldest)}>{t('personalTaskMoreHistory')}</Button>}
         {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3.5"><div className="text-xs text-default-500"><time>{new Date(turn.startedAt).toLocaleString()}</time> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</div>
-          {messages.filter(message=>message.turnId===turn.id && message.id!==outcome?.id && message.messageType==='ai' && message.content.trim()).map(message=><p key={message.id} className="whitespace-pre-wrap break-words text-sm text-default-500">{message.content}</p>)}
+          {timeline.get(turn.id)?.map(message=><p key={message.id} className="whitespace-pre-wrap break-words text-sm text-default-500">{message.content}</p>)}
         </article>)}
         {!detail.turns.length && <p className="text-sm text-default-500">{t('personalTaskTimelineEmpty')}</p>}
       </section></>}

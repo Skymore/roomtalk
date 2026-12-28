@@ -167,7 +167,7 @@ export function PersonalAgentInbox({clientId, rooms, onTask, onChange, showError
           </section>}
           <PersonalAgentUpdates clientId={clientId} rooms={rooms} mode="list" enabled={open}
             showEmpty={!loading && !failed && total === 0} onUnreadChange={setUnread}
-            onRoomSelect={room => { close(); onTask(room.id); }} onOpenUpdates={() => {}} showError={showError}/>
+            onRoomSelect={selected ? undefined : room => { close(); onTask(room.id); }} onOpenUpdates={() => {}} showError={showError}/>
         </ModalBody>
       </ModalContent>
     </Modal>

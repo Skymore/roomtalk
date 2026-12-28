@@ -79,7 +79,7 @@ export function PersonalServerToolCard({step,open}:{step:PersonalInlineStep;open
   const tab=step.kind==='goal'?'goals':step.kind==='memory'?'memory':'activity';
   return <div className="w-full space-y-2.5 rounded-[23px] bg-content1 p-4" data-testid="personal-server-tool-card"><h3 className="text-base font-semibold">{step.loading?t('personalToolSaving',{name:label}):label}</h3>
     {failure.success?<ErrorNotice error={failure.data.error}/>:<p className="text-sm text-default-500">{t(step.loading?'personalToolServerWaiting':'personalToolSavedResult')}</p>}
-    <button type="button" className={actionClass} disabled={!open} onClick={()=>open?.(tab)}>{t('personalToolView',{name:label})}</button>
+    <button type="button" className={actionClass} disabled={!open} onClick={()=>step.memoryId ? open?.('memory',step.memoryId) : open?.(tab)}>{t('personalToolView',{name:label})}</button>
   </div>;
 }
 export function PersonalInlineTools({messages,active,open}:{messages:Message[];active:boolean;open?:PersonalWorkspaceOpener}){

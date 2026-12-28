@@ -163,6 +163,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   }));
 
   app.get('/api/personal-agent/files', withProfile(async (req,res,profile) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     if (!options.files) return res.status(503).json({ error: 'Personal files are unavailable' });
     return res.json(await options.files.list(profile.clientId,req.query));
   }));
@@ -237,6 +238,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   }));
 
   app.get('/api/personal-agent/results', withProfile(async (req, res, profile) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     if (!options.results) return res.status(503).json({ error: 'Personal results are unavailable' });
     return res.json(await options.results.list(profile.clientId, req.query));
   }));

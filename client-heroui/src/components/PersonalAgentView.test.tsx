@@ -7,6 +7,7 @@ import { signalPersonalAgentUpdate } from '../utils/personalAgentUpdates';
 import type { PersonalAgentSnapshot } from '../utils/personalAgent';
 
 const api = vi.hoisted(() => ({
+  getRoomById: vi.fn(), readPersonalAgentMemory: vi.fn(),
   readPersonalAgentPending: vi.fn(),
   personalGoogleRequest:vi.fn(),readPersonalAgentNotifications: vi.fn(), markPersonalAgentNotificationRead: vi.fn(), readPersonalAgentWatches: vi.fn(), createPersonalAgentWatch: vi.fn(), controlPersonalAgentWatch: vi.fn(), removePersonalAgentWatch: vi.fn(),
   readPersonalAgentIdeas: vi.fn(), refreshPersonalAgentIdeas: vi.fn(), acceptPersonalAgentIdea: vi.fn(), dismissPersonalAgentIdea: vi.fn(),
@@ -15,6 +16,7 @@ const api = vi.hoisted(() => ({
   mergePersonalAgentMemories: vi.fn(), readPersonalAgentMemories: vi.fn(), savePersonalAgentMemory: vi.fn(), forgetPersonalAgentMemory: vi.fn(), runPersonalAgentGoal: vi.fn(), updatePersonalAgentProfile: vi.fn(),
 }));
 vi.mock('../utils/personalAgent', () => api);
+vi.mock('../utils/socket', () => api);
 vi.mock('../utils/codexConnection', () => api);
 vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:({roomId}:{roomId:string})=><div data-testid="source-task-detail">{roomId}</div>}));
 vi.mock('react-i18next', () => { const t = (key: string) => key; return { useTranslation: () => ({ t, i18n: { language: 'en' } }) }; });
@@ -25,7 +27,7 @@ vi.mock('@heroui/react', () => ({
   Chip: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
   Spinner: ({ label }: { label: string }) => <span>{label}</span>,
   Input: ({ label, value, onValueChange, type, ...props }: Record<string, any>) => <label>{label}<input aria-label={label || props['aria-label']} value={value} type={type} onChange={event => onValueChange(event.target.value)} /></label>,
-  Textarea: ({ label, value, onValueChange }: Record<string, any>) => <label>{label}<textarea aria-label={label} value={value} onChange={event => onValueChange(event.target.value)} /></label>,
+  Textarea: ({ label, value, onValueChange, maxLength }: Record<string, any>) => <label>{label}<textarea aria-label={label} value={value} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>,
   Dropdown: ({ children }: any) => <div>{children}</div>,
   DropdownTrigger: ({ children }: any) => <div>{children}</div>,
   DropdownMenu: ({ children }: any) => <div>{children}</div>,
@@ -494,6 +496,102 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     await waitFor(() => expect(api.updatePersonalAgentProfile).toHaveBeenCalledWith('client-1', expect.objectContaining({ name: 'Willow' }), snapshot.profile.updatedAt));
     expect(callbacks.showSuccess).toHaveBeenCalledWith('personalAgentProfileSaved');
+  });
+
+  it('shows, revises and clears the profile memory and instructions with their saved revision', async () => {
+    const profile = {...snapshot.profile, memory:'Early workouts', instructions:'Write in Chinese'};
+    const revision = '2026-12-28T12:00:00Z';
+    api.getPersonalAgent.mockResolvedValue({...snapshot, profile});
+    api.updatePersonalAgentProfile.mockImplementation(async (_id: string, draft: object) => ({profile:{...profile,...draft,updatedAt:revision}}));
+    render(<PersonalAgentView {...props()}/>);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    expect((screen.getByDisplayValue(profile.memory) as HTMLTextAreaElement).maxLength).toBe(16000);
+    expect((screen.getByDisplayValue(profile.instructions) as HTMLTextAreaElement).maxLength).toBe(8000);
+    const submit = (memory: string, instructions: string) => {
+      fireEvent.change(screen.getByLabelText('personalAgentAboutYou'), {target:{value:memory}});
+      fireEvent.change(screen.getByLabelText('personalAgentInstructions'), {target:{value:instructions}});
+      fireEvent.click(screen.getByRole('button', {name:'save'}));
+    };
+    submit('Morning tennis', 'Answer in English');
+    const summary = within(await screen.findByTestId('personal-agent-profile-summary'));
+    expect(summary.getByText('Morning tennis')).toBeTruthy();
+    expect(summary.getByText('Answer in English')).toBeTruthy();
+    expect(api.updatePersonalAgentProfile).toHaveBeenCalledWith('client-1', expect.objectContaining({memory:'Morning tennis',instructions:'Answer in English'}), profile.updatedAt);
+    fireEvent.click(summary.getByRole('button',{name:'edit'}));
+    submit('', '');
+    await screen.findByTestId('personal-agent-profile-summary');
+    expect(screen.queryByText('Morning tennis')).toBeNull();
+    expect(api.updatePersonalAgentProfile).toHaveBeenLastCalledWith('client-1', expect.objectContaining({memory:'', instructions:''}), revision);
+  });
+
+  it('keeps a local profile draft beside the latest saved preferences after a conflict', async () => {
+    api.updatePersonalAgentProfile.mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}));
+    render(<PersonalAgentView {...props()}/>);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    fireEvent.change(screen.getByLabelText('personalAgentAboutYou'), {target:{value:'My local draft'}});
+    const profile = {...snapshot.profile, memory:'Edited elsewhere', instructions:'New preference', updatedAt:'2026-12-28T12:00:00Z'};
+    api.getPersonalAgent.mockResolvedValue({...snapshot, profile});
+    fireEvent.click(screen.getByRole('button',{name:'save'}));
+    await screen.findByText('personalEditConflict');
+    expect(screen.getByText(profile.memory)).toBeTruthy();
+    expect(screen.getByText(profile.instructions)).toBeTruthy();
+    expect(screen.getByDisplayValue('My local draft')).toBeTruthy();
+    expect(api.updatePersonalAgentProfile).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button',{name:'cancel'}));
+    expect(within(screen.getByTestId('personal-agent-profile-summary')).getByText(profile.memory)).toBeTruthy();
+  });
+
+  it('opens an exact memory, returns to the same chat and clears the target on exit', async () => {
+    const callbacks = props();
+    const entry = {id:'saved-note', clientId:'client-1', kind:'fact', title:'Home', content:'Saved fact', sourceRoomId:'main-1', source:'Source', createdAt:snapshot.profile.createdAt, updatedAt:snapshot.profile.updatedAt};
+    api.readPersonalAgentMemory.mockResolvedValueOnce(entry);
+    api.getRoomById.mockResolvedValueOnce(snapshot.rooms[0]);
+    render(<PersonalAgentView {...callbacks} selectedRoomId="main-1" conversation={(_threads,_computer,open) =>
+      <button onClick={() => open('memory',entry.id)}>View memory</button>}/>);
+    fireEvent.click(await screen.findByText('View memory'));
+    await screen.findByText(entry.content);
+    expect(api.readPersonalAgentMemory).toHaveBeenCalledWith('client-1', entry.id);
+    expect(api.readPersonalAgentMemories).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'personalMemoryOpenSource'}));
+    await screen.findByText('View memory');
+    expect(callbacks.onRoomSelect).toHaveBeenCalledWith(snapshot.rooms[0]);
+    openMemorySettings();
+    await screen.findByText('personalMemoryEmpty');
+    expect(api.readPersonalAgentMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops an old profile draft and its delayed save after switching accounts', async () => {
+    const callbacks = props();
+    const view = render(<PersonalAgentView {...callbacks}/>);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    let finish!: (result: unknown) => void;
+    api.updatePersonalAgentProfile.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+    fireEvent.change(screen.getByLabelText('personalAgentAboutYou'), {target:{value:'Private draft'}});
+    fireEvent.click(screen.getByRole('button',{name:'save'}));
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[],profile:{...snapshot.profile,clientId:'client-2',name:'Another agent'}});
+    localStorage.setItem('clientId','client-2');
+    view.rerender(<PersonalAgentView {...callbacks} clientId="client-2"/>);
+    await screen.findByText('Another agent');
+    openMemorySettings();
+    await act(async () => finish({profile:{...snapshot.profile,memory:'Private draft'}}));
+    expect(screen.queryByDisplayValue('Private draft')).toBeNull();
+    expect(screen.queryByText('Private draft')).toBeNull();
+    expect(callbacks.showSuccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps a missing inline memory separate from the library until explicitly opening all', async () => {
+    api.readPersonalAgentMemory.mockResolvedValueOnce(null);
+    render(<PersonalAgentView {...props()} conversation={(_threads,_computer,open) =>
+      <button onClick={() => open('memory','missing')}>View memory</button>}/>);
+    fireEvent.click(await screen.findByText('View memory'));
+    await screen.findByText('personalPendingUnavailable');
+    expect(api.readPersonalAgentMemories).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'personalMemoryShowAll'}));
+    await screen.findByText('personalMemoryEmpty');
+    expect(api.readPersonalAgentMemories).toHaveBeenCalledTimes(1);
   });
 
   it('never rolls a saved profile back to an older socket-triggered read', async () => {

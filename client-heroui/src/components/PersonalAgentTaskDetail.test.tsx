@@ -12,7 +12,8 @@ vi.mock('./PersonalAgentGoogleReview',()=>({PersonalAgentGoogleReview:()=>null})
 vi.mock('./PersonalAgentFiles',()=>({PersonalAgentFiles:()=>null}));
 vi.mock('./PersonalAgentComputer',()=>({PersonalAgentBrowserSessionCard:()=>null}));
 vi.mock('./PersonalAgentBrowser',()=>({PersonalAgentBrowserControl:()=>null}));
-vi.mock('./PersonalAgentResults',()=>({PersonalAgentResults:()=> <div data-testid="saved-result">Saved plan file</div>}));
+vi.mock('./PersonalAgentResults',()=>({PersonalAgentResults:({turnId}:{turnId?:string})=>
+  <div data-testid="saved-result" data-turn={turnId}>Saved plan file</div>}));
 
 const now='2026-10-07T12:00:00Z';
 const receipt = (status:string, id=status):PersonalGoogleAction => ({
@@ -38,6 +39,116 @@ function detail():PersonalAgentTaskDetail {
 beforeEach(()=>{localStorage.setItem('clientId','owner');vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(detail());});
 afterEach(()=>{cleanup();localStorage.clear();});
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
+
+describe('task history refresh', () => {
+  // The server returns every turn header, but only the requested page of messages.
+  function page(first: number, last: number, total = last) {
+    const data = detail();
+    const turn = data.turns[0], answer = data.messages.at(-1)!;
+    data.turns = Array.from({length:total}, (_,i) => ({...turn, id:'t'+(i+1), finalMessageId:'m'+(i+1)}));
+    data.messages = data.turns.slice(first-1,last).map(item => ({
+      ...answer, id:item.finalMessageId!, turnId:item.id, content:'Answer '+item.id,
+    }));
+    if (first === 1) data.messages.unshift(...detail().messages.slice(1,3).map(message=>({...message,turnId:'t1'})));
+    data.hasMore = first > 1;
+    return data;
+  }
+  const more = () => fireEvent.click(screen.getByText('personalTaskMoreHistory'));
+  const refresh = () => act(async () => { fireEvent.focus(window); });
+
+  it('keeps the newest evidence for a repeated URL when older turns are prepended', async () => {
+    const recent = page(101,200);
+    recent.messages.push(...detail().messages.slice(1,3).map(message=>({
+      ...message, id: 'latest-'+message.id, turnId:'t200', toolCallId:'latest-search',
+      content: message.messageType==='tool_result' ? JSON.stringify({results:[
+        {...searchResult.results[0], title:'Updated opening dates', excerpts:['Now open in November.']},
+      ]}) : '',
+    })));
+    api.readPersonalAgentTask.mockResolvedValueOnce(recent).mockResolvedValueOnce(page(1,100,200));
+    await act(async () => { open(); });
+    await screen.findByText('Now open in November.');
+    await act(async () => { more(); });
+    const sources = screen.getByTestId('personal-task-sources');
+    expect(sources.querySelectorAll('a')).toHaveLength(1);
+    expect(sources.textContent).toContain('Updated opening dates');
+    expect(sources.textContent).toContain('Now open in November.');
+    expect(sources.textContent).not.toContain('December opening confirmed.');
+  });
+
+  it('keeps all 201 answers when a refresh shifts the latest page after loading history', async () => {
+    const latest = page(102,201);
+    latest.messages[0].content = 'Updated t102';
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValueOnce(page(1,100,200))
+      .mockResolvedValue(latest);
+    await act(async () => { open(); });
+    await act(async () => { more(); });
+    expect(api.readPersonalAgentTask.mock.calls[1][2]).toBe('m101');
+    expect(screen.getAllByText(/^Answer t/)).toHaveLength(200);
+    await refresh();
+    const timeline = screen.getByTestId('personal-task-timeline');
+    expect([...timeline.querySelectorAll('article p')].map(item=>item.textContent))
+      .toEqual(Array.from({length:200}, (_,i) => i === 101 ? 'Updated t102' : 'Answer t'+(i+1)));
+    expect(screen.getByTestId('personal-task-outcome').textContent).toBe('Answer t201');
+    expect(screen.getByText('Resort opening dates')).toBeTruthy();
+    expect(screen.queryByText('personalTaskMoreHistory')).toBeNull();
+  });
+
+  it.each(['empty','unrelated'])('resets old sources and pagination on an %s snapshot', async kind => {
+    const next = kind === 'empty' ? {...detail(),turns:[],messages:[]} : page(201,300);
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValueOnce(page(1,100,200))
+      .mockResolvedValue(next);
+    await act(async () => { open(); });
+    await act(async () => { more(); });
+    expect(screen.getByText('Resort opening dates')).toBeTruthy();
+    await refresh();
+    expect(screen.queryByText('Resort opening dates')).toBeNull();
+    expect(screen.queryByText('Answer t1')).toBeNull();
+    expect(Boolean(screen.queryByText('personalTaskMoreHistory'))).toBe(next.hasMore);
+  });
+
+  it.each([201,300])('only prepends a delayed page if its boundary still exists at turn %i', async total => {
+    let finish!: (data:PersonalAgentTaskDetail)=>void;
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200))
+      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;})).mockResolvedValue(page(total-99,total));
+    await act(async () => { open(); });
+    more();
+    await refresh();
+    await act(async () => finish(page(1,100,200)));
+    expect(Boolean(screen.queryByText('Resort opening dates'))).toBe(total === 201);
+    expect(Boolean(screen.queryByText('personalTaskMoreHistory'))).toBe(total === 300);
+    expect(screen.getByTestId('personal-task-outcome').textContent).toBe('Answer t'+total);
+  });
+
+  it.each([401,403,404])('clears the view on a page %i and ignores a late snapshot', async status => {
+    let deny!: () => void, finish!: (data:PersonalAgentTaskDetail)=>void;
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(2,3))
+      .mockReturnValueOnce(new Promise((_,reject)=>{deny=()=>reject({status});}))
+      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    await act(async () => { open(); });
+    more();
+    await refresh();
+    await act(async () => deny());
+    await act(async () => finish(page(2,3)));
+    expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
+    expect(screen.queryByTestId('saved-result')).toBeNull();
+    expect(screen.getByText('personalPendingUnavailable')).toBeTruthy();
+  });
+
+  it('does not restore old pages or their sources after access is restored', async () => {
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(3,4)).mockResolvedValueOnce(page(1,2,4))
+      .mockRejectedValueOnce({status:403}).mockResolvedValue(page(3,4));
+    await act(async () => { open(); });
+    await act(async () => { more(); });
+    expect(screen.getByText('Resort opening dates')).toBeTruthy();
+    await refresh();
+    expect(screen.getByText('personalPendingUnavailable')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByText('retry')); });
+    expect(screen.getByText('personalTaskMoreHistory')).toBeTruthy();
+    expect(screen.queryByText('Resort opening dates')).toBeNull();
+    expect(screen.queryByText('Answer t1')).toBeNull();
+  });
+});
+
 describe('OpenMuse task detail layout',()=>{
   it('calls onLoaded once per displayed task and never for an obsolete response or load error', async () => {
     const onLoaded=vi.fn(),onClose=vi.fn(),onSubmit=vi.fn();
@@ -202,7 +313,8 @@ describe('OpenMuse task detail layout',()=>{
     const sources=screen.getByTestId('personal-task-sources'),timeline=screen.getByTestId('personal-task-timeline');
     for(const [before,after] of [[outcome,files],[files,saved],[saved,sources],[sources,timeline]])expect(before.compareDocumentPosition(after)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(sources).getAllByRole('link')).toHaveLength(1);
-    expect(within(sources).getByText('Resort opening dates')).toBeTruthy();
+    expect(within(sources).getByText('Repeated source')).toBeTruthy();
+    expect(within(sources).queryByText('Resort opening dates')).toBeNull();
     expect(within(sources).getByText('December opening confirmed.')).toBeTruthy();
     expect(within(sources).getByRole('link').getAttribute('href')).toBe(searchResult.results[0].url);
     expect(within(timeline).getByText('Checking resort dates')).toBeTruthy();
@@ -300,8 +412,38 @@ describe('OpenMuse task detail layout',()=>{
     api.readPersonalAgentTask.mockResolvedValue(data);
     render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
     await screen.findByText('Airport?');
-    expect(screen.getAllByTestId('saved-result')).toHaveLength(1);
+    expect(screen.getByTestId('saved-result').getAttribute('data-turn')).toBe('149');
     expect(screen.getByTestId('personal-task-timeline').querySelectorAll('article')).toHaveLength(150);
+  });
+  it('limits search sources to the selected question even with earlier results in the same room', async () => {
+    const data = detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.turns.unshift({...data.turns[0],id:'first'});
+    data.requests=[{id:'question',roomId:'task',turnId:'run',question:'Airport?',fields:[],createdAt:now}];
+    data.messages[1].turnId='run';
+    data.messages[2].turnId='run';
+    data.messages.unshift(...detail().messages.slice(1,3).map(message=>({
+      ...message, id:'old-'+message.id, turnId:'first', toolCallId:'old-search',
+      content:message.messageType==='tool_result'?JSON.stringify({results:[{
+        url:'https://example.org/old',title:'Other request',excerpts:['Old inquiry.'],
+      }]}):'',
+    })));
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
+    const sources = await screen.findByTestId('personal-task-sources');
+    expect(sources.textContent).toContain('December opening confirmed.');
+    expect(sources.textContent).not.toContain('Other request');
+    expect(sources.querySelectorAll('a')).toHaveLength(1);
+  });
+  it('does not open room artifacts when the requested turn is unavailable', async () => {
+    const data = detail();
+    data.requests = [{id:'question',roomId:'task',turnId:'removed',question:'Airport?',fields:[],createdAt:now}];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
+    await screen.findByText('personalPendingUnavailable');
+    expect(screen.queryByTestId('personal-file-thread-card')).toBeNull();
+    expect(screen.queryByTestId('saved-result')).toBeNull();
+    expect(screen.queryByTestId('personal-task-sources')).toBeNull();
   });
   it('keeps source excerpts to the original 500 character evidence limit',async()=>{
     const data=detail();data.messages[2].content=JSON.stringify({...searchResult,results:[{...searchResult.results[0],excerpts:['A'.repeat(300),'B'.repeat(900)]}]});

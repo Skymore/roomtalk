@@ -14,7 +14,7 @@ import { PersonalAgentIdeas } from './PersonalAgentIdeas';
 import { PersonalAgentMemory } from './PersonalAgentMemory';
 import { PersonalAgentGoals } from './PersonalAgentGoals';
 import { PersonalAgentChats } from './PersonalAgentChats';
-import { Button, Checkbox, Input, Spinner } from '@heroui/react';
+import { Button, Checkbox, Input, Spinner, Textarea } from '@heroui/react';
 import { Icon } from '@iconify/react';
 import { useTranslation } from 'react-i18next';
 import { getCodexConnectionStatus, type CodexConnectionStatus } from '../utils/codexConnection';
@@ -41,7 +41,6 @@ interface PersonalAgentViewProps {
 }
 
 type AgentTab = 'apps' | 'files' | 'mail' | 'calendar' | 'chats' | 'ideas' | 'tracking' | 'goals' | 'activity' | 'memory';
-interface AgentAction { (): Promise<void> }
 // OpenMuse App.tsx primary navigation; utility pages are opened from Apps.
 const tabs: { key: AgentTab; icon: string; label: string }[] = [
   { key:'chats',icon:'lucide:message-circle',label:'personalAgentChats' },
@@ -53,6 +52,22 @@ const tabs: { key: AgentTab; icon: string; label: string }[] = [
 const panelClass = 'rounded-2xl border border-divider bg-content1';
 const mutedClass = 'text-default-500';
 
+function ProfileDetails({profile}: {profile: PersonalAgentProfile}) {
+  const {t} = useTranslation();
+  return <>
+    <div className="flex flex-wrap items-center gap-3 [overflow-wrap:anywhere]">
+      <span className={`flex h-16 w-16 items-center justify-center rounded-full text-4xl ${profile.avatar==='sand'?'bg-[#ece4d7]':profile.avatar==='lilac'?'bg-[#e7e1f1]':'bg-[#d9e9f4]'}`} aria-hidden="true">🦊</span>
+      <span className="text-lg font-medium">{profile.name}</span>
+      <span className="text-xs text-default-500">{t(`personalTone_${profile.tone || 'warm'}`)}</span>
+    </div>
+    <p className="text-xs text-default-500">{t('personalShowUpdates')}: {t(profile.showUpdates !== false ? 'personalPreferenceOn' : 'personalPreferenceOff')}</p>
+    {([['personalAgentInstructions',profile.instructions],['personalAgentAboutYou',profile.memory]] as const).map(([label, value]) =>
+      value && <div key={label}>
+        <p className="text-xs text-default-500">{t(label)}</p>
+        <p className="max-h-36 overflow-y-auto whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{value}</p>
+      </div>)}
+  </>;
+}
 
 export const PersonalAgentView: React.FC<PersonalAgentViewProps> = props =>
   <AgentAccount key={props.clientId} {...props} />;
@@ -75,12 +90,19 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const [computerOpen,setComputerOpen]=React.useState(false);
   const [computerTab,setComputerTab]=React.useState<'Desktop'>();
   const [initialMail,setInitialMail]=React.useState<PersonalMail>();
+  const [memoryId,setMemoryId]=React.useState<string>();
   const [fileId,setFileId]=React.useState<string>();
   const selectingMain=React.useRef(false);
   const [appSearch,setAppSearch] = React.useState('');
   const [tab, setTab] = React.useState<AgentTab>(() => new URLSearchParams(window.location.search).get('tab') === 'activity' ? 'activity' : 'chats');
   const profileDirty = React.useRef(false);
-  React.useEffect(()=>{if(tab !== 'memory')setEditingProfile(false);},[tab]);
+  React.useEffect(()=>{
+    if (tab !== 'memory') {
+      setMemoryId(undefined);
+      profileDirty.current = false;
+      setEditingProfile(false);
+    }
+  },[tab]);
   React.useEffect(()=>{if(conversationSelection)setTab('chats');},[conversationSelection]);
 
   const refreshVersion = React.useRef(0);
@@ -134,14 +156,6 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
 
   const isConnected = connection?.status === 'connected';
 
-  const mutate = async (action: AgentAction) => {
-    if (isBusy) return;
-    setIsBusy(true);
-    try { await action(); } catch (error) {
-      showError(error instanceof Error ? error.message : t('personalAgentUpdateFailed'));
-    } finally { setIsBusy(false); }
-  };
-
   const editProfile = (changes: Partial<PersonalAgentProfile>) => {
     profileDirty.current = true;
     setProfileDraft(previous => previous ? { ...previous, ...changes } : previous);
@@ -156,6 +170,32 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       <Button onPress={() => { setIsLoading(true); void refresh(); }}>{t('retry')}</Button>
     </div>
   );
+
+  const profileConflict = profileDraft.updatedAt !== snapshot.profile.updatedAt;
+  const saveProfile = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (isBusy || profileConflict) return;
+    setIsBusy(true);
+    try {
+      const {profile} = await updatePersonalAgentProfile(clientId, profileDraft, profileDraft.updatedAt);
+      if (localStorage.getItem('clientId') !== clientId) return;
+      refreshVersion.current += 1;
+      profileDirty.current = false;
+      setSnapshot(previous => previous ? {...previous,profile} : previous);
+      setProfileDraft(profile);
+      setEditingProfile(false);
+      showSuccess(t('personalAgentProfileSaved'));
+    } catch (error) {
+      if (localStorage.getItem('clientId') !== clientId) return;
+      if (error instanceof Error && 'status' in error && error.status === 409) await refresh();
+      else showError(error instanceof Error ? error.message : t('personalAgentUpdateFailed'));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+  const memoryLibrary = <PersonalAgentMemory clientId={clientId} rooms={rooms} memoryId={memoryId}
+    onShowAll={() => setMemoryId(undefined)} onRoomSelect={room => {setTab('chats'); onRoomSelect(room);}}
+    showError={showError} showSuccess={showSuccess}/>;
 
   return (
     <div className="personal-agent-theme flex h-full min-h-0 w-full flex-col bg-background text-foreground" style={{paddingTop:'env(safe-area-inset-top)',paddingBottom:'env(safe-area-inset-bottom)'}} data-testid="personal-agent-view">
@@ -172,7 +212,11 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
         {(['files','memory','tracking','mail','calendar'] as AgentTab[]).includes(tab) && <Button size="sm" variant="light" className="mb-[18px]" onPress={()=>setTab('apps')} startContent={<Icon icon="lucide:arrow-left" />}>{t('personalAgentBackToApps')}</Button>}
         {tab!=='chats' && <h2 className="mb-[22px] text-[25px] font-semibold">{t(tab==='activity'?'personalAgentActivity':tab==='ideas'?'personalAgentIdeas':tab==='goals'?'personalAgentGoals':tab==='apps'?'personalAgentApps':tab==='mail'?'personalGoogleMail':tab==='calendar'?'personalGoogleCalendar':tab==='files'?'personalAgentFiles':tab==='tracking'?'personalAgentTracking':'personalAgentPersonalityMemory')}</h2>}
-        {conversation && tab === 'chats' ? <div className="h-full min-h-0">{conversation(()=>setThreadsOpen(true),tab=>{setComputerTab(tab);setComputerOpen(true);},(target,mail)=>{setInitialMail(mail);setTab(target);})}</div> : <div className="space-y-5">
+        {conversation && tab === 'chats' ? <div className="h-full min-h-0">{conversation(()=>setThreadsOpen(true),tab=>{setComputerTab(tab);setComputerOpen(true);},(target,detail)=>{
+          setInitialMail(target==='mail' && typeof detail!=='string' ? detail : undefined);
+          setMemoryId(target==='memory' && typeof detail==='string' ? detail : undefined);
+          setTab(target);
+        })}</div> : <div className="space-y-5">
         {tab === 'apps' && <section className="space-y-5">
           <Input variant="bordered" labelPlacement="outside" label={t('personalAgentSearchApps')} placeholder={t('personalAgentSearchApps')} value={appSearch} onValueChange={setAppSearch} />
           {!isConnected && !appSearch.trim() && <div className={`${panelClass} flex items-center gap-3 p-4`}><span className="text-2xl" aria-hidden="true">🦊</span><div className="min-w-0 flex-1"><p className="text-sm font-semibold">{t('personalAgentConnection')}</p><p className={`text-xs ${mutedClass}`}>{t(isConnected ? 'codexConnectionStatusConnected' : 'personalAgentConnectionHint')}</p></div>{!isConnected && <Button size="sm" onPress={onOpenConnections}>{t('personalAgentConnectAccount')}</Button>}</div>}
@@ -201,31 +245,38 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} onTask={setTaskId} showError={showError}/>}
 
         {tab === 'memory' && <section className="space-y-5">
-          <div id="personal-personality-memory" className="space-y-5">{!editingProfile ? <section className={`${panelClass} space-y-4 p-5 sm:p-6`} data-testid="personal-agent-profile-summary">
-            <div className="flex items-center justify-between"><h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3><Button size="sm" variant="light" onPress={()=>{profileDirty.current=false;setProfileDraft(snapshot.profile);setEditingProfile(true);}}>{t('edit')}</Button></div>
-            <div className="flex items-center gap-3"><span className={`flex h-16 w-16 items-center justify-center rounded-full text-4xl ${snapshot.profile.avatar==='sand'?'bg-[#ece4d7]':snapshot.profile.avatar==='lilac'?'bg-[#e7e1f1]':'bg-[#d9e9f4]'}`} aria-hidden="true">🦊</span><span className="text-lg font-medium">{snapshot.profile.name}</span><span className="text-xs text-default-500">{t(`personalTone_${snapshot.profile.tone || 'warm'}`)}</span></div>
-            <p className="text-xs text-default-500">{t('personalShowUpdates')}: {t(snapshot.profile.showUpdates !== false ? 'personalPreferenceOn' : 'personalPreferenceOff')}</p>
-          </section> : <form className={`${panelClass} space-y-5 p-5 sm:p-6`} onSubmit={event => { event.preventDefault(); void mutate(async () => {
-          const { profile } = await updatePersonalAgentProfile(clientId, profileDraft, profileDraft.updatedAt);
-          refreshVersion.current += 1;
-          profileDirty.current = false;
-          setSnapshot(previous => previous ? { ...previous, profile } : previous);
-          setProfileDraft(profile);
-          setEditingProfile(false);
-          showSuccess(t('personalAgentProfileSaved'));
-        }); }}>
-          <h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3>
-          <div className="flex justify-center gap-4" role="radiogroup" aria-label={t('personalAgentAvatar')}>{(['sky','sand','lilac'] as const).map(avatar=><button key={avatar} type="button" role="radio" aria-label={t(`personalAvatar_${avatar}`)} aria-checked={profileDraft.avatar===avatar} onClick={()=>editProfile({avatar})} className={`rounded-3xl p-2 ${profileDraft.avatar===avatar?'ring-2 ring-secondary':''}`}><span className={`flex h-16 w-16 items-center justify-center rounded-full text-4xl ${avatar==='sky'?'bg-[#d9e9f4]':avatar==='sand'?'bg-[#ece4d7]':'bg-[#e7e1f1]'}`}>🦊</span></button>)}</div>
-          <Input variant="bordered" labelPlacement="outside" label={t('personalAgentName')} value={profileDraft.name} maxLength={100} isRequired onValueChange={name=>editProfile({name})}/>
-          <div className="flex flex-wrap gap-2" role="group" aria-label={t('personalAgentTone')}>{(['warm','concise','thoughtful'] as const).map(tone=><Button key={tone} size="sm" variant={profileDraft.tone === tone || (!profileDraft.tone && tone === 'warm') ? 'flat' : 'light'} aria-pressed={profileDraft.tone === tone || (!profileDraft.tone && tone === 'warm')} onPress={()=>editProfile({tone})}>{t(`personalTone_${tone}`)}</Button>)}</div>
-          <div className="space-y-3">
-            <Checkbox isSelected={profileDraft.showUpdates !== false} onValueChange={showUpdates => editProfile({ showUpdates })}>{t('personalShowUpdates')}</Checkbox>
-            <p className="text-xs text-default-500">{t('personalNotificationPreferencesHint')}</p>
-          </div>
-          <Button variant="light" onPress={()=>{profileDirty.current=false;setProfileDraft(snapshot.profile);setEditingProfile(false);}}>{t('cancel')}</Button>
-          <Button type="submit" color="secondary" isLoading={isBusy} isDisabled={!profileDraft.name.trim() || !profileDraft.avatar.trim()}>{t('save')}</Button>
-        </form>}
-            <PersonalAgentMemory clientId={clientId} rooms={rooms} onRoomSelect={onRoomSelect} showError={showError} showSuccess={showSuccess} />
+          <div id="personal-personality-memory" className="space-y-5">
+            {memoryId && memoryLibrary}
+            {!editingProfile ? <section className={`${panelClass} space-y-4 p-5 sm:p-6`} data-testid="personal-agent-profile-summary">
+              <div className="flex items-center justify-between"><h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3><Button size="sm" variant="light" onPress={()=>{profileDirty.current=false;setProfileDraft(snapshot.profile);setEditingProfile(true);}}>{t('edit')}</Button></div>
+              <ProfileDetails profile={snapshot.profile}/>
+            </section> : <form className={`${panelClass} space-y-5 p-5 sm:p-6`} onSubmit={saveProfile}>
+              <h3 className="text-base font-semibold">{t('personalAgentYourAgent')}</h3>
+              {profileConflict && <>
+                <p role="alert" className="text-sm text-danger">{t('personalEditConflict')}</p>
+                <div className="space-y-3 rounded-xl bg-content2 p-3">
+                  <h4 className="text-sm font-medium">{t('personalLatestVersion')}</h4>
+                  <ProfileDetails profile={snapshot.profile}/>
+                </div>
+                <h4 className="text-sm font-medium">{t('personalTaskLocalDraft')}</h4>
+              </>}
+              <fieldset className="min-w-0 space-y-5" disabled={isBusy}>
+                <div className="flex justify-center gap-1 sm:gap-4" role="radiogroup" aria-label={t('personalAgentAvatar')}>{(['sky','sand','lilac'] as const).map(avatar=><button key={avatar} type="button" role="radio" aria-label={t(`personalAvatar_${avatar}`)} aria-checked={profileDraft.avatar===avatar} onClick={()=>editProfile({avatar})} className={`rounded-3xl p-1 sm:p-2 ${profileDraft.avatar===avatar?'ring-2 ring-secondary':''}`}><span className={`flex h-16 w-16 items-center justify-center rounded-full text-4xl ${avatar==='sky'?'bg-[#d9e9f4]':avatar==='sand'?'bg-[#ece4d7]':'bg-[#e7e1f1]'}`}>🦊</span></button>)}</div>
+                <Input variant="bordered" labelPlacement="outside" label={t('personalAgentName')} value={profileDraft.name} maxLength={100} isRequired onValueChange={name=>editProfile({name})}/>
+                <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} label={t('personalAgentInstructions')}
+                  description={t('personalAgentInstructionsDescription')} value={profileDraft.instructions} maxLength={8000} onValueChange={instructions=>editProfile({instructions})}/>
+                <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} label={t('personalAgentAboutYou')}
+                  description={t('personalAgentMemoryFieldDescription')} value={profileDraft.memory} maxLength={16000} onValueChange={memory=>editProfile({memory})}/>
+                <div className="flex flex-wrap gap-2" role="group" aria-label={t('personalAgentTone')}>{(['warm','concise','thoughtful'] as const).map(tone=><Button key={tone} size="sm" variant={profileDraft.tone === tone || (!profileDraft.tone && tone === 'warm') ? 'flat' : 'light'} aria-pressed={profileDraft.tone === tone || (!profileDraft.tone && tone === 'warm')} onPress={()=>editProfile({tone})}>{t(`personalTone_${tone}`)}</Button>)}</div>
+                <div className="space-y-3">
+                  <Checkbox isSelected={profileDraft.showUpdates !== false} onValueChange={showUpdates => editProfile({ showUpdates })}>{t('personalShowUpdates')}</Checkbox>
+                  <p className="text-xs text-default-500">{t('personalNotificationPreferencesHint')}</p>
+                </div>
+              </fieldset>
+              <Button variant="light" isDisabled={isBusy} onPress={()=>{profileDirty.current=false;setProfileDraft(snapshot.profile);setEditingProfile(false);}}>{t('cancel')}</Button>
+              <Button type="submit" color="secondary" isLoading={isBusy} isDisabled={profileConflict || !profileDraft.name.trim() || !profileDraft.avatar.trim()}>{t('save')}</Button>
+            </form>}
+            {!memoryId && memoryLibrary}
           </div>
         </section>}
         </div>}
