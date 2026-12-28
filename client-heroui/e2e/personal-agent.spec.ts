@@ -451,8 +451,8 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   } finally { await otherContext.close(); }
 });
 
-const signInToMemory = async (page: Page) => {
-  const clientId = await seedClient(page.context(),uniqueName('memory-mobile'));
+const signInToPersonalAgent = async (page: Page) => {
+  const clientId = await seedClient(page.context(),uniqueName('agent-mobile'));
   await openRoomsPage(page);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click();
   await page.getByLabel('User ID password',{exact:true}).first().fill('Memory-mobile-2026');
@@ -464,7 +464,7 @@ const signInToMemory = async (page: Page) => {
 
 test('keeps the loaded memory window in sync when another device deletes, edits, adds or merges notes', async ({page,request}) => {
   test.setTimeout(60000);
-  const headers = await signInToMemory(page);
+  const headers = await signInToPersonalAgent(page);
   const endpoint = `${serverURL}/api/personal-agent/memories`;
   const add = async (content:string) => {
     const response = await request.post(endpoint,{headers,data:{kind:'fact',title:content,content}});
@@ -534,7 +534,7 @@ test('keeps the loaded memory window in sync when another device deletes, edits,
 });
 
 test('repairs an outdated memory title and keeps an unsaved profile when another device changes it', async ({page,request}) => {
-  const headers = await signInToMemory(page);
+  const headers = await signInToPersonalAgent(page);
   const endpoint = `${serverURL}/api/personal-agent`;
   const response=await request.post(endpoint+'/memories',{headers,data:{kind:'fact',title:'I live in Shanghai',content:'I live in Hangzhou'}});
   expect(response.status()).toBe(201);
@@ -573,7 +573,7 @@ test('repairs an outdated memory title and keeps an unsaved profile when another
 });
 
 test('corrects an auto-titled memory, searches it, and clears saved profile context on mobile', async ({page,request}) => {
-  const headers=await signInToMemory(page);
+  const headers=await signInToPersonalAgent(page);
   await page.setViewportSize({width:390,height:844});
   await openMemorySettings(page);
   const summary = page.getByTestId('personal-agent-profile-summary');
@@ -1653,6 +1653,49 @@ test('reviews a standalone email from Updates without an implicit decision', asy
   await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).last().click();
   await expect(page.getByText("You're all caught up", {exact: true})).toBeVisible();
   await expect(item).toHaveCount(0);
+});
+
+test('rejects old confirmations when another device plans new work before the request arrives', async ({page,request}) => {
+  await page.setViewportSize({width:390,height:844});
+  const headers = await signInToPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const title = 'Summer trip';
+  const created = await request.post(`${root}/goals`,{headers,data:{title,prompt:title}});
+  expect(created.ok()).toBe(true);
+  const {goal} = await created.json();
+  await page.reload();
+  await page.getByRole('button',{name:'Goals',exact:true}).click();
+  await page.getByRole('button',{name:'Open goal: '+title,exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  for (const [action,confirm,suffix,task] of [
+    ['Cancel work','Confirm cancellation','/cancel','Check the train schedule'],
+    ['Delete goal','Confirm deletion','','Plan walking routes'],
+  ]) {
+    const url = `${root}/goals/${goal.id}${suffix}`;
+    await dialog.getByRole('button',{name:action,exact:true}).click();
+    // Delay only the outgoing confirmation. Both operations reach the real API.
+    let roomId: string | undefined;
+    await page.route(url,async route => {
+      const response = await request.post(`${root}/tasks`,{headers,data:{
+        kind:'plan',goalId:goal.id,prompt:task,title:task,input:{},
+      }});
+      if (response.status() === 201) roomId = (await response.json()).room.id;
+      await route.continue();
+    },{times:1});
+    const [response] = await Promise.all([
+      page.waitForResponse(url),dialog.getByRole('button',{name:confirm,exact:true}).click(),
+    ]);
+    expect(roomId).toBeTruthy();
+    expect(response.status()).toBe(409);
+    await expect(dialog.getByRole('alert')).toContainText('The goal changed.');
+    await expect(dialog.getByRole('button',{name:confirm,exact:true})).toHaveCount(0);
+    await expect(dialog.getByRole('button').filter({hasText:task})).toBeVisible();
+    const {room} = await (await request.get(`${root}/tasks/${roomId}`,{headers})).json();
+    expect(room.personalAgentGoalId).toBe(goal.id);
+    expect(room.personalAgentTaskControl).toBeUndefined();
+    const {goals} = await (await request.get(root,{headers})).json();
+    expect(goals).toMatchObject([{id:goal.id,enabled:true}]);
+  }
 });
 
 test('confirms goal cancellation and deletion and rejects a stale answer on mobile', async ({page, context, request}) => {

@@ -285,6 +285,28 @@ describe('OpenMuse task detail layout',()=>{
     expect(screen.queryByText('December ski trip')).toBeNull();
   });
 
+  it('waits for a remote worker to stop before enabling an explicit resume', async () => {
+    const pausing = detail();
+    pausing.room.personalAgentTaskStatus = 'paused';
+    pausing.room.personalAgentTaskControl = 'paused';
+    pausing.turns[0].status = 'running';
+    const stopped = {...pausing, turns: [{...pausing.turns[0], status:'cancelled' as const}]};
+    api.readPersonalAgentTask.mockResolvedValueOnce(pausing).mockResolvedValue(stopped);
+    api.controlPersonalAgentTask.mockResolvedValue({room:stopped.room});
+    open();
+    const resume = await screen.findByRole('button',{name:'personalAgentResume'});
+    expect((resume as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('personalTaskPausing')).toBeTruthy();
+    expect(screen.getByText('personalTaskCancel')).toBeTruthy();
+    fireEvent.click(resume);
+    await act(async () => { fireEvent.focus(window); });
+    expect((resume as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText('personalTaskPausing')).toBeNull();
+    expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(resume); });
+    expect(api.controlPersonalAgentTask).toHaveBeenCalledWith('owner','task','resume');
+  });
+
   it('does not undo a successful pause when a slower poll finishes', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {

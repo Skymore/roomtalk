@@ -358,6 +358,36 @@ describe('PersonalAgentView', () => {
     return callbacks;
   };
 
+  it('uses the new goal version after planning a task on this device', async () => {
+    await openGoal();
+    const goal={...snapshot.goals[0],updatedAt:'2026-10-06T15:00:00Z'};
+    const task={...snapshot.rooms[0],id:'plan',name:'New itinerary',personalAgentGoalId:goal.id,personalAgentThreadKind:'task'};
+    api.delegatePersonalAgentTask.mockResolvedValueOnce({room:task});
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[goal],rooms:[...snapshot.rooms,task]});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalGoalPlan'}));});
+    expect(screen.getByTestId('source-task-detail').textContent).toBe('plan');
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));
+    expect(screen.getByText('New itinerary')).toBeTruthy();
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:{...goal,enabled:false}});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));});
+    expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1',goal.id,{enabled:false,completed:false},goal.updatedAt);
+  });
+
+  it('refreshes an outdated goal after a rejected edit without resubmitting it', async () => {
+    await openGoal();
+    const latest={...snapshot.goals[0],prompt:'Review the new plan',updatedAt:'2026-10-06T15:00:00Z'};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[latest]});
+    api.updatePersonalAgentGoal.mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}))
+      .mockResolvedValueOnce({goal:{...latest,completedAt:latest.updatedAt}});
+    const complete=screen.getByRole('button',{name:'personalAgentCompleteGoal'});
+    await act(async()=>{fireEvent.click(complete);});
+    expect(screen.getByText('personalGoalChanged')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByText(latest.prompt)).toBeTruthy();
+    expect(api.updatePersonalAgentGoal).toHaveBeenCalledTimes(1);
+    await act(async()=>{fireEvent.click(complete);});
+    expect(api.updatePersonalAgentGoal).toHaveBeenLastCalledWith('client-1',latest.id,{completed:true},latest.updatedAt);
+  });
+
   it('only cancels work after confirmation and still allows a fresh task on the retained goal', async () => {
     const goal=snapshot.goals[0];
     const saved={...goal,enabled:false,updatedAt:'2026-10-06T15:00:00Z'};

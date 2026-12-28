@@ -36,8 +36,8 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
   const [results, setResults] = React.useState<PersonalAgentResult[]>([]);
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string>();
+  const [pageError, setPageError] = React.useState<{message:string; more:boolean}>();
   const [revoked, setRevoked] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
   const [busy, setBusy] = React.useState('');
   const [copied, setCopied] = React.useState(false);
   const [preview, setPreview] = React.useState<{ result: PersonalAgentResult; text?: string; url?: string }>();
@@ -55,12 +55,18 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
   React.useLayoutEffect(() => invalidate, [invalidate]);
   React.useEffect(() => () => { if (preview?.url) release(preview.url); }, [preview, release]);
 
-  const fail = React.useCallback((failure: unknown) => {
+  const fail = React.useCallback((failure: unknown, offset?: number) => {
+    const message = failure instanceof Error ? failure.message : '';
     if ([401,403,404].includes((failure as {status?:number})?.status ?? 0)) {
       invalidate();
+      setPageError(undefined);
       setRevoked(true); setPreview(undefined); setResults([]); setTotal(0); setBusy('');
+    } else if (offset !== undefined) {
+      // Keep the user's pending page even if the first-page poll also fails.
+      setPageError(previous => !offset && previous?.more ? previous : {message, more:!!offset});
+      return;
     }
-    setError(failure instanceof Error ? failure.message : '');
+    setError(message);
   }, [invalidate]);
   const active = React.useCallback((version: number) => {
     if (revision.current !== version) return false;
@@ -86,8 +92,10 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
           if (!found.results.length || !found.results.every((item, i) => item.id === previous[i]?.id)) return found.results;
           return [...found.results, ...previous.slice(found.results.length, found.total)];
         });
+        // A successful first-page poll does not recover a failed next page.
+        setPageError(previous => !offset && previous?.more && found.total > found.results.length ? previous : undefined);
         setTotal(found.total); setError(undefined);
-      } catch (failure) { if (active(version)) fail(failure); }
+      } catch (failure) { if (active(version)) fail(failure,offset); }
       finally { if (offset && active(version)) setBusy(''); }
     });
     return queue.current;
@@ -106,7 +114,7 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
       if (document.visibilityState === 'visible') void refresh();
     }, 5000) : undefined;
     return () => window.clearInterval(interval);
-  }, [current.id, current.status, attempt, revoked, load]);
+  }, [current.id, current.status, revoked, load]);
 
   const open = async (result: PersonalAgentResult, download = false) => {
     const version = revision.current;
@@ -131,7 +139,8 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
     } catch (failure) { if (active(version)) fail(failure); }
     finally { if (active(version)) setBusy(''); }
   };
-  if (!results.length && error === undefined && !preview) return null;
+  const failure = error ?? pageError?.message;
+  if (!results.length && failure === undefined && !preview) return null;
   const ordinals = new Map(turns.map((turn, index) => [turn.id, index + 1]));
   return <div className="mx-auto w-full max-w-3xl space-y-3 px-1">
     {results.map(result => <article key={result.id} className="space-y-3 rounded-[22px] bg-content2 p-[18px]" data-testid="personal-result-card">
@@ -146,9 +155,12 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
         <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void open(result, true)} startContent={<Icon icon="lucide:download" />}>{t('personalResultDownload')}</Button>
       </div>
     </article>)}
-    {results.length < total && <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void load(results.length)}>{t('personalResultMore')}</Button>}
-    {error !== undefined && <div className="text-sm" role="alert"><p className="text-danger">{error || t('personalAgentLoadFailed')}</p>
-      <Button size="sm" variant="light" onPress={() => { setRevoked(false); setAttempt(value => value + 1); }}>{t('retry')}</Button>
+    {results.length < total && !pageError?.more && <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void load(results.length)}>{t('personalResultMore')}</Button>}
+    {failure !== undefined && <div className="text-sm" role="alert"><p className="text-danger">{failure || t('personalAgentLoadFailed')}</p>
+      <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => {
+        if (revoked) setRevoked(false);
+        else void load(pageError?.more ? results.length : 0);
+      }}>{t('retry')}</Button>
     </div>}
     {!revoked && <Modal isOpen={Boolean(preview)} onClose={() => setPreview(undefined)} size="4xl" scrollBehavior="inside" classNames={{ base: 'max-h-[90dvh] bg-content1' }}>
       <ModalContent className="personal-agent-theme">{preview && <><ModalHeader className="min-w-0 break-words">{preview.result.title}</ModalHeader>

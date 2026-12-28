@@ -54,7 +54,21 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const goal=goals.find(item=>item.id===selected);
   const activeGoals=goals.filter(item=>!item.completedAt);
   const completedGoals=goals.filter(item=>item.completedAt);
-  async function act(action:GoalAction){if(busy)return;setBusy(true);setError('');try{await action();}catch(error){setError(error instanceof Error?error.message:String(error));}finally{setBusy(false);}}
+  async function act(action:GoalAction) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+    } catch (failure) {
+      if (goal && [404,409].includes((failure as {status?:number})?.status ?? 0)) {
+        setConfirmation(undefined);
+        onRefresh();
+        setError(t('personalGoalChanged'));
+        showError(t('personalGoalChanged'));
+      } else setError(failure instanceof Error ? failure.message : String(failure));
+    } finally { setBusy(false); }
+  }
   const update=(body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(async()=>{
     if(!goal)return;const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);onGoalsChange(previous=>previous.map(item=>item.id===goal.id?saved.goal:item));
     if(saved.goal.completedAt && !goal.completedAt)setSelected(undefined);
@@ -68,26 +82,18 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const submitConfirmation = () => act(async () => {
     if (!confirmation || changed) return;
     const {action,goal:target} = confirmation;
-    try {
-      if (action === 'delete') {
-        await deletePersonalAgentGoal(clientId,target.id,target.updatedAt);
-        onGoalsChange(previous => previous.filter(item => item.id !== target.id));
-        setSelected(undefined);
-        showSuccess(t('personalGoalDeleted'));
-      } else {
-        const saved = await cancelPersonalAgentGoal(clientId,target.id,target.updatedAt);
-        onGoalsChange(previous => previous.map(item => item.id === target.id ? saved.goal : item));
-        showSuccess(t('personalAgentCancellationRequested'));
-      }
-      setConfirmation(undefined);
-      onRefresh();
-    } catch (failure) {
-      if (![404,409].includes((failure as {status:number}).status)) throw failure;
-      setConfirmation(undefined);
-      onRefresh();
-      setError(t('personalGoalChanged'));
-      showError(t('personalGoalChanged'));
+    if (action === 'delete') {
+      await deletePersonalAgentGoal(clientId,target.id,target.updatedAt);
+      onGoalsChange(previous => previous.filter(item => item.id !== target.id));
+      setSelected(undefined);
+      showSuccess(t('personalGoalDeleted'));
+    } else {
+      const saved = await cancelPersonalAgentGoal(clientId,target.id,target.updatedAt);
+      onGoalsChange(previous => previous.map(item => item.id === target.id ? saved.goal : item));
+      showSuccess(t('personalAgentCancellationRequested'));
     }
+    setConfirmation(undefined);
+    onRefresh();
   });
   const renderGoal=(goal:PersonalAgentGoal)=><button key={goal.id} type="button" className="flex w-full items-center gap-3 py-3 text-left [overflow-wrap:anywhere]" aria-label={t('personalGoalOpen',{title:goal.title})} onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setError('');}}>
     <Icon icon="lucide:square" className={`h-5 w-5 shrink-0 ${goal.completedAt?'fill-success text-success':'text-default-400'}`}/><span className="min-w-0 flex-1"><span className="block">{goal.title}</span><span className="mt-1 line-clamp-2 text-sm text-default-500">{goal.completedAt ? t(status(goal)) : goal.prompt || t(status(goal))}</span></span><Icon icon="lucide:chevron-right" className="text-default-400"/>
@@ -137,7 +143,12 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {!goal.completedAt && <div className="flex flex-wrap gap-2"><Button size="sm" isLoading={busy} onPress={()=>void update({enabled:!goal.enabled,completed:false})}>{t(goal.enabled?'personalAgentPause':'personalAgentResume')}</Button>
         <Button size="sm" isLoading={busy} onPress={()=>void update({completed:true})}>{t('personalAgentCompleteGoal')}</Button>
-        <Button size="sm" color="secondary" isLoading={busy} onPress={()=>void act(async()=>{const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:`Plan: ${goal.title}`,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,input:{}});setSelected(undefined);setTaskId(saved.room.id);})}>{t('personalGoalPlan')}</Button>
+        <Button size="sm" color="secondary" isLoading={busy} onPress={()=>void act(async()=>{
+          const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:`Plan: ${goal.title}`,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,input:{}});
+          setSelected(undefined);
+          setTaskId(saved.room.id);
+          onRefresh();
+        })}>{t('personalGoalPlan')}</Button>
       </div>}
       <div className="flex flex-wrap items-center gap-1 border-t border-divider pt-2">
         {!goal.completedAt && <Button size="sm" variant="light" isDisabled={busy} onPress={()=>confirm('cancel')}>{t('personalAgentCancelWork')}</Button>}

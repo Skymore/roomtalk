@@ -63,6 +63,54 @@ function interceptPoll() {
   };
 }
 describe('result refresh and authenticated files', () => {
+  it.each(['complete','running'] as const)('retries the failed next page after a %s turn refresh', async status => {
+    const tick = interceptPoll();
+    const first = Array.from({length:50}, (_,i) => ({...result,id:String(i),title:'Plan '+i}));
+    let offline = true;
+    api.readPersonalAgentResults.mockImplementation(async (_client, _room, _turn, offset = 0) => {
+      if (offset === 50 && offline) {
+        offline = false;
+        throw Object.assign(new Error('Temporarily unavailable'), {status:503});
+      }
+      return {results:offset ? [result] : first,total:51};
+    });
+    render(<PersonalAgentResults clientId="owner" turn={{...turn,status}} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultMore'));
+    await screen.findByText('Temporarily unavailable');
+    if (status === 'running') {
+      api.readPersonalAgentResults.mockRejectedValueOnce(new Error('Background refresh failed'));
+      await act(async () => tick());
+      expect(screen.getByRole('alert').textContent).toContain('Temporarily unavailable');
+      await act(async () => tick());
+    }
+    expect(screen.getByRole('alert').textContent).toContain('Temporarily unavailable');
+    expect(screen.getAllByTestId('personal-result-card')).toHaveLength(50);
+    await act(async () => { fireEvent.click(screen.getByText('retry')); });
+    expect(api.readPersonalAgentResults.mock.calls.map(call => call[3] ?? 0))
+      .toEqual(status === 'running' ? [0,50,0,0,50] : [0,50,50]);
+    expect(screen.getAllByRole('heading').map(node=>node.textContent)).toEqual([...first,result].map(item=>item.title));
+    expect(screen.queryByText('personalResultMore')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('drops a failed page and restarts at the beginning after losing access', async () => {
+    const tick = interceptPoll();
+    api.readPersonalAgentResults.mockResolvedValueOnce({results:[result],total:2})
+      .mockRejectedValueOnce(new Error('Temporary outage'))
+      .mockRejectedValueOnce(Object.assign(new Error('Access revoked'),{status:403}))
+      .mockResolvedValueOnce({results:[{...result,title:'Current file'}],total:1});
+    render(<PersonalAgentResults clientId="owner" turn={{...turn,status:'running'}} canInteract />);
+    fireEvent.click(await screen.findByText('personalResultMore'));
+    await screen.findByText('Temporary outage');
+    await act(async () => tick());
+    expect(screen.queryByText(result.title)).toBeNull();
+    expect(screen.getByText('Access revoked')).toBeTruthy();
+    fireEvent.click(screen.getByText('retry'));
+    await screen.findByText('Current file');
+    expect(api.readPersonalAgentResults.mock.calls.map(call => call[3] ?? 0)).toEqual([0,1,0,0]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('keeps user-loaded pages in server order after a running turn refresh and completion', async () => {
     const tick = interceptPoll();
     const first = Array.from({length:50}, (_, index) => ({...result,id:'id'+index, title:'Item '+index}));

@@ -194,6 +194,185 @@ test('source task controls persist pauses, preserve queued input, fence executio
     assert.equal(await store.claimNextCodeAgentQueuedMessage(room.id),null);assert.ok(wakes>=2);assert.ok(interrupts>=3);
   }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}
 });
+test('resume waits for the durable result of a turn running on another app', {skip:!url}, async t => {
+  const pool = createPostgresPool(url!, logger as any), store = new PostgresStore(pool, logger as any);
+  const owner = 'remote-pause-' + randomUUID();
+  try {
+    await store.initializeSchema();
+    await store.createPasswordAccountForClient({clientId:owner, accountId:owner, now:new Date().toISOString()});
+    await store.ensurePersonalAgentProfile(owner);
+    const scheduler = new PersonalAgentScheduler(store as any, {resumeQueuedTurns:async()=>{}}, logger as any, {
+      selectedModel:{id:'gpt-5', apiModel:'gpt-5', provider:'openai', label:'GPT', description:''},
+    });
+    async function running(goalId?: string) {
+      const {room:{id:roomId}} = await scheduler.delegate(owner, {kind:'plan', prompt:'Original plan', goalId, input:{}});
+      const claimed = await store.claimNextCodeAgentQueuedMessage(roomId);
+      assert.ok(claimed);
+      const now = new Date().toISOString(), turnId = randomUUID(), ownerId = 'remote-worker';
+      const placeholder = {id:randomUUID(), roomId, turnId, clientId:'ai_assistant', timestamp:now, content:'',
+        messageType:'ai' as const, status:'streaming' as const, aiStreamOwnerId:ownerId, aiStreamFence:0};
+      const started = await store.beginCodeAgentTurn({roomId, ownerId, now, placeholder, leaseTtlMs:60000,
+        queuedMessageId:claimed.message.id, turn:{id:turnId, roomId, status:'running', startedAt:now,
+          backend:'codex-app-server', assistantName:'Agent', updatedAt:now}});
+      assert.equal(started.outcome,'started');
+      const claim = {roomId, turnId, ownerId, fence:started.lease.fence};
+      let wakes = 0;
+      const app = () => new PersonalAgentTaskService(new PostgresStore(pool, logger as any) as any, {
+        create:(user,id,content)=>scheduler.createQueuedMessage(user,id,content),
+        interrupt:async()=>({success:false}), wake:async()=>{wakes++;},
+      });
+      const queued = async () => (await store.readMessagesByRoom(roomId)).filter(message=>message.codeAgentQueuedInput);
+      const notices = async () => (await store.readPersonalAgentNotifications(owner)).notifications
+        .filter(notice => notice.roomId === roomId).map(notice => notice.kind);
+      const control = (action:string) => app().control(owner,roomId,{action});
+      const finish = async (outcome:'complete'|'error'|'cancelled') => {
+        // The runner's interrupt is a cancelled turn with an error message.
+        const terminal = await store.finishCodeAgentTurn({claim, outcome, completedAt:new Date().toISOString(),
+          finalMessageId:placeholder.id, expectedMessageOwnership:{ownerId,fence:0},
+          message:{...placeholder, content:outcome, status:outcome==='complete'?'complete':'error'}});
+        assert.equal(terminal.outcome,'applied');
+        assert.equal(terminal.turn.status,outcome);
+        assert.ok(await store.releaseCodeAgentRoomLease(roomId,turnId,ownerId,claim.fence));
+      };
+      const earlyResume = async () => {
+        await control('pause');
+        await assert.rejects(control('resume'),{statusCode:409,message:'This task is still pausing. Wait for it to stop, then resume.'});
+        const paused = await store.getRoomById(roomId);
+        assert.equal(paused?.personalAgentTaskControl,'paused');
+        assert.equal(paused?.personalAgentResumedTurnId,undefined);
+        assert.equal(wakes,0);
+        assert.deepEqual(await queued(),[]);
+      };
+      return {roomId,turnId,app,control,earlyResume,finish,queued,notices,wakes:()=>wakes};
+    }
+
+    async function runningGoal() {
+      const now = new Date().toISOString(), goalId = randomUUID();
+      await store.savePersonalAgentGoal({id:goalId,clientId:owner,title:'Trip',prompt:'Plan a trip',
+        schedule:'manual',time:'09:00',timezone:'UTC',enabled:true,milestones:[],createdAt:now,updatedAt:now});
+      const task = await running(goalId);
+      const goal = async () => (await store.readPersonalAgentGoals(owner)).find(item => item.id === goalId)!;
+      return {...task,goal,goalId};
+    }
+
+    await t.test('an early resume stays paused and two later resumes enqueue only one continuation', async () => {
+      const task = await running();
+      await task.earlyResume();
+      await assert.rejects(task.app().request({clientId:owner,roomId:task.roomId,turnId:task.turnId},
+        {question:'Too late?'}),{statusCode:409});
+      await task.finish('cancelled');
+      assert.deepEqual(await task.notices(),[]);
+      const results = await Promise.allSettled([task.control('resume'),task.control('resume')]);
+      assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+      assert.equal(task.wakes(),1);
+      assert.deepEqual((await task.queued()).map(message=>message.content),['Resume this task using the saved task input and progress.']);
+    });
+
+    for (const outcome of ['complete','error'] as const) {
+      await t.test('a late pause does not replay a turn that reached ' + outcome, async () => {
+        const task = await runningGoal();
+        await pool.query("UPDATE personal_agent_goals SET updated_at=clock_timestamp()+INTERVAL '1 day' WHERE id=$1", [task.goalId]);
+        const before = await task.goal();
+        await task.control('pause');
+        await task.finish(outcome);
+        const expected = outcome === 'complete' ? 'task_complete' : 'task_error';
+        assert.deepEqual(await task.notices(),[expected]);
+        const saved = await task.goal();
+        assert.deepEqual(saved.milestones, outcome === 'complete' ? [{id:task.roomId,title:'Original plan',done:true}] : []);
+        assert.equal(Date.parse(saved.updatedAt) - Date.parse(before.updatedAt), outcome === 'complete' ? 1 : 0);
+        const resumed = await task.control('resume');
+        assert.equal(resumed.room.personalAgentTaskStatus,outcome);
+        assert.equal((await task.app().detail(owner,task.roomId)).room.personalAgentTaskStatus,outcome);
+        assert.deepEqual(await task.queued(),[]);
+        await assert.rejects(task.control('resume'),{statusCode:409});
+        assert.deepEqual(await task.notices(),[expected]);
+        assert.deepEqual(await task.goal(),saved);
+        if (outcome==='error') {
+          await task.control('retry');
+          assert.deepEqual((await task.queued()).map(message=>message.content),['Retry this task using the saved task input and progress.']);
+        }
+      });
+    }
+
+    for (const pending of ['question','answer','awaiting_review','executing','succeeded','queued','starting','steering'] as const) {
+      await t.test('a late pause with unfinished work suppresses completion: ' + pending, async () => {
+        const task = await runningGoal();
+        if (pending === 'question' || pending === 'answer') {
+          const {request} = await task.app().request({clientId:owner,roomId:task.roomId,turnId:task.turnId},{question:'Which day?'});
+          if (pending === 'answer') await task.app().answer(owner,task.roomId,request.id,{text:'Friday'});
+        } else if (pending === 'awaiting_review' || pending === 'executing' || pending === 'succeeded') {
+          await store.savePersonalGoogleRecord({clientId:owner,kind:'action',id:randomUUID(),
+            data:{sourceRoomId:task.roomId,sourceTurnId:task.turnId,status:pending},updatedAt:new Date().toISOString()});
+        } else {
+          const message = scheduler.createQueuedMessage(owner,task.roomId,'A second request');
+          message.codeAgentQueuedInput!.state = pending;
+          await store.appendMessageIdempotent(message);
+        }
+        const before = await task.notices();
+        await task.control('pause');
+        await task.finish('complete');
+        assert.deepEqual(await task.notices(),before);
+        assert.deepEqual((await task.goal()).milestones,[]);
+      });
+    }
+
+    await t.test('an error during pause clears an early answer without continuing the failed turn', async () => {
+      const task = await runningGoal();
+      const {request} = await task.app().request({clientId:owner,roomId:task.roomId,turnId:task.turnId},{question:'Which day?'});
+      await task.app().answer(owner,task.roomId,request.id,{text:'Friday'});
+      await task.control('pause');
+      await task.finish('error');
+      assert.equal((await task.control('resume')).room.personalAgentTaskStatus,'error');
+      const [answer] = await store.readPersonalAgentInputRequests(owner,task.roomId);
+      assert.equal(answer.answer?.text,'Friday');
+      assert.equal(answer.continuationPending,false);
+      assert.deepEqual(await task.queued(),[]);
+      assert.deepEqual((await task.goal()).milestones,[]);
+    });
+
+    for (const state of ['queued','steering'] as const) {
+      await t.test('an interrupted turn preserves existing '+state+' input', async () => {
+        const task = await running();
+        const message = scheduler.createQueuedMessage(owner,task.roomId,'My follow-up');
+        message.codeAgentQueuedInput!.state = state;
+        await store.appendMessageIdempotent(message);
+        await task.control('pause');
+        await task.finish('cancelled');
+        await task.control('resume');
+        assert.deepEqual((await task.queued()).map(item=>item.id),[message.id]);
+      });
+    }
+
+    await t.test('an interrupted question and approval wait for each other across resume', async () => {
+      const task = await running();
+      const source = {clientId:owner,roomId:task.roomId,turnId:task.turnId};
+      const {request} = await task.app().request(source,{question:'Which time?'});
+      const review = await store.savePersonalGoogleRecord({clientId:owner,kind:'action',id:randomUUID(),
+        data:{sourceRoomId:task.roomId,sourceTurnId:task.turnId,status:'executing'},updatedAt:new Date().toISOString()});
+      assert.ok(review);
+      await task.earlyResume();
+      await task.finish('cancelled');
+      assert.equal((await task.control('resume')).room.personalAgentTaskStatus,'waiting_input');
+      await task.app().answer(owner,task.roomId,request.id,{text:'Noon'});
+      assert.equal((await task.app().detail(owner,task.roomId)).room.personalAgentTaskStatus,'waiting_review');
+      assert.deepEqual(await task.queued(),[]);
+      await task.control('pause');
+      assert.ok(await store.savePersonalGoogleRecord({...review,data:{...review.data,status:'succeeded'}},review.updatedAt));
+      await task.control('resume');
+      assert.deepEqual(await task.queued(),[]);
+      await scheduler.tick();
+      await scheduler.tick();
+      const messages = await task.queued();
+      assert.equal(messages.length,1);
+      assert.ok(messages[0].content.includes('Noon') && messages[0].content.includes(review.id));
+    });
+  } finally {
+    await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);
+    await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);
+    await pool.end?.();
+  }
+});
+
 test('failed tasks retry once durably and refuse uncertain reviewed actions',{skip:!url},async()=>{
   const pool=createPostgresPool(url!,logger as any),store=new PostgresStore(pool,logger as any),owner=`retry-${randomUUID()}`;
   try{

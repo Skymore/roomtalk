@@ -1,25 +1,59 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import type {PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentTaskFiles} from './PersonalAgentTaskFiles';
+import {PersonalAgentTaskReceipt} from './PersonalAgentTaskReceipt';
+import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
 
+vi.mock('../utils/personalAgentUpdates', () => ({subscribePersonalAgentUpdates: () => () => {}}));
+vi.mock('./PersonalAgentActivity', () => ({PersonalAgentTaskCard: () => null, personalTaskStatusKey: () => ''}));
+vi.mock('./PersonalAgentGoogleReview', () => ({PersonalAgentGoogleReview: () => null}));
+vi.mock('./PersonalAgentComputer', () => ({PersonalAgentBrowserSessionCard: () => null}));
+vi.mock('./PersonalAgentBrowser', () => ({PersonalAgentBrowserControl: () => null}));
+vi.mock('./PersonalAgentResults', () => ({PersonalAgentResults: () => null}));
+vi.mock('./MarkdownContent', () => ({MarkdownContent: () => null}));
 vi.mock('@iconify/react', () => ({Icon: () => null}));
 vi.mock('react-i18next', () => ({useTranslation: () => ({t: (key: string) => key, i18n:{language:'en'}})}));
-afterEach(() => {cleanup(); vi.unstubAllGlobals();});
+afterEach(() => {cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
 const file = (index: number) => ({
   id: String(index), name: index + '.pdf', pageCount: 1, fields: [], source: 'upload', byteSize: 60,
   createdAt: new Date(index * 1000).toISOString(),
 });
-function task(latest: number, total = latest, newestFileOnly = false) {
+function detail(latest: number, total = latest): PersonalAgentTaskDetail {
   const files = Array.from({length: Math.min(100, total)}, (_, i) => file(latest - i));
-  const detail: PersonalAgentTaskDetail = {
+  return {
     room: {id: 'this/room', name: 'Task', creatorId: 'owner', createdAt: file(1).createdAt},
     files, fileTotal: total, turns: [], messages: [], hasMore: false, requests: [], actions: [], canRetry: false,
   };
-  return <PersonalAgentTaskFiles detail={detail} clientId="owner" newestFileOnly={newestFileOnly}/>;
+}
+function task(latest: number, total = latest, newestFileOnly = false) {
+  return <PersonalAgentTaskFiles detail={detail(latest,total)} clientId="owner" newestFileOnly={newestFileOnly}/>;
 }
 const ids = () => screen.queryAllByTestId('personal-file-thread-card').map(card => card.querySelector('h3')?.textContent);
+
+async function editFirstFile() {
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:form');
+    static revokeObjectURL = vi.fn();
+  });
+  const form = {...file(1), fields: [
+    {name:'City', type:'text', value:'Original'},
+    {name:'Confirmed', type:'checkbox', value:'false'},
+  ]};
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({files:[form],total:1})).mockResolvedValueOnce(new Response('PDF'));
+  fireEvent.click(await screen.findByLabelText('personalResultOpen: 1.pdf'));
+  fireEvent.change(await screen.findByDisplayValue('Original'), {target:{value:'Local draft'}});
+  fireEvent.click(screen.getByRole('checkbox', {name:'Confirmed'}));
+  return screen.getByTitle('1.pdf');
+}
+
+function expectDraft(preview: HTMLElement) {
+  expect(screen.getByTitle('1.pdf')).toBe(preview);
+  expect(screen.getByDisplayValue('Local draft')).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', {name:'Confirmed'}).checked).toBe(true);
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+}
 
 describe('task files', () => {
   it('starts with the embedded page and preserves its displaced last item across a concurrent upload', async () => {
@@ -54,6 +88,69 @@ describe('task files', () => {
     expect(ids().slice(-3)).toEqual(['3','2','1']);
   });
 
+  it('preserves an edited PDF while the receipt advances, then releases it on close', async () => {
+    const timer = vi.spyOn(window, 'setInterval');
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(detail(1)));
+    vi.stubGlobal('fetch',fetch);
+    render(<PersonalAgentTaskReceipt clientId="owner" step={{id:'call',roomId:'this/room',loading:false}}/>);
+    const preview = await editFirstFile();
+    const poll = timer.mock.calls.find(([,ms]) => ms===15000)?.[0];
+    if (typeof poll !== 'function') throw new Error('Expected a receipt timer');
+    fetch.mockResolvedValueOnce(Response.json(detail(2)));
+    await act(async () => poll());
+    expect(ids()).toEqual(['2']);
+    expectDraft(preview);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    fireEvent.click(screen.getByText('close'));
+    expect(screen.queryByDisplayValue('Local draft')).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:form');
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps drafts across a tail reset until the complete list confirms removal', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({files:[file(1)], total:101}));
+    vi.stubGlobal('fetch',fetch);
+    const {rerender} = render(task(102,101));
+    fireEvent.click(screen.getByText('loadMore'));
+    const preview = await editFirstFile();
+    rerender(task(102,102));
+    expect(ids()).toHaveLength(100);
+    expectDraft(preview);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    rerender(task(102,1));
+    expect(screen.queryByTitle('1.pdf')).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+    rerender(task(1));
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['account','room','question','revoked'])('clears an open preview on %s change', async change => {
+    const timer = vi.spyOn(window,'setInterval');
+    const data = detail(1);
+    const date = file(1).createdAt;
+    data.turns = [{id:'turn',roomId:data.room.id,status:'complete',startedAt:date,updatedAt:date,backend:'codex-app-server',assistantName:'Agent'}];
+    data.requests = [{id:'q',roomId:data.room.id,turnId:'turn',fileId:'1',question:'Question',fields:[],createdAt:date}];
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(data));
+    vi.stubGlobal('fetch',fetch);
+    const props = {clientId:'owner',roomId:data.room.id,requestId:'q',isOpen:true,onClose:vi.fn(),onSubmit:vi.fn()};
+    const view = render(<PersonalAgentTaskDetailView {...props}/>);
+    await editFirstFile();
+    if (change==='revoked') {
+      const poll = timer.mock.calls.find(([,ms]) => ms===5000)?.[0];
+      if (typeof poll !== 'function') throw new Error('Expected a task timer');
+      fetch.mockResolvedValueOnce(new Response('',{status:403}));
+      await act(async () => poll());
+    } else {
+      fetch.mockReturnValueOnce(new Promise(()=>{}));
+      const next = change==='account' ? {clientId:'other'} : change==='room' ? {roomId:'other'} : {requestId:'other'};
+      view.rerender(<PersonalAgentTaskDetailView {...props} {...next}/>);
+    }
+    expect(screen.queryByDisplayValue('Local draft')).toBeNull();
+    expect(screen.queryByTitle('1.pdf')).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
   it('retries network errors and drops file details if access was revoked', async () => {
     vi.stubGlobal('fetch',vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(new Response('',{status: 403})));
     render(task(101));
@@ -74,12 +171,13 @@ describe('task files', () => {
     const fetch = vi.fn().mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce(Response.json({files: [], total: 0}));
     vi.stubGlobal('fetch',fetch);
-    render(task(1));
-    fireEvent.click(screen.getByTestId('personal-file-thread-card'));
-    await screen.findByText('offline');
-    fireEvent.click(screen.getByTestId('personal-file-thread-card'));
+    render(task(2));
+    const card = screen.getByLabelText('personalResultOpen: 2.pdf');
+    fireEvent.click(card);
+    expect(await screen.findByText('offline')).toBe(card.nextElementSibling);
+    fireEvent.click(card);
     await screen.findByText('personalPendingUnavailable');
-    expect(ids()).toHaveLength(0);
+    expect(ids()).toEqual(['1']);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

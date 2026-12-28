@@ -286,7 +286,8 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
   const status=detail?.room.personalAgentTaskStatus;
   const executing = status === 'waiting_review' && currentActions.some(item => item.status === 'executing') &&
     !currentActions.some(item => item.status === 'awaiting_review');
-  const taskStatusKey = executing ? 'personalGoogleAction_executing' : detail ? personalTaskStatusKey(detail.room) : '';
+  const pausing = status === 'paused' && latestTurn?.status === 'running';
+  const taskStatusKey = pausing ? 'personalTaskPausing' : executing ? 'personalGoogleAction_executing' : detail ? personalTaskStatusKey(detail.room) : '';
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
   const timeline = new Map<string, PersonalAgentTaskDetail['messages']>();
   for (const message of messages) {
@@ -351,7 +352,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     {detail && status && <><p className="text-xs text-default-500"><span>{t(taskStatusKey)}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString()}</time></p>{prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
       {!requestId && <div className="flex flex-wrap gap-2">
         {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
-        {paused && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
+        {paused && <Button size="sm" variant="flat" isDisabled={busy || pausing} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
         {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={busy || !!readError} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
         {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
       </div>}
