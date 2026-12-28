@@ -36,13 +36,27 @@ export const PersonalAgentStructuredResult: React.FC<{ clientId: string; result:
   const [expanded,setExpanded] = React.useState(false),[details,setDetails] = React.useState(false);
   const [goalTitle,setGoalTitle] = React.useState(''),[saved,setSaved] = React.useState(false),[busy,setBusy] = React.useState(false),[error,setError] = React.useState('');
   const data = result.data || {};
-  if (result.kind !== 'finance') return <section className="space-y-4" data-testid="personal-comparison-result">
-    {Object.entries(data).slice(0,expanded ? undefined : 4).map(([key,value]) => <div key={key} className="space-y-2">
-      <h4 className="text-xs font-semibold text-default-500">{key.replace(/_/g,' ')}</h4>
-      {Array.isArray(value) ? value.slice(0,expanded ? 100 : 5).map((item,index) => <p key={index} className="break-words border-b border-default-200 py-2 text-sm">{record(item) ? Object.entries(record(item)!).map(([name,val]) => `${name}: ${display(val)}`).join(' · ') : display(item)}</p>) : record(value)?<div className="space-y-2">{Object.entries(record(value)!).map(([name,val])=><div key={name} className="flex justify-between gap-3 text-sm"><span className="text-default-500">{name}</span><span className="whitespace-pre-wrap break-words">{display(val)}</span></div>)}</div>:<p className={`whitespace-pre-wrap break-words ${typeof value==='number'?'text-2xl':'text-sm'}`}>{display(value)}</p>}
-    </div>)}
-    <Button size="sm" variant="light" onPress={() => setExpanded(value=>!value)}>{t(expanded ? 'personalResultSummary' : 'personalResultExplore')}</Button>
-  </section>;
+  if (result.kind !== 'finance') {
+    const fields = Object.entries(data);
+    const expandable = fields.length > 4 || fields.some(([,value]) => Array.isArray(value) && value.length > 5);
+    return <section className="min-w-0 space-y-3 [overflow-wrap:anywhere]" data-testid="personal-comparison-result">
+      {fields.slice(0,expanded ? undefined : 4).map(([key,value]) => <div key={key} className="space-y-1">
+        <h4 className="text-xs font-semibold text-default-500">{key.replace(/_/g,' ')}</h4>
+        {Array.isArray(value) ? <>
+          {value.slice(0,expanded ? 100 : 5).map((item,index) => <p key={index} className="border-b border-default-200 py-2 text-sm">
+            {record(item) ? Object.entries(record(item)!).map(([name,val]) => `${name}: ${display(val)}`).join(' · ') : display(item)}
+          </p>)}
+          {expanded && value.length > 100 && <p className="text-xs text-default-600">{t('personalResultLimited',{count:value.length})}</p>}
+        </> : record(value) ? <div className="space-y-2">
+          {Object.entries(record(value)!).map(([name,val]) => <div key={name} className="flex justify-between gap-3 text-sm">
+            <span className="min-w-0 text-default-500">{name}</span><span className="min-w-0 whitespace-pre-wrap">{display(val)}</span>
+          </div>)}
+        </div> : <p className={`whitespace-pre-wrap ${typeof value==='number'?'text-2xl':'text-sm'}`}>{display(value)}</p>}
+      </div>)}
+      {expandable && <Button size="sm" className="min-h-11 rounded-lg" variant="light" aria-expanded={expanded}
+        onPress={() => setExpanded(value=>!value)}>{t(expanded ? 'personalResultSummary' : 'personalResultExplore')}</Button>}
+    </section>;
+  }
   const categories = Array.isArray(data.categories) ? data.categories : [],transactions = Array.isArray(data.transactions) ? data.transactions : [],period = record(data.period);
   const amount = (value: unknown) => Number(value ?? 0).toLocaleString(i18n.language,{ minimumFractionDigits: 2,maximumFractionDigits: 2 });
   return <section className="space-y-4" data-testid="personal-finance-result">

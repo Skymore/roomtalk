@@ -5,7 +5,10 @@ import { PersonalAgentResults } from './PersonalAgentResults';
 import type { PersonalAgentResult } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
 
-const api = vi.hoisted(() => ({ readPersonalAgentResults: vi.fn(), readPersonalAgentResultFile: vi.fn(), translate: (key: string) => key }));
+const api = vi.hoisted(() => ({
+  readPersonalAgentResults: vi.fn(), readPersonalAgentResultFile: vi.fn(),
+  translate: (key: string, values?: Record<string, unknown>) => key === 'personalResultLimited' ? `${key} ${values?.count ?? values?.total}` : key,
+}));
 vi.mock('../utils/personalAgent', () => api);
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: api.translate, i18n: { language: 'en' } }) }));
 vi.mock('@iconify/react', () => ({ Icon: ({ icon }: { icon: string }) => <span data-icon={icon} /> }));
@@ -45,6 +48,47 @@ describe('private result cards', () => {
     view.rerender(<PersonalAgentResults clientId="owner" turn={turn} canInteract={false} />);
     await waitFor(() => expect(screen.queryByTestId('personal-result-card')).toBeNull());
     expect(api.readPersonalAgentResults).not.toHaveBeenCalled();
+  });
+});
+
+describe('comparison summaries', () => {
+  const rows = (count: number) => Array.from({ length: count }, (_, i) => `Option ${i + 1}`);
+  const summary = { time: 'Saturday 08:30', place: 'Park', route: 'North', options: rows(5) };
+  async function showComparison(data: Record<string, unknown>) {
+    api.readPersonalAgentResults.mockResolvedValue({ results: [{ ...result, kind: 'comparison', data }], total: 1 });
+    render(<PersonalAgentResults clientId="owner" turn={turn} canInteract />);
+    await screen.findByRole('button', { name: 'personalResultDownload' });
+  }
+
+  it('offers only the download when four fields and five items fit', async () => {
+    await showComparison(summary);
+    expect(screen.getByText(summary.time)).toBeTruthy();
+    expect(screen.getByText('Option 5')).toBeTruthy();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it.each([
+    { data: { ...summary, host: 'Avery' }, hidden: 'Avery' },
+    { data: { options: rows(6) }, hidden: 'Option 6' },
+  ])('expands and collapses the omitted value $hidden', async ({ data, hidden }) => {
+    await showComparison(data);
+    expect(screen.queryByText(hidden)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'personalResultExplore', expanded: false }));
+    expect(screen.getByText(hidden)).toBeTruthy();
+    expect(screen.queryByText(/^personalResultLimited/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'personalResultSummary', expanded: true }));
+    expect(screen.queryByText(hidden)).toBeNull();
+    expect(screen.getByRole('button', { name: 'personalResultExplore', expanded: false })).toBeTruthy();
+  });
+
+  it('shows the total when expanded items are capped and keeps the original available', async () => {
+    await showComparison({ options: rows(101) });
+    fireEvent.click(screen.getByRole('button', { name: 'personalResultExplore' }));
+    expect(screen.getByText('Option 100')).toBeTruthy();
+    expect(screen.queryByText('Option 101')).toBeNull();
+    expect(screen.getByText('personalResultLimited 101')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'personalResultDownload' })).toBeTruthy();
+    expect(api.readPersonalAgentResultFile).not.toHaveBeenCalled();
   });
 });
 
@@ -167,16 +211,26 @@ describe('result refresh and authenticated files', () => {
     expect(screen.getByRole('alert').textContent).toContain('Unavailable');
   });
 
-  it.each(['csv','json'])('downloads the original structured %s instead of reserializing the preview', async extension => {
+  it.each([
+    ['csv', 'finance', 'text/csv'],
+    ['json', 'comparison', 'application/json'],
+    ['docx', 'document', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['xlsx', 'document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ])('downloads the original %s once without requesting a preview', async (extension, kind, mimeType) => {
     const { createObjectURL, click } = trackDownloads();
     const filename = 'original.' + extension;
     const original = new Blob(['original,not-preview']);
-    api.readPersonalAgentResults.mockResolvedValue({ results: [{...result,filename,kind:extension==='csv'?'finance':'comparison',data:{ category:'preview' }}], total:1 });
+    const data = kind === 'document' ? undefined : { category: 'preview' };
+    api.readPersonalAgentResults.mockResolvedValue({ results: [{...result,filename,kind,mimeType,data}], total:1 });
     api.readPersonalAgentResultFile.mockResolvedValue(original);
     render(<PersonalAgentResults clientId="owner" turn={turn} canInteract />);
-    fireEvent.click(await screen.findByText('personalResultDownload'));
+    const download = await screen.findByRole('button', { name: 'personalResultDownload' });
+    expect(screen.queryByRole('button', { name: 'personalResultOpen' })).toBeNull();
+    if (kind === 'document') expect(screen.getByText(extension.toUpperCase())).toBeTruthy();
+    expect(api.readPersonalAgentResultFile).not.toHaveBeenCalled();
+    fireEvent.click(download);
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
-    expect(api.readPersonalAgentResultFile).toHaveBeenCalledWith('owner','saved');
+    expect(api.readPersonalAgentResultFile).toHaveBeenCalledExactlyOnceWith('owner','saved');
     expect(createObjectURL.mock.calls[0][0]).toBe(original);
     expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe(filename);
   });

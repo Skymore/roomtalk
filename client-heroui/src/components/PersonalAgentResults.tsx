@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Spinner } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PersonalAgentStructuredResult } from './PersonalAgentStructuredResult';
 import { MarkdownContent } from './MarkdownContent';
@@ -32,7 +32,7 @@ export function PersonalAgentResults(props: ResultProps) {
 function ResultList({ clientId, current, roomId, turns, turnId, inline }: ResultScope & {
   clientId: string; current: RoomAgentTurn; inline: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [results, setResults] = React.useState<PersonalAgentResult[]>([]);
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string>();
@@ -119,7 +119,7 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
   const open = async (result: PersonalAgentResult, download = false) => {
     const version = revision.current;
     if (busy || revoked || !active(version)) return;
-    setBusy(result.id); setError(undefined); setCopied(false);
+    setBusy(download ? 'download:' + result.id : result.id); setError(undefined); setCopied(false);
     try {
       const file = await readPersonalAgentResultFile(clientId, result.id);
       if (!active(version)) return;
@@ -131,11 +131,11 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
       } else if (result.mimeType.startsWith('text/')) {
         const text = await file.text();
         if (active(version)) setPreview({ result, text });
-      } else if (result.mimeType === 'application/pdf' || result.mimeType.startsWith('image/')) {
+      } else {
         const url = URL.createObjectURL(file);
         urls.current.add(url);
         setPreview({ result, url });
-      } else setPreview({ result });
+      }
     } catch (failure) { if (active(version)) fail(failure); }
     finally { if (active(version)) setBusy(''); }
   };
@@ -143,18 +143,31 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
   if (!results.length && failure === undefined && !preview) return null;
   const ordinals = new Map(turns.map((turn, index) => [turn.id, index + 1]));
   return <div className="mx-auto w-full max-w-3xl space-y-3 px-1">
-    {results.map(result => <article key={result.id} className="space-y-3 rounded-[22px] bg-content2 p-[18px]" data-testid="personal-result-card">
-      <p className="text-xs text-default-500" title={result.turnId}>
-        {!inline && <>{t('personalResultSourceTurn', {turn: ordinals.get(result.turnId) ?? result.turnId})} · </>}
-        <time dateTime={result.createdAt}>{new Date(result.createdAt).toLocaleString()}</time>
-      </p>
-      {result.kind!=='finance' && <><div className="flex items-start justify-between gap-3"><h3 className="break-words text-base font-semibold">{result.title}</h3><span className="shrink-0 rounded-full bg-default-100 px-2 py-1 text-xs text-default-500">{t(`personalResultKind_${result.kind}`)}</span></div>{result.summary && <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-default-600">{result.summary}</p>}</>}
-      {result.data && <div className="mt-3"><PersonalAgentStructuredResult clientId={clientId} result={result}/></div>}
-      <div className="mt-3 flex flex-wrap gap-2">
-        {!result.data && <Button size="sm" color="secondary" variant="flat" isDisabled={Boolean(busy)} isLoading={busy === result.id} onPress={() => void open(result)}>{t('personalResultOpen')}</Button>}
-        <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void open(result, true)} startContent={<Icon icon="lucide:download" />}>{t('personalResultDownload')}</Button>
-      </div>
-    </article>)}
+    {results.map(result => {
+      const canPreview = !result.data && (result.mimeType.startsWith('text/') || result.mimeType.startsWith('image/') || result.mimeType === 'application/pdf');
+      const format = result.kind === 'web' ? t('personalResultKind_web') : result.kind === 'plan' ? t('personalResultKind_plan')
+        : result.kind === 'document' ? result.filename.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase() : undefined;
+      return <article key={result.id} className="space-y-2 rounded-lg bg-content2 px-3 py-2 [overflow-wrap:anywhere]" data-testid="personal-result-card">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="min-w-0 flex-1 basis-32">
+            {result.kind !== 'finance' && <h3 className="text-base font-semibold">{result.title}</h3>}
+            <p className="text-xs text-default-600" title={result.turnId}>
+              {!inline && <>{t('personalResultSourceTurn', {turn: ordinals.get(result.turnId) ?? result.turnId})} · </>}
+              {format && <><span>{format}</span> · </>}
+              <time dateTime={result.createdAt} title={new Date(result.createdAt).toLocaleString(i18n.language)}>{new Date(result.createdAt).toLocaleString(i18n.language, {dateStyle:'short',timeStyle:'short'})}</time>
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {canPreview && <Button size="sm" className="min-h-11 rounded-lg" color="secondary" variant="flat" isDisabled={Boolean(busy)}
+              isLoading={busy === result.id} onPress={() => void open(result)}>{t('personalResultOpen')}</Button>}
+            <Button size="sm" className="min-h-11 rounded-lg" variant="light" isDisabled={Boolean(busy)} isLoading={busy === 'download:' + result.id}
+              onPress={() => void open(result, true)} startContent={<Download size={16} aria-hidden />}>{t('personalResultDownload')}</Button>
+          </div>
+        </div>
+        {result.kind !== 'finance' && result.summary && <p className="whitespace-pre-wrap text-sm leading-6 text-default-600">{result.summary}</p>}
+        {result.data && <PersonalAgentStructuredResult clientId={clientId} result={result}/>}
+      </article>;
+    })}
     {results.length < total && !pageError?.more && <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => void load(results.length)}>{t('personalResultMore')}</Button>}
     {failure !== undefined && <div className="text-sm" role="alert"><p className="text-danger">{failure || t('personalAgentLoadFailed')}</p>
       <Button size="sm" variant="light" isDisabled={Boolean(busy)} onPress={() => {
@@ -165,13 +178,11 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
     {!revoked && <Modal isOpen={Boolean(preview)} onClose={() => setPreview(undefined)} size="4xl" scrollBehavior="inside" classNames={{ base: 'max-h-[90dvh] bg-content1' }}>
       <ModalContent className="personal-agent-theme">{preview && <><ModalHeader className="min-w-0 break-words">{preview.result.title}</ModalHeader>
         <ModalBody>
-          {preview.result.data ? <PersonalAgentStructuredResult clientId={clientId} result={preview.result} />
-            : preview.result.kind === 'web' ? <iframe title={preview.result.title} srcDoc={privateWebPreview(preview.text || '')} sandbox="allow-scripts" referrerPolicy="no-referrer" className="h-[60dvh] min-h-72 w-full rounded-xl border border-default-200 bg-white" />
+          {preview.result.kind === 'web' ? <iframe title={preview.result.title} srcDoc={privateWebPreview(preview.text || '')} sandbox="allow-scripts" referrerPolicy="no-referrer" className="h-[60dvh] min-h-72 w-full rounded-xl border border-default-200 bg-white" />
             : preview.result.mimeType === 'text/markdown' ? <MarkdownContent content={preview.text || ''} />
             : preview.text !== undefined ? <pre className="whitespace-pre-wrap break-words text-sm leading-7">{preview.text}</pre>
             : preview.result.mimeType === 'application/pdf' && preview.url ? <iframe title={preview.result.title} src={preview.url} className="h-[60dvh] w-full rounded-xl border border-default-200" />
-            : preview.url ? <img src={preview.url} alt={preview.result.title} className="max-h-[60dvh] max-w-full object-contain" />
-            : <p className="text-default-500">{t('personalResultDownloadHint')}</p>}
+            : <img src={preview.url} alt={preview.result.title} className="max-h-[60dvh] max-w-full object-contain" />}
         </ModalBody>
         <ModalFooter className="flex-wrap">
           {preview.text !== undefined && preview.result.kind !== 'web' && <Button variant="light" onPress={() => { void navigator.clipboard.writeText(preview.text!).then(() => setCopied(true)).catch(failure => setError(failure.message)); }}>{t(copied ? 'personalResultCopied' : 'personalResultCopy')}</Button>}

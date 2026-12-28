@@ -12,7 +12,7 @@ vi.mock('./PersonalAgentBrowser', () => ({ PersonalAgentBrowserControl: () => nu
 vi.mock('./MarkdownContent', () => ({ MarkdownContent: () => null }));
 vi.mock('react-i18next', () => {
   const t = (key: string, args?: {turn: number}) => args?.turn ? 'Turn ' + args.turn : key;
-  return { useTranslation: () => ({ t }) };
+  return { useTranslation: () => ({ t, i18n: { language: 'en' } }) };
 });
 vi.mock('@iconify/react', () => ({Icon: () => null}));
 
