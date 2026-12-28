@@ -38,64 +38,82 @@ self.addEventListener('push', (event) => {
   })());
 });
 
-// A newly activated worker can control tabs running the old app. Probe without
-// sending the target so that a late response cannot open a second dialog.
-const readyPersonalPage = (client, notificationId) => new Promise((resolve, reject) => {
-  const channel = new MessageChannel();
-  const timer = setTimeout(() => {
-    channel.port1.close();
-    reject();
-  }, 500);
-  channel.port1.onmessage = event => {
+const askPage = (client, message) => new Promise(resolve => {
+  const { port1, port2 } = new MessageChannel();
+  const timer = setTimeout(() => finish(undefined), 500);
+  function finish(reply) {
     clearTimeout(timer);
-    channel.port1.close();
-    // A different notification may have a partially completed form.
-    if (event.data === 'accepted' || event.data?.open === notificationId) resolve(client);
-    else reject();
-  };
-  client.postMessage({ type: 'personal_agent_notification_ready' }, [channel.port2]);
+    port1.close();
+    resolve(reply);
+  }
+  port1.onmessage = event => finish(event.data);
+  try {
+    client.postMessage(message, [port2]);
+  } catch {
+    finish('busy');
+  }
 });
 
+// Probe without sending a target. Old pages cannot refuse a conflicting
+// delivery after focus, so only reuse those already showing this notification.
+const probePage = client => askPage(client, { type: 'personal_agent_notification_ready', confirm: true });
+const deliver = async (client, reply, notificationId) => {
+  const same = reply?.open === notificationId;
+  const idle = reply?.confirm && !reply.open;
+  if (!same && !idle) return false;
+  try {
+    await client.focus();
+  } catch {
+    return false;
+  }
+  if (!reply.confirm) {
+    // The old page may have closed or changed dialogs while gaining focus.
+    const current = await probePage(client);
+    return current === undefined || current?.open === notificationId;
+  }
+  const result = await askPage(client, { type: 'personal_agent_notification', notificationId });
+  // A timed-out acknowledgement may still mean the form is open. Only
+  // dispatch elsewhere when we know the target was not accepted.
+  return result !== 'busy';
+};
+
+const openNotification = async (targetUrl, notificationId) => {
+  const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  // Published sites also live on this origin. Only reuse RoomTalk tabs.
+  const chatWindows = windowClients.filter(client => {
+    const url = new URL(client.url);
+    return url.origin === targetUrl.origin && url.pathname === '/' && 'focus' in client;
+  });
+  if (notificationId) {
+    // Keep matchAll's focus order. Probe backups in parallel, but only send
+    // the notification to one page at a time.
+    const [recent, ...others] = chatWindows;
+    if (recent && await deliver(recent, await probePage(recent), notificationId)) return;
+    const replies = await Promise.all(others.map(probePage));
+    for (const [index, page] of others.entries()) {
+      if (await deliver(page, replies[index], notificationId)) return;
+    }
+    return self.clients.openWindow(targetUrl.href);
+  }
+
+  const client = chatWindows.find(tab => tab.url === targetUrl.href) || chatWindows[0];
+  if (!client) return self.clients.openWindow(targetUrl.href);
+  await client.focus();
+  if ('navigate' in client && client.url !== targetUrl.href) await client.navigate(targetUrl.href);
+};
+
+const pendingClicks = new Map();
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil((async () => {
-    const targetUrl = new URL(event.notification.data?.url || '/', self.location.origin);
-    const windowClients = await self.clients.matchAll({
-      type: 'window',
-      includeUncontrolled: true,
-    });
-
-    // Published sites also live on this origin. Only reuse RoomTalk tabs.
-    const chatWindows = windowClients.filter(client => {
-      const url = new URL(client.url);
-      return url.origin === targetUrl.origin && url.pathname === '/' && 'focus' in client;
-    });
-    const notificationId = targetUrl.searchParams.get('notification');
-    if (targetUrl.origin === self.location.origin && targetUrl.pathname === '/' &&
-        targetUrl.searchParams.get('personal') === '1' && notificationId) {
-      if (!chatWindows.length) return self.clients.openWindow(targetUrl.href);
-      try {
-        // matchAll lists the most recently focused tab first. Keep repeated
-        // clicks on that tab when several RoomTalk pages are ready.
-        const [recent, ...others] = chatWindows;
-        const ready = await readyPersonalPage(recent, notificationId)
-          .catch(() => Promise.any(others.map(page => readyPersonalPage(page, notificationId))));
-        await ready.focus();
-        ready.postMessage({ type: 'personal_agent_notification', notificationId });
-      } catch {
-        await self.clients.openWindow(targetUrl.href);
-      }
-      return;
-    }
-    const client = chatWindows.find(tab => tab.url === targetUrl.href) || chatWindows[0];
-    if (client) {
-      await client.focus();
-      if ('navigate' in client && client.url !== targetUrl.href) {
-        await client.navigate(targetUrl.href);
-      }
-      return;
-    }
-
-    await self.clients.openWindow(targetUrl.href);
-  })());
+  const url = new URL(event.notification.data?.url || '/', self.location.origin);
+  const id = url.origin === self.location.origin && url.pathname === '/' &&
+    url.searchParams.get('personal') === '1' && url.searchParams.get('notification');
+  if (!id) {
+    event.waitUntil(openNotification(url));
+    return;
+  }
+  if (!pendingClicks.has(id)) {
+    pendingClicks.set(id, openNotification(url, id).finally(() => pendingClicks.delete(id)));
+  }
+  event.waitUntil(pendingClicks.get(id));
 });

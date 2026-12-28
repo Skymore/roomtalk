@@ -2293,7 +2293,7 @@ test.describe('personal updates across devices', () => {
       await navigator.serviceWorker.ready;
     });
     const worker = context.serviceWorkers().find(item => item.url().endsWith('/sw.js'))!;
-    const deliver = () => worker.evaluate(async id => {
+    const deliver = (notification = noticeId) => worker.evaluate(async id => {
       const scope = self as unknown as ServiceWorkerGlobalScope;
       const [tab] = await scope.clients.matchAll({type: 'window', includeUncontrolled: true});
       const channel = new MessageChannel();
@@ -2303,18 +2303,48 @@ test.describe('personal updates across devices', () => {
       });
       tab.postMessage({type: 'personal_agent_notification', notificationId: id}, [channel.port2]);
       return received;
-    }, noticeId);
+    }, notification);
     expect(await deliver()).toBe('accepted');
     const dialog = page.getByRole('dialog', {name: title, exact: true});
     await expect(dialog.getByRole('heading', { name: question })).toBeVisible();
     await dialog.getByLabel('Your answer', {exact: true}).first().fill('Local answer');
     expect(await deliver()).toBe('accepted');
+    const other = 'task:' + randomUUID();
+    // A second click can finish focusing this tab after the first form opens.
+    expect(await deliver(other)).toBe('busy');
     await expect(page.getByRole('dialog')).toHaveCount(1);
     await expect(dialog.getByLabel('Your answer', {exact: true}).first()).toHaveValue('Local answer');
     await dialog.getByRole('button', {name: 'Close', exact: true}).click();
     await expect(editor).toHaveText('Keep this on the phone');
     await expect(editor).toBeFocused();
     expect(page.url()).toBe(before);
+    expect(await deliver(other)).toBe('accepted');
+    await expect(page.getByText('This item is no longer available.', {exact:true})).toBeVisible();
+  });
+
+  test('submits only the chosen question from a narrow notification form', async ({page,request}) => {
+    const {noticeId,roomId,headers} = await prepare(page);
+    await page.setViewportSize({width:320,height:568});
+    await page.goto(`/?personal=1&notification=${encodeURIComponent(noticeId)}`);
+    const dialog = page.getByRole('dialog', {name:title,exact:true});
+    const station = dialog.getByRole('form', {name:question,exact:true});
+    const time = dialog.getByRole('form', {name:'What time?',exact:true});
+    const draft = station.getByRole('textbox');
+    await draft.fill('Union Station');
+    await time.getByRole('textbox').fill('8:00 am');
+    const submit = time.getByRole('button', {name:'Continue task',exact:true});
+    expect((await submit.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(await dialog.evaluate(node=>node.scrollWidth <= node.clientWidth)).toBe(true);
+    const sent = page.waitForResponse(response=>response.request().method()==='POST' &&
+      response.url().startsWith(`${root}/tasks/${roomId}/inputs/`));
+    await submit.press('Enter');
+    expect((await sent).status()).toBe(200);
+    await expect(time).toHaveCount(0);
+    await expect(draft).toHaveValue('Union Station');
+    const detail = await (await request.get(`${root}/tasks/${roomId}`,{headers})).json();
+    expect(detail.requests.filter((row:{answeredAt?:string})=>row.answeredAt)).toEqual([
+      expect.objectContaining({question:'What time?',answer:{text:'8:00 am',fields:{}}}),
+    ]);
   });
 
   test('opens the current review from chat and distinguishes an operation already in progress', async ({page, request}) => {

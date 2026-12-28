@@ -65,6 +65,7 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
   onDraft: () => void;
 }) {
   const {t}=useTranslation();
+  const questionId=React.useId();
   const [draft,setDraft]=React.useState<Answer>();
   const [confirmed,setConfirmed]=React.useState<Answer>();
   const [busy,setBusy]=React.useState(false);
@@ -83,7 +84,7 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
     if (confirmed && request.answeredAt && !different) {
       return <p role="status" className="text-sm">{t('personalPendingAnswered')}</p>;
     }
-    return <section className="space-y-3 rounded-2xl bg-secondary/10 p-4 text-sm [overflow-wrap:anywhere]">
+    return <section className="space-y-2 text-sm [overflow-wrap:anywhere]">
       <h3 className="font-semibold">{request.question}</h3>
       {different ? <p role="alert">{t('personalTaskAnswerConflict')}</p> :
         <p role="status">{t(request.answeredAt || saved ? 'personalPendingAnswered' : 'personalPendingUnavailable')}</p>}
@@ -97,7 +98,7 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
     setDraft(next);
   };
   const editField=(name:string,value:string|boolean)=>edit({...answer,fields:{...answer.fields,[name]:value}});
-  return <form ref={attachForm} className="space-y-3 rounded-2xl bg-secondary/10 p-4 [overflow-wrap:anywhere]" onSubmit={event=>{
+  return <form ref={attachForm} aria-labelledby={questionId} className="space-y-2.5 [overflow-wrap:anywhere]" onSubmit={event=>{
     event.preventDefault();
     if(busy || disabled)return;
     keepAnswerFocus(event.currentTarget);
@@ -108,13 +109,18 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
       else setError(failure.message);
     }).finally(()=>setBusy(false));
   }}>
-    <h3 className="text-sm font-semibold">{request.question}</h3>
+    <div className="flex items-baseline gap-1 text-sm font-semibold">
+      <h3 id={questionId}>{request.question}</h3>
+      {!request.fields.length && <span aria-hidden className="text-danger">*</span>}
+    </div>
     {request.fields.map(field=>field.type==='checkbox'
       ? <Checkbox key={field.name} isDisabled={busy} isSelected={answer.fields[field.name] === true} onValueChange={value=>editField(field.name,value)}>{field.name}</Checkbox>
       : <Input variant="bordered" labelPlacement="outside" key={field.name} label={field.name} isReadOnly={busy} isRequired value={String(answer.fields[field.name] ?? '')} onValueChange={value=>editField(field.name,value)} />)}
-    {!request.fields.length && <Textarea variant="bordered" labelPlacement="outside" label={t('personalTaskAnswer')} isReadOnly={busy} value={answer.text} onValueChange={text=>edit({...answer,text})} isRequired />}
+    {!request.fields.length && <Textarea variant="bordered" radius="sm" minRows={2} aria-label={t('personalTaskAnswer')} aria-describedby={questionId}
+      isReadOnly={busy} value={answer.text} onValueChange={text=>edit({...answer,text})} isRequired />}
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-    <Button type="submit" color="secondary" size="sm" isDisabled={disabled} isLoading={busy}>{t('personalTaskContinue')}</Button>
+    <Button type="submit" color="secondary" size="sm" className="min-h-11 rounded-lg" aria-describedby={questionId}
+      isDisabled={disabled} isLoading={busy}>{t('personalTaskContinue')}</Button>
   </form>;
 }
 const turnStatus=(turn:RoomAgentTurn) => turn.status==='running' ? 'personalAgentWorking' : turn.status==='complete' ? 'personalTaskSucceeded' : turn.status==='cancelled' ? 'personalAgentStopped' : 'personalAgentTaskFailed';

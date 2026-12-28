@@ -12,6 +12,13 @@ const tab = (path: string) => ({
   navigate: vi.fn(),
   postMessage: vi.fn(),
 });
+const ready = { confirm: true, open: null };
+const probe = 'personal_agent_notification_ready';
+const respond = (page: ReturnType<typeof tab>, delivery = 'accepted') => {
+  page.postMessage.mockImplementation((message, ports) => {
+    ports[0].postMessage(message.type === probe ? ready : delivery);
+  });
+};
 
 const workerWith = (tabs: ReturnType<typeof tab>[]) => {
   const listeners = new Map<string, (event: unknown) => void>();
@@ -22,13 +29,13 @@ const workerWith = (tabs: ReturnType<typeof tab>[]) => {
   return { listeners, clients, registration };
 };
 
-const clickNotification = async (tabs: ReturnType<typeof tab>[], url: string) => {
-  const { listeners, clients } = workerWith(tabs);
+const click = async ({ listeners, clients }: ReturnType<typeof workerWith>, url: string) => {
   const waitUntil = vi.fn();
   listeners.get('notificationclick')!({ notification: { close: vi.fn(), data: { url } }, waitUntil });
   await waitUntil.mock.calls[0][0];
   return clients;
 };
+const clickNotification = (tabs: ReturnType<typeof tab>[], url: string) => click(workerWith(tabs), url);
 
 describe('opening a push notification', () => {
   const notificationId = 'task:123';
@@ -47,19 +54,17 @@ describe('opening a push notification', () => {
   });
 
   it('delivers the id to one ready root page without navigating or sending it to published sites', async () => {
-    const legacy = tab('/'), ready = tab('/?room=in-progress'), published = tab('/p/site/'), other = tab('/');
-    for (const page of [ready, other]) {
-      page.postMessage.mockImplementation((message, ports) => {
-        if (message.type === 'personal_agent_notification_ready') ports[0].postMessage('accepted');
-      });
-    }
-    const clients = await clickNotification([legacy, published, ready, other], target);
-    const selected = [ready, other].filter(page => page.focus.mock.calls.length);
+    const legacy = tab('/'), current = tab('/?room=in-progress'), published = tab('/p/site/'), other = tab('/');
+    legacy.postMessage.mockImplementation((_message, ports) => ports[0].postMessage('accepted'));
+    respond(current);
+    respond(other);
+    const clients = await clickNotification([legacy, published, current, other], target);
+    const selected = [current, other].filter(page => page.focus.mock.calls.length);
     expect(selected).toHaveLength(1);
-    expect(selected[0].postMessage).toHaveBeenCalledWith({ type: 'personal_agent_notification', notificationId });
-    expect([legacy, ready, other].flatMap(page => page.postMessage.mock.calls)
+    expect(selected[0].postMessage).toHaveBeenCalledWith({ type: 'personal_agent_notification', notificationId }, [expect.any(MessagePort)]);
+    expect([legacy, current, other].flatMap(page => page.postMessage.mock.calls)
       .filter(([message]) => message.notificationId)).toHaveLength(1);
-    for (const page of [legacy, ready, other, published]) expect(page.navigate).not.toHaveBeenCalled();
+    for (const page of [legacy, current, other, published]) expect(page.navigate).not.toHaveBeenCalled();
     expect(published.postMessage).not.toHaveBeenCalled();
     expect(legacy.focus).not.toHaveBeenCalled();
     expect(clients.openWindow).not.toHaveBeenCalled();
@@ -76,11 +81,11 @@ describe('opening a push notification', () => {
 
   it('prefers the recently focused tab for repeated personal clicks', async () => {
     const recent = tab('/'), other = tab('/?room=second');
-    recent.postMessage.mockImplementation((message, ports) => {
-      if (message.type === 'personal_agent_notification_ready') ports[0].postMessage('accepted');
-    });
-    await clickNotification([recent, other], target);
-    await clickNotification([recent, other], target);
+    respond(recent);
+    const worker = workerWith([recent, other]);
+    await Promise.all([click(worker, target), click(worker, target)]);
+    expect(recent.focus).toHaveBeenCalledOnce();
+    await click(worker, target);
     expect(recent.focus).toHaveBeenCalledTimes(2);
     expect(other.postMessage).not.toHaveBeenCalled();
   });
@@ -96,6 +101,67 @@ describe('opening a push notification', () => {
     const another = await clickNotification([page], different);
     expect(another.openWindow).toHaveBeenCalledWith(origin + different);
     expect(page.focus).toHaveBeenCalledOnce();
+    expect(page.postMessage.mock.calls.every(([message]) => message.type === probe)).toBe(true);
+  });
+
+  it.each(['accepted', { open: 'task:456' }])('checks again if an old page closed or switched tasks during focus (%j)', async reply => {
+    const page = tab('/');
+    page.postMessage.mockImplementationOnce((_message, ports) => ports[0].postMessage({ open: notificationId }))
+      .mockImplementationOnce((_message, ports) => ports[0].postMessage(reply));
+    const clients = await clickNotification([page], target);
+    expect(page.focus).toHaveBeenCalledOnce();
+    expect(clients.openWindow).toHaveBeenCalledExactlyOnceWith(origin + target);
+    expect(page.postMessage.mock.calls.map(([message]) => message.type)).toEqual([probe, probe]);
+  });
+
+  it('routes a second click elsewhere if the page claimed a different task during focus', async () => {
+    const page = tab('/');
+    const worker = workerWith([page]);
+    let opened: string | undefined;
+    page.postMessage.mockImplementation((message, ports) => {
+      if (message.type === probe) {
+        ports[0].postMessage({ confirm: true, open: opened });
+        return;
+      }
+      opened ||= message.notificationId;
+      ports[0].postMessage(opened === message.notificationId ? 'accepted' : 'busy');
+    });
+    let release!: () => void;
+    page.focus.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const first = click(worker, target);
+    await vi.waitFor(() => expect(page.focus).toHaveBeenCalledOnce());
+    const different = target.replace('123', '456');
+    await click(worker, different);
+    release();
+    await first;
+    expect(opened).toBe('task:456');
+    expect(worker.clients.openWindow).toHaveBeenCalledExactlyOnceWith(origin + target);
+    expect(page.navigate).not.toHaveBeenCalled();
+  });
+
+  it('uses another available window after a focus failure or an explicit refusal', async () => {
+    const closed = tab('/'), busy = tab('/'), other = tab('/');
+    respond(closed);
+    closed.focus.mockRejectedValue(new Error('closed'));
+    respond(busy, 'busy');
+    respond(other);
+    const clients = await clickNotification([closed, busy, other], target);
+    expect(closed.postMessage).toHaveBeenCalledOnce();
+    expect(busy.focus).toHaveBeenCalledOnce();
+    expect(other.postMessage).toHaveBeenCalledWith({ type: 'personal_agent_notification', notificationId }, [expect.any(MessagePort)]);
+    expect(clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('does not redeliver after a missing acknowledgement for an already sent target', async () => {
+    const page = tab('/'), other = tab('/');
+    respond(other);
+    page.postMessage.mockImplementation((message, ports) => {
+      if (message.type === probe) ports[0].postMessage(ready);
+    });
+    const clients = await clickNotification([page, other], target);
+    expect(page.postMessage).toHaveBeenCalledTimes(2);
+    expect(other.postMessage).not.toHaveBeenCalled();
+    expect(clients.openWindow).not.toHaveBeenCalled();
   });
 
   it('focuses an exact target before replacing another chat tab', async () => {

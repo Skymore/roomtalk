@@ -723,6 +723,29 @@ describe('MessagePage room session restore', () => {
     expect(socketApiMock.joinRoom).not.toHaveBeenCalled();
   });
 
+  it('keeps a cold-start notification claimed until it closes, even for a legacy delivery without a port', async () => {
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, 'serviceWorker', { value: worker, configurable: true });
+    try {
+      localStorage.setItem('clientId', 'client-1');
+      renderPage(['/?personal=1&notification=task%3A123']);
+      const current = await screen.findByText('task:123');
+      fireEvent.click(current);
+      const send = () => act(() => {
+        worker.dispatchEvent(new MessageEvent('message', {
+          origin: window.location.origin, data: { type: 'personal_agent_notification', notificationId: 'task:456' },
+        }));
+      });
+      send();
+      expect(screen.getByText('task:123')).toBe(current);
+      fireEvent.click(screen.getByText('dismiss update'));
+      send();
+      expect(await screen.findByText('task:456')).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+    }
+  });
+
   it('opens one task over an existing chat and restores the editor without losing its draft', async () => {
     const worker = new EventTarget();
     Object.defineProperty(navigator, 'serviceWorker', { value: worker, configurable: true });
@@ -748,15 +771,24 @@ describe('MessagePage room session restore', () => {
       localStorage.setItem('clientId', 'client-1');
       expect(send({ type: 'personal_agent_notification_ready' })).toHaveBeenCalledWith('accepted');
       expect(screen.queryByRole('dialog')).toBeNull();
-      send(update);
+      const probe = { type: 'personal_agent_notification_ready', confirm: true };
+      expect(send(probe)).toHaveBeenCalledWith({ confirm: true, open: null });
+      act(() => {
+        expect(send(update)).toHaveBeenCalledWith('accepted');
+        expect(send({ ...update, notificationId: 'task:2' })).toHaveBeenCalledWith('busy');
+        expect(send(probe)).toHaveBeenCalledWith({ confirm: true, open: 'task:1' });
+      });
       const close = await screen.findByText('dismiss update');
       close.focus();
       expect(send({ type: 'personal_agent_notification_ready' })).toHaveBeenCalledWith({ open: 'task:1' });
-      send(update);
+      expect(send(update)).toHaveBeenCalledWith('accepted');
+      expect(send({ ...update, notificationId: 'task:2' })).toHaveBeenCalledWith('busy');
+      expect(screen.getByText('task:1')).toBeTruthy();
       expect(screen.getAllByRole('dialog')).toHaveLength(1);
       expect(screen.getByText('dismiss update')).toBe(close);
       fireEvent.click(close);
       await waitFor(() => expect(document.activeElement).toBe(editor));
+      expect(send(probe)).toHaveBeenCalledWith({ confirm: true, open: null });
       expect(screen.getByTestId('draft')).toBe(editor);
       expect(editor.value).toBe('unfinished note');
       expect(socketApiMock.joinRoom).toHaveBeenCalledOnce();

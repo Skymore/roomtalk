@@ -199,6 +199,30 @@ describe('OpenMuse task detail layout',()=>{
     expect(onLoaded).toHaveBeenCalledTimes(1);
   });
 
+  it('identifies each required answer by question and submits only the selected form', async () => {
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.requests=['Departure city','Departure date'].map(question=>({
+      id:question,roomId:'task',turnId:'run',question,fields:[],createdAt:now,
+    }));
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    const onSubmit=vi.fn().mockResolvedValue(undefined);
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={onSubmit}/>);
+    const city=await screen.findByRole('textbox',{name:'personalTaskAnswer',description:'Departure city'}) as HTMLTextAreaElement;
+    const date=screen.getByRole('textbox',{name:'personalTaskAnswer',description:'Departure date'}) as HTMLTextAreaElement;
+    expect(city.required && date.required).toBe(true);
+    expect(screen.queryByText('personalTaskAnswer')).toBeNull();
+    fireEvent.change(city,{target:{value:'Vancouver'}});
+    fireEvent.change(date,{target:{value:'Tomorrow'}});
+    const dateForm=screen.getByRole('form',{name:'Departure date'});
+    await act(async()=>{
+      fireEvent.click(within(dateForm).getByRole('button',{name:'personalTaskContinue',description:'Departure date'}));
+    });
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(data.requests[1],{text:'Tomorrow',fields:{}});
+    expect(within(screen.getByRole('form',{name:'Departure city'})).getByLabelText('personalTaskAnswer')).toBe(city);
+    expect(city.value).toBe('Vancouver');
+  });
+
   it('keeps each local draft alongside the answer saved while the task was open', async () => {
     const data=detail();
     data.room.personalAgentTaskStatus='waiting_input';

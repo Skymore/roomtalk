@@ -201,6 +201,8 @@ export const MessagePage: React.FC = () => {
 
   const [notificationId, setNotificationId] = useState(() =>
     searchParams.get("personal") === "1" ? searchParams.get("notification") : null);
+  // A second worker message can arrive before React commits the first dialog.
+  const activeNotification = useRef(notificationId);
   const notificationFocus = useRef<HTMLElement | null>(null);
   const consumeNotificationLink = useCallback(() => {
     if (!searchParams.has("notification") || searchParams.get("personal") !== "1") return;
@@ -209,6 +211,11 @@ export const MessagePage: React.FC = () => {
     next.delete("personal");
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
+  const closeNotification = () => {
+    activeNotification.current = null;
+    consumeNotificationLink();
+    setNotificationId(null);
+  };
 
   useEffect(() => {
     const worker = navigator.serviceWorker;
@@ -216,18 +223,25 @@ export const MessagePage: React.FC = () => {
     const receive = (event: MessageEvent) => {
       if (event.origin !== window.location.origin || localStorage.getItem("clientId") !== clientId) return;
       const { type, notificationId: id } = event.data ?? {};
+      const open = activeNotification.current;
       if (type === "personal_agent_notification_ready") {
-        event.ports[0]?.postMessage(notificationId ? { open: notificationId } : "accepted");
+        // An older worker still expects its original idle/open response.
+        event.ports[0]?.postMessage(event.data.confirm ? { confirm: true, open } : open ? { open } : "accepted");
         return;
       }
       if (type !== "personal_agent_notification" || typeof id !== "string" || !id || id.length > 100) return;
-      if (!notificationId && document.activeElement instanceof HTMLElement) notificationFocus.current = document.activeElement;
+      if (open) {
+        event.ports[0]?.postMessage(open === id ? "accepted" : "busy");
+        return;
+      }
+      activeNotification.current = id;
+      if (document.activeElement instanceof HTMLElement) notificationFocus.current = document.activeElement;
       setNotificationId(id);
       event.ports[0]?.postMessage("accepted");
     };
     worker.addEventListener("message", receive);
     return () => worker.removeEventListener("message", receive);
-  }, [notificationId]);
+  }, []);
   useEffect(() => {
     if (notificationId || !notificationFocus.current) return;
     notificationFocus.current.focus({ preventScroll: true });
@@ -1626,7 +1640,7 @@ export const MessagePage: React.FC = () => {
 
       {notificationId && <React.Suspense fallback={null}>
         <PersonalAgentNotificationTarget clientId={clientId} notificationId={notificationId}
-          onConsumed={consumeNotificationLink} onClose={() => { consumeNotificationLink(); setNotificationId(null); }}
+          onConsumed={consumeNotificationLink} onClose={closeNotification}
           showError={setError} />
       </React.Suspense>}
 

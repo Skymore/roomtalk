@@ -405,3 +405,13 @@
 2. 页面从已打开的线程传 expectedConnectionId，点附件用服务端返回的 file.id 打开原文件，关闭后回到原邮件。旧请求在切换线程或退出后不能跳页，换号须提示，换回同名邮箱也算新连接。首屏外、同名文件、错误后再试、重复点击与键盘激活都要检验。
 3. 下载和对象写入期间不占数据库行锁。提交时在短[事务](https://www.postgresql.org/docs/17/tutorial-transactions.html)中核对任务、凭据与映射。[行锁](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)等待结束后用[读已提交](https://www.postgresql.org/docs/17/transaction-iso.html)的新语句读取胜出的映射。文件、引用和任务链接一起生效。请求到达时无权访问任务仍返回 403，读取期间任务过期、断开或换号返回 409，不覆盖新连接。并发成功只留一个文件和对象，各任务可访问同一原件。仅清理本次确定未采用的对象，不能删除先前文件或提交结果不明的对象。
 4. 任务 PDF 下方的收支摘要仍有深色外框、三张等宽卡、三次币种说明和装饰图案，窄屏标题贴近关闭按钮。按[标签与数值的对应关系](https://www.w3.org/WAI/tutorials/tables/one-header/)对齐金额，币种说明一次，保留来源、期间、笔数、正负、分类、明细限制与建立目标。点按入口和键盘均能展开收起，状态可读，操作区至少 44 像素高。[弹窗关闭按钮](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)有独立空间。在 320、390、1280 宽用同一份模拟交易验证，另测长金额与负结余。
+
+### PA-05 与 PA-07 连点两条通知
+
+**复现**　在 390 像素宽的 Chromium 中让两次通知点击先后通过同一页的空闲检查。用真实 Service Worker 传递消息，只模拟系统点击与聚焦时序。第一次打开后填写答案，再放行第二次聚焦。第二条为同一任务的不同通知时，表单重建，答案变为空串。第二条已失效时，原表单被不可用提示替换。相同通知重复点击的对照保留答案。三次主聊天草稿都在。
+
+**接收规则**
+
+- [窗口列表](https://developer.mozilla.org/en-US/docs/Web/API/Clients/matchAll)按最近使用顺序选择同源 RoomTalk 根页面。无目标的可用性询问与[聚焦](https://developer.mozilla.org/en-US/docs/Web/API/WindowClient/focus)均有时间差。最终接收时页面同步认领通知，不等 React 完成渲染。相同 ID 复用，已有其他 ID 时拒绝，不切换表单、不查第二个目标、不标已读。关闭后释放，恢复原来的焦点、聊天和文字。冷启动期间遵循同一规则。
+- 用 [MessagePort](https://developer.mozilla.org/en-US/docs/Web/API/Client/postMessage)确认接收。明确拒绝后第二条通知仍应去其他可用页面或[原深链](https://developer.mozilla.org/en-US/docs/Web/API/Clients/openWindow)。旧页面、关闭的窗口、超时和迟到回复都要验证，不因一次超时在两个窗口打开同一内容。整个处理纳入 [waitUntil](https://developer.mozilla.org/en-US/docs/Web/API/ExtendableEvent/waitUntil)。保持账号和来源校验，普通聊天、发布站点和已读时机不变。
+- 同一任务的两个问题各有一层大色块，题目下又重复“你的回答”，按钮只有 32 像素高。改为按问题分组，保留题目、必填状态、[可访问标签](https://www.w3.org/WAI/tutorials/forms/labels/)、独立提交、PDF 字段名、异端冲突提示和草稿。提交按钮[至少 44 像素](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html)。用相同数据在 320、390 和 1280 像素宽度核查，另验长文本、键盘及多题只提交当前答案。
