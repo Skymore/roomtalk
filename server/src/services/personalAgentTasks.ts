@@ -157,14 +157,10 @@ export class PersonalAgentTaskService {
     return {request:metadata(saved),status:'waiting_input'};
   }
   async answer(clientId:string,roomId:string,id:string,input:Record<string,unknown>){
-    const room=await this.room(clientId,roomId);
+    await this.room(clientId,roomId);
     const request=await this.store.readPersonalAgentInputRequest!(clientId,roomId,id);
     if(!request)throw new PersonalAgentTaskError('Input request not found',404);
     if (request.answeredAt) return { request: metadata(request) };
-    if(room.personalAgentTaskControl)throw new PersonalAgentTaskError('Resume the task before continuing. Cancelled tasks cannot continue.',409);
-    const latest = (await this.store.readRoomAgentTurns!(roomId)).at(-1);
-    if (latest?.status === 'cancelled' && room.personalAgentResumedTurnId !== latest.id) throw new PersonalAgentTaskError('Cancelled tasks cannot continue',409);
-    if (!latest || latest.id !== request.turnId || latest.status === 'error') throw new PersonalAgentTaskError('This input request changed',409);
     const text=input.text ?? '',fields=input.fields ?? {};
     if(typeof text!=='string' || text.length>16000 || !fields || typeof fields!=='object' || Array.isArray(fields))throw new RangeError('Invalid input answer');
     const values=fields as Record<string,unknown>;
@@ -174,7 +170,11 @@ export class PersonalAgentTaskService {
 
     if(!this.continuation)throw new PersonalAgentTaskError('Task continuation is unavailable',503);
     const message=this.continuation.create(clientId,roomId,'');
-    const saved=await this.store.answerPersonalAgentInputRequest!(clientId,id,{text,fields:values as Record<string,string|boolean>},message);
+    const saved=await this.store.answerPersonalAgentInputRequest!(clientId,id,{text,fields:values as Record<string,string|boolean>},message)
+      .catch(error => {
+        if (error instanceof PersonalAgentTaskControlError) throw new PersonalAgentTaskError(error.message,409);
+        throw error;
+      });
     if(!saved)throw new PersonalAgentTaskError('This input request changed',409);
     if (saved.outcome && 'room' in saved.outcome) await this.continuation.wake(saved.outcome.room);
     if (saved.outcome && 'notification' in saved.outcome) await this.continuation.onNotification?.(saved.outcome.notification);

@@ -23,6 +23,28 @@ test('opens an existing room from a room card', async ({ page, context, request 
   await openRoomFromCard(page, room);
 });
 
+test('keeps room actions visible and keyboard accessible when icon services are offline', async ({page, context, request}) => {
+  const clientId = await seedClient(context);
+  const room = await createRoomViaApi(request, clientId, shortName('offline-icons'));
+  await page.route(/^https?:\/\/api\.(iconify\.design|simplesvg\.com|unisvg\.com)\//, route => route.abort());
+  await openRoomsPage(page);
+  const card = page.getByTestId('room-card').filter({hasText: room.name});
+  const more = card.getByRole('button', {name: `More ${room.name}`});
+  await expect(more.locator('svg')).toBeVisible();
+  await more.press('Enter');
+  await expect(page.getByRole('menuitem', {name: 'Edit Room Name'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(page.getByRole('button', {name: 'New sidebar room'})).toHaveCount(0);
+  await page.getByRole('button', {name: 'Collapse sidebar'}).click();
+  const expand = page.getByRole('button', {name: 'Expand sidebar', exact: true});
+  await expect(expand.locator('svg')).toBeVisible();
+  await expect(page.getByRole('button', {name: `Room: ${room.name}`}).locator('svg')).toBeVisible();
+  await expand.press('Space');
+  await expect(page.getByRole('button', {name: 'Collapse sidebar'})).toBeVisible();
+  await expect(card).toBeVisible();
+});
+
 test('creates a room through the UI and enters chat', async ({ page, context }) => {
   await seedClient(context);
   const roomName = shortName('created');

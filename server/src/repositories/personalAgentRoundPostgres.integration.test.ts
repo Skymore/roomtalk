@@ -10,7 +10,7 @@ import type { PersonalGoogleAction, PersonalGoogleRecord } from '../services/per
 import { encodeJevAction } from '../services/personalChoices/domain';
 import { createPostgresPool } from './postgresPool';
 import { PostgresPool, PostgresStore } from './postgresStore';
-import type { CodeAgentTurnStartInput, PersonalAgentHistoryReplacement } from './store';
+import { CompositeRoomStore, type CodeAgentTurnStartInput, type PersonalAgentHistoryReplacement, type RealtimeRoomStore } from './store';
 import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
 const url = isolatedPostgresTestUrl();
@@ -1092,6 +1092,70 @@ describe('personal agent round continuations', { skip: !url }, () => {
     await Promise.all([source.answer(0, 'Seattle'), source.answer(0, 'Seattle')]);
     await restartAndRace();
     await source.assertContinued([], ['Seattle', 'Three people']);
+  });
+
+  for (const phase of ['running', 'queued', 'claimed', 'begun', 'finished']) {
+    it('returns one first answer and signals once when the other device reaches ' + phase, async () => {
+      const source = await round(['City?'], phase === 'running' ? 'main' : 'side', phase === 'running');
+      const { roomId, inputIds } = source;
+      const peerPool = createPeerPool();
+      const peer = new PostgresStore(peerPool, logger as any);
+      const signals: string[] = [];
+      let wakes = 0;
+      const app = (db: PostgresStore) => new CompositeRoomStore(db, {} as RealtimeRoomStore, undefined, id => signals.push(id));
+      const fast = app(store), slow = app(peer);
+      const answer = (db: CompositeRoomStore, text: string) => new PersonalAgentTaskService(db, {
+        create: (...args) => scheduler().createQueuedMessage(...args), wake: async () => { wakes++; },
+      }).answer(owner, roomId, inputIds[0], { text });
+      let first: Awaited<ReturnType<typeof answer>> | undefined;
+      let run: Awaited<ReturnType<typeof start>> | undefined;
+      // Delay only the second device's unanswered snapshot. The first device and worker use real transactions.
+      slow.readPersonalAgentInputRequest = async (...args) => {
+        const snapshot = await peer.readPersonalAgentInputRequest(...args);
+        assert.ok(snapshot && !snapshot.answeredAt);
+        first = await answer(fast, 'Seattle');
+        if (phase !== 'running' && phase !== 'queued') {
+          const claim = await store.claimNextCodeAgentQueuedMessage(roomId);
+          assert.ok(claim);
+          if (phase !== 'claimed') run = await start(roomId, claim.message.id);
+          if (phase === 'finished') await run!.finish();
+        }
+        return snapshot;
+      };
+      try {
+        const result = await answer(slow, phase === 'begun' ? 'Seattle' : 'Portland');
+        assert.deepEqual(result, first);
+        assert.deepEqual(Object.keys(result), ['request']);
+        assert.equal(result.request.answer?.text, 'Seattle');
+        assert.deepEqual(await answer(fast, 'Retry'), first);
+        assert.deepEqual(signals, [owner]);
+        assert.equal(wakes, phase === 'running' ? 0 : 1);
+        if (phase === 'running') await source.complete();
+        if (phase === 'begun') await run!.finish();
+        await restartAndRace();
+        const summaries = (await source.messages()).filter(item => item.codeAgentQueuedInput?.personalAgentContinuation);
+        assert.equal(summaries.length, 1);
+        assert.match(summaries[0].content, /Seattle/);
+        assert.doesNotMatch(summaries[0].content, /Portland|Retry/);
+      } finally { await peerPool.end?.(); }
+    });
+  }
+
+  it('keeps owner and room boundaries and rejects new answers after pause or cancellation', async () => {
+    const { roomId, tasks, answer, inputIds, messages } = await round(['City?', 'Date?']);
+    const saved = await answer(0, 'Seattle');
+    const otherRoom = (await store.getPersonalAgentProfile(owner))!.mainRoomId;
+    await assert.rejects(tasks.answer(randomUUID(), roomId, inputIds[0], {}), { statusCode: 404 });
+    await assert.rejects(tasks.answer(owner, otherRoom, inputIds[0], {}), { statusCode: 404 });
+    await assert.rejects(tasks.answer(owner, roomId, inputIds[1], { fields: { extra: true } }), /Unknown requested field/);
+    for (const action of ['pause', 'cancel']) {
+      await tasks.control(owner, roomId, { action });
+      assert.deepEqual(await answer(0, 'Portland'), saved);
+      await assert.rejects(answer(1, 'Tomorrow'), { statusCode: 409 });
+      assert.equal((await store.readPersonalAgentInputRequest(owner, roomId, inputIds[1]))?.answeredAt, undefined);
+    }
+    await restartAndRace();
+    assert.deepEqual(await messages(), []);
   });
 
   it('recovers an early answer after the proposing turn finishes and the App restarts', async () => {

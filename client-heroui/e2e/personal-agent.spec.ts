@@ -1624,12 +1624,22 @@ test('resumes an unanswered main chat question from Updates with no task notific
     !document.activeElement?.closest('[aria-hidden=true]')));
   const status = page.getByRole('button', { name: /^Needs your input · / });
   await expect(status).toHaveAttribute('aria-haspopup', 'dialog');
+  // Opening a task must not wait for a transition in the background.
+  await status.evaluate(node => new Promise<void>(resolve => {
+    node.addEventListener('transitionrun', () => resolve(), { once: true });
+    node.style.transition = 'opacity 30s linear';
+    node.style.opacity = '0.99';
+  }));
   await status.press('Enter');
   await expect(page.getByRole('heading', { name: question, exact: true })).toBeVisible();
   await expect.poll(insideDialog).toBe(true);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(status).toBeFocused();
+  await status.evaluate(node => {
+    node.style.removeProperty('transition');
+    node.style.removeProperty('opacity');
+  });
   await expect(editor).toHaveText('Keep this draft');
   await expect(removeLater).toBeEnabled();
   const bell = page.getByRole('button', { name: 'Updates for you', exact: true });

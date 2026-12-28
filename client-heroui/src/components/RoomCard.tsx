@@ -6,7 +6,7 @@ import {
   DropdownMenu,
   DropdownTrigger,
 } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { Check, Copy, Ellipsis, Hash, Lock, MessageCircle, Pencil, Share2, Terminal, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CodeAgentBackend, Room } from '../utils/types';
 import { formatDate } from '../utils/formatters';
@@ -42,12 +42,15 @@ export const RoomCard: React.FC<RoomCardProps> = ({
   const activityAt = getRoomActivityAt(room);
   const codeAgentBackend = getCodeAgentBackend(room, codeAgentDefaultBackend);
   const isCodeAgent = codeAgentBackend !== null;
+  const RoomIcon = isCodeAgent ? Terminal : MessageCircle;
+  const CopyIcon = copiedRoomId === room.id ? Check : Copy;
+  const ShareIcon = copiedLinkId === room.id ? Check : Share2;
 
   return (
     <li
       data-testid="room-card"
       data-room-id={room.id}
-      className="rounded-lg transition-colors hover:bg-[#f0eee6] dark:hover:bg-[#30302e]"
+      className="transition-colors hover:bg-[#f0eee6] dark:hover:bg-[#30302e]"
     >
       <div className="flex items-center gap-2">
         <button
@@ -56,14 +59,14 @@ export const RoomCard: React.FC<RoomCardProps> = ({
           onClick={() => onSelect(room)}
         >
           <span className="mt-0.5 shrink-0 text-[#5e5d59] dark:text-[#b0aea5]" title={isCodeAgent ? t('codeAgentRoomType') : undefined}>
-            <Icon icon={isCodeAgent ? 'lucide:terminal' : 'lucide:message-circle'} className="h-5 w-5" aria-hidden="true" />
+            <RoomIcon size={20} aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h3 className="min-w-0 font-medium text-[#141413] [overflow-wrap:anywhere] dark:text-[#faf9f5]">{room.name}</h3>
               {room.hasPassword && (
                 <span className="shrink-0 text-default-500" title={t('passwordProtected')}>
-                  <Icon icon="lucide:lock" className="h-4 w-4" aria-hidden="true" />
+                  <Lock size={16} aria-hidden="true" />
                   <span className="sr-only">{t('passwordProtected')}</span>
                 </span>
               )}
@@ -77,7 +80,7 @@ export const RoomCard: React.FC<RoomCardProps> = ({
                 title={room.id}
                 aria-label={`ID: ${room.id}`}
               >
-                <Icon icon="lucide:hash" className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+                <Hash size={12} className="shrink-0" aria-hidden="true" />
                 <span className="truncate" aria-hidden="true">
                   {room.id.length > 12 ? `${room.id.slice(0, 10)}…` : room.id}
                 </span>
@@ -102,7 +105,7 @@ export const RoomCard: React.FC<RoomCardProps> = ({
                 aria-label={`${t('moreActions')} ${room.name}`}
                 className="h-9 w-9 min-w-9 rounded-lg text-[#5e5d59] data-[hover=true]:bg-[#e8e6dc] dark:text-[#b0aea5] dark:data-[hover=true]:bg-[#30302e]"
               >
-                <Icon icon="lucide:ellipsis" className="h-4 w-4" />
+                <Ellipsis size={16} aria-hidden="true" />
               </Button>
             </DropdownTrigger>
             <DropdownMenu
@@ -116,18 +119,18 @@ export const RoomCard: React.FC<RoomCardProps> = ({
             >
               <DropdownItem
                 key="copy"
-                startContent={<Icon icon={copiedRoomId === room.id ? 'lucide:check' : 'lucide:copy'} className="h-4 w-4" />}
+                startContent={<CopyIcon size={16} aria-hidden="true" />}
               >
                 {copiedRoomId === room.id ? t('copyRoomIdSuccess') : t('copyRoomId')}
               </DropdownItem>
               <DropdownItem
                 key="share"
-                startContent={<Icon icon={copiedLinkId === room.id ? 'lucide:check' : 'lucide:share-2'} className="h-4 w-4" />}
+                startContent={<ShareIcon size={16} aria-hidden="true" />}
               >
                 {copiedLinkId === room.id ? t('shareSuccess') : t('share')}
               </DropdownItem>
               {room.creatorId === clientId ? (
-                <DropdownItem key="rename" startContent={<Icon icon="lucide:pencil" className="h-4 w-4" />}>
+                <DropdownItem key="rename" startContent={<Pencil size={16} aria-hidden="true" />}>
                   {t('editRoomName')}
                 </DropdownItem>
               ) : null}
@@ -136,7 +139,7 @@ export const RoomCard: React.FC<RoomCardProps> = ({
                   key="delete"
                   color="danger"
                   className="text-danger"
-                  startContent={<Icon icon="lucide:trash-2" className="h-4 w-4" />}
+                  startContent={<Trash2 size={16} aria-hidden="true" />}
                 >
                   {t('deleteRoom')}
                 </DropdownItem>

@@ -849,7 +849,7 @@ export interface DurableRoomStore {
   savePersonalAgentInputRequest?(input: PersonalAgentInputRequest): Promise<PersonalAgentInputRequest | null>;
   readPersonalAgentInputRequest?(clientId: string,roomId: string,id: string): Promise<PersonalAgentInputRequest|null>;
   readPersonalAgentInputRequests?(clientId: string, roomId: string): Promise<PersonalAgentRoundInput[]>;
-  answerPersonalAgentInputRequest?(clientId: string, id: string, answer: NonNullable<PersonalAgentInputRequest['answer']>, continuation: Message): Promise<{ request: PersonalAgentInputRequest; outcome: PersonalAgentRoundResult } | null>;
+  answerPersonalAgentInputRequest?(clientId: string, id: string, answer: NonNullable<PersonalAgentInputRequest['answer']>, continuation: Message): Promise<{ request: PersonalAgentInputRequest; outcome: PersonalAgentRoundResult; changed: boolean } | null>;
   savePersonalAgentFile?(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }): Promise<PersonalAgentFile | null>;
   linkPersonalAgentTaskFile?(clientId:string,fileId:string,claim:{roomId:string;turnId:string}):Promise<boolean>;
   readPersonalAgentFiles?(clientId: string, options?: { id?: string; roomId?:string; limit?: number; offset?: number }): Promise<{ files: PersonalAgentFile[]; total: number }>;
@@ -1185,7 +1185,7 @@ export class CompositeRoomStore implements RoomStore {
   async answerPersonalAgentInputRequest(clientId:string,id:string,answer:NonNullable<PersonalAgentInputRequest['answer']>,continuation:Message){
     const saved=await this.durableStore.answerPersonalAgentInputRequest!(clientId,id,answer,continuation);
     if(saved?.outcome && 'room' in saved.outcome)await this.invalidateRoomMessagesCache(continuation.roomId);
-    if (saved) this.signalPersonalAgentChange(clientId);
+    if (saved?.changed) this.signalPersonalAgentChange(clientId);
     return saved;
   }
   savePersonalAgentFile(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }) {

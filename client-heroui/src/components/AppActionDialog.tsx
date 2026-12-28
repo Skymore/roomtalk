@@ -8,7 +8,7 @@ import {
   ModalFooter,
   ModalHeader,
 } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { CircleHelp, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 type AppConfirmDialogProps = {
@@ -34,19 +34,21 @@ export const AppConfirmDialog: React.FC<AppConfirmDialogProps> = ({
 }) => {
   const { t } = useTranslation();
   const isDanger = tone === 'danger';
+  const DialogIcon = isDanger ? TriangleAlert : CircleHelp;
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
       size="sm"
+      shadow="none"
       placement="center"
       classNames={{
         wrapper: 'roomtalk-modal-viewport px-3 sm:px-6',
         backdrop: 'bg-[#141413]/55 backdrop-blur-[2px]',
       }}
     >
-      <ModalContent className="border border-[#dedbd0] bg-[#faf9f5] text-[#141413] shadow-2xl dark:border-[#3a3936] dark:bg-[#1d1d1b] dark:text-[#faf9f5]">
+      <ModalContent className="border border-[#dedbd0] bg-[#faf9f5] text-[#141413] dark:border-[#3a3936] dark:bg-[#1d1d1b] dark:text-[#faf9f5]">
         <ModalHeader className="flex items-center gap-3 px-5 pb-2 pt-5">
           <span
             className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
@@ -56,11 +58,11 @@ export const AppConfirmDialog: React.FC<AppConfirmDialogProps> = ({
             }`}
             aria-hidden="true"
           >
-            <Icon icon={isDanger ? 'lucide:triangle-alert' : 'lucide:circle-help'} className="h-4.5 w-4.5" />
+            <DialogIcon size={18} />
           </span>
-          <span className="min-w-0 font-serif text-lg font-semibold leading-6">{title}</span>
+          <span className="min-w-0 font-serif text-lg font-semibold leading-6 [overflow-wrap:anywhere]">{title}</span>
         </ModalHeader>
-        <ModalBody className="px-5 py-3 text-sm leading-6 text-[#5e5d59] dark:text-[#b0aea5]">
+        <ModalBody className="px-5 py-3 text-sm leading-6 text-[#5e5d59] [overflow-wrap:anywhere] dark:text-[#b0aea5]">
           {description}
         </ModalBody>
         <ModalFooter className="gap-2 border-t border-[#e5e2d9] px-5 pb-[max(env(safe-area-inset-bottom),1rem)] pt-3 dark:border-[#30302e]">

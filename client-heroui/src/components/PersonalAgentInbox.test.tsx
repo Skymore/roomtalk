@@ -58,7 +58,7 @@ const openQuestion = async () => {
   trigger.focus();
   fireEvent.click(trigger);
   await screen.findByLabelText('personalTaskAnswer');
-  await waitFor(()=>expect(document.activeElement === screen.getByRole('dialog')).toBe(true));
+  await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('header')));
   return view;
 };
 

@@ -13,10 +13,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-vi.mock('@iconify/react', () => ({
-  Icon: ({ icon }: { icon: string }) => <span data-icon={icon} />,
-}));
-
 vi.mock('@heroui/react', () => ({
   Avatar: ({ name }: { name?: string }) => <div data-testid="avatar">{name}</div>,
   Button: ({
@@ -214,14 +210,42 @@ describe('DesktopSidebar', () => {
   });
 
   it('preserves the compact collapsed sidebar and its accessible expand control', () => {
-    renderSidebar(null);
+    renderSidebar(null, undefined, {
+      rooms: [codeAgentRoom],
+      savedRooms: [{ ...codeAgentRoom, id: 'saved', name: 'Saved room' }],
+    });
 
     const sidebar = screen.getByLabelText('resizeSidebar').closest('aside') as HTMLElement;
     fireEvent.click(screen.getByRole('button', { name: 'collapseSidebar' }));
 
     expect(sidebar.style.width).toBe('72px');
-    expect(screen.getByRole('button', { name: 'expandSidebar' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'createRoomFromSidebar' })).toBeTruthy();
+    for (const name of [
+      'expandSidebar', 'createRoomFromSidebar', 'expandSidebarToJoinRoom',
+      'room: Code Agent Room', 'room: Saved room', 'copyUserId client-1', 'settings', 'switchToDarkMode',
+    ]) {
+      expect(screen.getByRole('button', { name }).querySelector('svg[aria-hidden="true"]'), name).toBeTruthy();
+    }
+    expect(screen.getByRole('button', { name: 'personalAgent' }).textContent).toContain('🦊');
+  });
+
+  it('leaves creation and joining to the room list and keeps room actions visible', () => {
+    renderSidebar(null, undefined, { view: 'rooms', rooms: [codeAgentRoom] });
+    expect(screen.queryByLabelText('createRoomFromSidebar')).toBeNull();
+    expect(screen.queryByLabelText('enterRoomIdInSidebar')).toBeNull();
+    expect(screen.getByLabelText('moreActions Code Agent Room').querySelector('svg')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'collapseSidebar' }));
+    expect(screen.queryByLabelText('createRoomFromSidebar')).toBeNull();
+    expect(screen.queryByLabelText('expandSidebarToJoinRoom')).toBeNull();
+  });
+
+  it('keeps a partially entered room ID after collapsing and reopening the sidebar', () => {
+    const onRoomSelectById = vi.fn();
+    renderSidebar(null, undefined, { onRoomSelectById });
+    fireEvent.change(screen.getByLabelText('enterRoomIdInSidebar'), { target: { value: '  weekend  ' } });
+    fireEvent.click(screen.getByLabelText('collapseSidebar'));
+    fireEvent.click(screen.getByLabelText('expandSidebarToJoinRoom'));
+    fireEvent.keyDown(screen.getByLabelText('enterRoomIdInSidebar'), { key: 'Enter' });
+    expect(onRoomSelectById).toHaveBeenCalledExactlyOnceWith('weekend');
   });
 
   it('announces a modal task before opening room creation', () => {

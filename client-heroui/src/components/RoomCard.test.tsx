@@ -49,7 +49,8 @@ describe('RoomCard', () => {
     const card = screen.getByText('Test Room').closest('button');
 
     expect(card).not.toBeNull();
-    expect(screen.getByTestId('room-card').className).toContain('rounded-lg');
+    expect(screen.getByTestId('room-card').className).not.toContain('rounded-');
+    expect(card!.className).toContain('rounded-md');
     fireEvent.click(card!);
 
     expect(props.onSelect).toHaveBeenCalledWith(room);
@@ -61,6 +62,8 @@ describe('RoomCard', () => {
     const openMenu = () => fireEvent.click(screen.getByLabelText('moreActions Test Room'));
 
     openMenu();
+    const menu = await screen.findByRole('menu');
+    expect(menu.querySelectorAll('[role="menuitem"] svg[aria-hidden="true"]')).toHaveLength(4);
     fireEvent.click(await screen.findByText('copyRoomId'));
     await waitFor(() => expect(screen.queryByText('share')).toBeNull());
     openMenu();
@@ -97,6 +100,8 @@ describe('RoomCard', () => {
     expect(document.activeElement).toBe(open);
     const menu = screen.getByRole('button', { name: 'moreActions ' + memberRoom.name });
     expect(open.contains(menu)).toBe(false);
+    expect(menu.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+    expect(screen.getByTitle('passwordProtected').querySelector('svg[aria-hidden="true"]')).toBeTruthy();
     fireEvent.click(menu);
     await screen.findByText('copyRoomId');
     expect(screen.queryByText('editRoomName')).toBeNull();
@@ -112,10 +117,10 @@ describe('RoomCard', () => {
       codeAgentStatus: 'running',
     });
 
-    expect(screen.getByTitle('codeAgentRoomType')).toBeTruthy();
+    expect(screen.getByTitle('codeAgentRoomType').querySelector('svg[aria-hidden="true"]')).toBeTruthy();
     expect(screen.queryByText('codeAgentRoomType')).toBeNull();
     expect(screen.queryByText('sandboxStatusReady')).toBeNull();
     expect(screen.queryByText('codeAgentStatusRunning')).toBeNull();
-    expect(screen.getByTestId('room-card').className).toContain('rounded-lg');
+    expect(screen.getByRole('button', { name: 'moreActions Test Room' }).className).toContain('rounded-lg');
   });
 });

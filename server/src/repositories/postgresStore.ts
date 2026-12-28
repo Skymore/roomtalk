@@ -1742,17 +1742,22 @@ export class PostgresStore implements DurableRoomStore {
         WHERE id = $1 AND client_id = $2 AND room_id = $3 FOR UPDATE`, [id, clientId, roomId]);
       const input = existing.rows[0];
       if (!input) return null;
-      if (input.answered_at) return { request: this.mapPersonalAgentInputRequest(input), outcome: null };
-      if (room.personal_agent_task_control || !latest || latest.id !== input.turn_id
-        || !(latest.status === 'running' || latest.status === 'complete'
-          || (latest.status === 'cancelled' && room.personal_agent_resumed_turn_id === latest.id))) return null;
+      // A concurrent answer may already have started the next turn. Return its receipt before checking eligibility.
+      if (input.answered_at) return { request: this.mapPersonalAgentInputRequest(input), outcome: null, changed: false };
+      if (room.personal_agent_task_control) {
+        throw new PersonalAgentTaskControlError('Resume the task before continuing. Cancelled tasks cannot continue.');
+      }
+      if (!latest || latest.id !== input.turn_id) return null;
+      if (latest.status === 'cancelled') {
+        if (room.personal_agent_resumed_turn_id !== latest.id) throw new PersonalAgentTaskControlError('Cancelled tasks cannot continue');
+      } else if (latest.status !== 'running' && latest.status !== 'complete') return null;
 
       const saved = await client.query(`UPDATE personal_agent_input_requests
         SET answer = $2::jsonb, answered_at = clock_timestamp(), continuation_pending = TRUE
         WHERE id = $1 RETURNING *`, [id, JSON.stringify(answer)]);
       const outcome = latest.status === 'running' ? null
         : await this.finishPersonalAgentRound(client, room, latest.id, continuation);
-      return { request: this.mapPersonalAgentInputRequest(saved.rows[0]), outcome };
+      return { request: this.mapPersonalAgentInputRequest(saved.rows[0]), outcome, changed: true };
     });
   }
 

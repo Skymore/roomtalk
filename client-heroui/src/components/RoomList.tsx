@@ -4,7 +4,7 @@ import {
   Button,
   useDisclosure,
 } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import { LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CodeAgentBackend, Room, RoomRenameHandler, RoomType } from '../utils/types';
 import { createRoom } from '../utils/socket';
@@ -192,7 +192,7 @@ export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, on
       <div className="mx-auto flex h-full max-w-3xl flex-col p-4 md:p-6" role="status" aria-live="polite" aria-busy="true">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <h2 className="font-serif text-2xl font-medium text-[#141413] dark:text-[#faf9f5]">{t('chatRooms')}</h2>
-          <Icon icon="lucide:loader-circle" className="h-5 w-5 motion-safe:animate-spin text-[#c96442] dark:text-[#d97757]" aria-hidden="true" />
+          <LoaderCircle size={20} className="motion-safe:animate-spin text-[#c96442] dark:text-[#d97757]" aria-hidden="true" />
           <span className="sr-only">{t('loading')}</span>
         </div>
         {createModal}

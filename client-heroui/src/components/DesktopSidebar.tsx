@@ -13,7 +13,11 @@ import {
   ModalFooter,
   ModalHeader,
 } from '@heroui/react';
-import { Icon } from '@iconify/react';
+import {
+  Bookmark, BookmarkMinus, ChevronDown, Copy, Ellipsis, Fingerprint, Hash, Languages,
+  LoaderCircle, Lock, LogIn, MessageCircle, Moon, PanelLeftClose, PanelLeftOpen,
+  Pencil, Plus, Settings, Share2, Sun, Terminal, Trash2, type LucideIcon,
+} from 'lucide-react';
 import { HoverTooltip } from './HoverTooltip';
 import { useTranslation } from 'react-i18next';
 import { AppView } from '../utils/appPersistence';
@@ -219,8 +223,7 @@ const readStoredSidebarWidth = () => {
 };
 
 interface SidebarNavItemProps {
-  icon: string;
-  emoji?: string;
+  icon: React.ReactElement;
   label: string;
   isActive: boolean;
   onPress: () => void;
@@ -230,7 +233,6 @@ interface SidebarNavItemProps {
 
 const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
   icon,
-  emoji,
   label,
   isActive,
   onPress,
@@ -246,14 +248,15 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
       onPress={onPress}
       isDisabled={isDisabled}
       aria-label={label}
+      aria-current={isActive ? 'page' : undefined}
       className={`${isCollapsed ? 'h-10 w-10 min-w-10 justify-center px-0' : 'h-10 justify-start px-3'} rounded-lg text-sm font-medium ${
       isActive
-        ? '!bg-secondary !text-secondary-foreground shadow-[0_0_0_1px_#c96442]'
+        ? '!bg-secondary !text-secondary-foreground'
         : 'text-[#5e5d59] data-[hover=true]:bg-[#e8e6dc] dark:text-[#b0aea5] dark:data-[hover=true]:bg-[#30302e]'
       }`}
-      startContent={!isCollapsed ? (emoji ? <span className="text-lg" aria-hidden="true">{emoji}</span> : <Icon icon={icon} className="h-4 w-4" />) : undefined}
+      startContent={!isCollapsed ? icon : undefined}
     >
-      {isCollapsed ? (emoji ? <span className="text-lg" aria-hidden="true">{emoji}</span> : <Icon icon={icon} className="h-4 w-4" />) : label}
+      {isCollapsed ? icon : label}
     </Button>
   );
 
@@ -268,7 +271,7 @@ interface SidebarRoomRowProps {
   clientId: string;
   room: Room;
   isActive: boolean;
-  icon: string;
+  icon: LucideIcon;
   isCollapsed: boolean;
   onPress: () => void;
   onCopyRoomId: (roomId: string) => void;
@@ -282,7 +285,7 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
   clientId,
   room,
   isActive,
-  icon,
+  icon: RoomIcon,
   isCollapsed,
   onPress,
   onCopyRoomId,
@@ -301,14 +304,14 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
         <button
           type="button"
           onClick={onPress}
-          aria-label={`${t('room')}: ${room.name}`}
+          aria-label={`${t('room')}: ${room.name}${room.hasPassword ? ' · ' + t('passwordProtected') : ''}`}
           className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
             isActive
               ? 'bg-secondary text-secondary-foreground'
               : 'text-secondary hover:bg-[#e8e6dc] dark:hover:bg-[#30302e]'
           }`}
         >
-          <Icon icon={icon} className="h-4 w-4" />
+          <RoomIcon aria-hidden="true" className="h-4 w-4" />
         </button>
       </HoverTooltip>
     );
@@ -316,7 +319,7 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
 
   return (
     <div
-      className={`group flex w-full min-w-0 items-start gap-1 rounded-lg pr-1 transition-colors ${
+      className={`flex w-full min-w-0 items-start gap-1 rounded-lg pr-1 transition-colors ${
         isActive
           ? 'bg-[#e8e6dc] text-[#141413] dark:bg-[#30302e] dark:text-[#faf9f5]'
           : 'text-[#5e5d59] hover:bg-[#f0eee6] dark:text-[#b0aea5] dark:hover:bg-[#242422]'
@@ -334,12 +337,15 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
               : 'bg-[#e8e6dc] text-secondary dark:bg-[#30302e]'
           }`}
         >
-          <Icon icon={icon} className="h-3.5 w-3.5" />
+          <RoomIcon aria-hidden="true" className="h-3.5 w-3.5" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium leading-5">{room.name}</span>
+          <span className="flex items-center gap-1.5 text-sm font-medium leading-5">
+            <span className="truncate">{room.name}</span>
+            {room.hasPassword && <Lock size={13} className="shrink-0" aria-hidden="true" />}
+          </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-[#5e5d59] dark:text-[#8f8d86]">
-            <Icon icon="lucide:hash" className="h-3 w-3 flex-shrink-0" />
+            <Hash aria-hidden="true" className="h-3 w-3 flex-shrink-0" />
             <span className="truncate">{room.id.length > 10 ? `${room.id.slice(0, 8)}...` : room.id}</span>
             {activityAt && (
               <>
@@ -355,9 +361,10 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
           )}
         </span>
         <span className="sr-only">{t('room')}</span>
+        {room.hasPassword && <span className="sr-only">{t('passwordProtected')}</span>}
       </button>
 
-      <span className="mt-1.5 flex flex-shrink-0 items-center opacity-55 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      <span className="mt-1.5 flex flex-shrink-0 items-center">
         <Dropdown placement="bottom-end">
           <DropdownTrigger>
             <Button
@@ -367,7 +374,7 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
               aria-label={`${t('moreActions')} ${room.name}`}
               className="h-8 w-8 min-w-8 rounded-md text-[#5e5d59] hover:text-[#141413] dark:text-[#8f8d86] dark:hover:text-[#faf9f5]"
             >
-              <Icon icon="lucide:ellipsis" className="h-4 w-4" />
+              <Ellipsis aria-hidden="true" className="h-4 w-4" />
             </Button>
           </DropdownTrigger>
           <DropdownMenu
@@ -380,19 +387,19 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
               if (key === 'delete') onDeleteRoom?.(room);
             }}
           >
-            <DropdownItem key="copy" startContent={<Icon icon="lucide:copy" className="h-4 w-4" />}>
+            <DropdownItem key="copy" startContent={<Copy aria-hidden="true" className="h-4 w-4" />}>
               {t('copyRoomId')}
             </DropdownItem>
-            <DropdownItem key="share" startContent={<Icon icon="lucide:share-2" className="h-4 w-4" />}>
+            <DropdownItem key="share" startContent={<Share2 aria-hidden="true" className="h-4 w-4" />}>
               {t('share')}
             </DropdownItem>
             {onUnsaveRoom ? (
-              <DropdownItem key="unsave" startContent={<Icon icon="lucide:bookmark-minus" className="h-4 w-4" />}>
+              <DropdownItem key="unsave" startContent={<BookmarkMinus aria-hidden="true" className="h-4 w-4" />}>
                 {t('unsave')}
               </DropdownItem>
             ) : null}
             {canManageRoom && !onUnsaveRoom && onRenameRoom ? (
-              <DropdownItem key="rename" startContent={<Icon icon="lucide:pencil" className="h-4 w-4" />}>
+              <DropdownItem key="rename" startContent={<Pencil aria-hidden="true" className="h-4 w-4" />}>
                 {t('editRoomName')}
               </DropdownItem>
             ) : null}
@@ -401,7 +408,7 @@ const SidebarRoomRow: React.FC<SidebarRoomRowProps> = ({
                 key="delete"
                 color="danger"
                 className="text-danger"
-                startContent={<Icon icon="lucide:trash-2" className="h-4 w-4" />}
+                startContent={<Trash2 aria-hidden="true" className="h-4 w-4" />}
               >
                 {t('deleteRoom')}
               </DropdownItem>
@@ -454,6 +461,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   const [roomToDelete, setRoomToDelete] = useState<Room | null>(null);
   const [roomToRename, setRoomToRename] = useState<Room | null>(null);
   const currentLanguage = getLanguageOption(i18n.language);
+  const ThemeIcon = isDark ? Sun : Moon;
+  const CollapseIcon = isCollapsed ? PanelLeftOpen : PanelLeftClose;
   const reserveCodeAgentLayoutForSidebar = currentRoom?.type === 'codeAgent';
 
   React.useEffect(() => {
@@ -696,7 +705,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
               onPress={() => setIsCollapsed((collapsed) => !collapsed)}
               className="h-8 w-8 min-w-8 rounded-lg text-[#5e5d59] dark:text-[#b0aea5]"
             >
-              <Icon icon={isCollapsed ? 'lucide:panel-left-open' : 'lucide:panel-left-close'} className="h-4 w-4" />
+              <CollapseIcon aria-hidden="true" className="h-4 w-4" />
             </Button>
           </HoverTooltip>
         </div>
@@ -707,14 +716,13 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           }`}
         >
           <SidebarNavItem
-            icon="lucide:bot"
-            emoji="🦊"
+            icon={<span className="text-lg" aria-hidden="true">🦊</span>}
             label={t('personalAgent')}
             isActive={view === 'personal' || (view === 'chat' && Boolean(currentRoom?.personalAgentOwnerId))}
             onPress={() => setView('personal')}
             isCollapsed={isCollapsed}
           />
-          {isCollapsed ? (
+          {view !== 'rooms' && (isCollapsed ? (
             <>
               <HoverTooltip content={t('create')} placement="right">
                 <Button
@@ -725,7 +733,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   onPress={openCreateModal}
                   className="h-10 w-10 min-w-10 rounded-lg bg-secondary text-secondary-foreground"
                 >
-                  <Icon icon="lucide:plus" className="h-4 w-4" />
+                  <Plus aria-hidden="true" className="h-4 w-4" />
                 </Button>
               </HoverTooltip>
               <HoverTooltip content={t('joinButton')} placement="right">
@@ -737,7 +745,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   onPress={() => setIsCollapsed(false)}
                   className="h-10 w-10 min-w-10 rounded-lg bg-[#e8e6dc] text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]"
                 >
-                  <Icon icon="lucide:log-in" className="h-4 w-4" />
+                  <LogIn aria-hidden="true" className="h-4 w-4" />
                 </Button>
               </HoverTooltip>
             </>
@@ -749,7 +757,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 aria-label={t('createRoomFromSidebar')}
                 onPress={openCreateModal}
                 className="h-10 justify-start rounded-lg bg-secondary px-3 text-sm text-secondary-foreground shadow-[0_0_0_1px_#c96442]"
-                startContent={<Icon icon="lucide:plus" className="h-4 w-4" />}
+                startContent={<Plus aria-hidden="true" className="h-4 w-4" />}
               >
                 {t('create')}
               </Button>
@@ -779,8 +787,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 </Button>
               </div>
             </>
-          )}
-
+          ))}
         </div>
 
         <div className={`min-h-0 flex-1 overflow-y-auto ${isCollapsed ? 'px-2 py-3' : 'px-3 py-4'}`}>
@@ -801,7 +808,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                     clientId={clientId}
                     room={room}
                     isActive={currentRoom?.id === room.id && view === 'chat'}
-                    icon="lucide:message-square"
+                    icon={room.type === 'codeAgent' ? Terminal : MessageCircle}
                     isCollapsed={isCollapsed}
                     onPress={() => onRoomSelect(room)}
                     onCopyRoomId={handleCopyToClipboard}
@@ -812,11 +819,11 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 ))
               ) : isLoadingRooms && isCollapsed ? (
                 <div className="flex h-10 w-10 items-center justify-center rounded-lg text-[#5e5d59] dark:text-[#8f8d86]">
-                  <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
+                  <LoaderCircle aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
                 </div>
               ) : isLoadingRooms && !isCollapsed ? (
                 <div className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[#5e5d59] dark:text-[#8f8d86]">
-                  <Icon icon="lucide:loader-circle" className="h-3.5 w-3.5 animate-spin" />
+                  <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   <span>...</span>
                 </div>
               ) : null}
@@ -840,7 +847,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                     clientId={clientId}
                     room={room}
                     isActive={currentRoom?.id === room.id && view === 'chat'}
-                    icon="lucide:bookmark"
+                    icon={Bookmark}
                     isCollapsed={isCollapsed}
                     onPress={() => onRoomSelect(room)}
                     onCopyRoomId={handleCopyToClipboard}
@@ -850,11 +857,11 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 ))
               ) : isLoadingSavedRooms && isCollapsed ? (
                 <div className="flex h-10 w-10 items-center justify-center rounded-lg text-[#5e5d59] dark:text-[#8f8d86]">
-                  <Icon icon="lucide:loader-circle" className="h-4 w-4 animate-spin" />
+                  <LoaderCircle aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
                 </div>
               ) : isLoadingSavedRooms && !isCollapsed ? (
                 <div className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[#5e5d59] dark:text-[#8f8d86]">
-                  <Icon icon="lucide:loader-circle" className="h-3.5 w-3.5 animate-spin" />
+                  <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   <span>...</span>
                 </div>
               ) : null}
@@ -881,11 +888,11 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   aria-label={`${t('copyUserId')} ${clientId}`}
                   className="h-10 w-10 min-w-10 rounded-lg bg-[#e8e6dc] text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]"
                 >
-                  <Icon icon="lucide:fingerprint" className="h-4 w-4" />
+                  <Fingerprint aria-hidden="true" className="h-4 w-4" />
                 </Button>
               </HoverTooltip>
               <SidebarNavItem
-                icon="lucide:settings"
+                icon={<Settings className="h-4 w-4" aria-hidden="true" />}
                 label={t('settings')}
                 isActive={view === 'settings'}
                 onPress={() => setView('settings')}
@@ -900,7 +907,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   aria-label={isDark ? t('switchToLightMode') : t('switchToDarkMode')}
                   className="h-10 w-10 min-w-10 rounded-lg bg-[#e8e6dc] text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]"
                 >
-                  <Icon icon={isDark ? 'lucide:sun' : 'lucide:moon'} className="h-4 w-4" />
+                  <ThemeIcon aria-hidden="true" className="h-4 w-4" />
                 </Button>
               </HoverTooltip>
             </>
@@ -928,7 +935,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                     aria-label={`${t('copyUserId')} ${clientId}`}
                     className="h-8 w-8 min-w-8 flex-shrink-0 rounded-lg bg-[#e8e6dc] text-[#5e5d59] dark:bg-[#30302e] dark:text-[#b0aea5]"
                   >
-                    <Icon icon="lucide:fingerprint" className="h-3.5 w-3.5" />
+                    <Fingerprint aria-hidden="true" className="h-3.5 w-3.5" />
                   </Button>
                 </HoverTooltip>
               </div>
@@ -940,19 +947,18 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                       size="sm"
                       variant="flat"
                       className="min-w-0 flex-1 justify-start rounded-lg bg-[#e8e6dc] px-2 text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]"
-                      startContent={<Icon icon="lucide:languages" className="h-4 w-4" />}
-                      endContent={<Icon icon="lucide:chevron-down" className="h-3.5 w-3.5" />}
+                      startContent={<Languages aria-hidden="true" className="h-4 w-4" />}
+                      endContent={<ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />}
                     >
                       <span className="truncate">{currentLanguage.displayName}</span>
                     </Button>
                   </DropdownTrigger>
-                  <DropdownMenu aria-label={t('languageSelection')}>
+                  <DropdownMenu aria-label={t('languageSelection')} selectionMode="single" selectedKeys={[currentLanguage.key]}>
                     {languageOptions.map((option) => (
                       <DropdownItem
                         key={option.key}
                         textValue={t(option.labelKey)}
                         onPress={() => changeLanguage(option.key)}
-                        startContent={<Icon icon={option.icon} />}
                       >
                         {t(option.labelKey)}
                       </DropdownItem>
@@ -973,7 +979,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                         : 'bg-[#e8e6dc] text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]'
                     }`}
                   >
-                    <Icon icon="lucide:settings" className="h-4 w-4" />
+                    <Settings aria-hidden="true" className="h-4 w-4" />
                   </Button>
                 </HoverTooltip>
 
@@ -986,7 +992,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                     aria-label={isDark ? t('switchToLightMode') : t('switchToDarkMode')}
                     className="rounded-lg bg-[#e8e6dc] text-[#4d4c48] dark:bg-[#30302e] dark:text-[#faf9f5]"
                   >
-                    <Icon icon={isDark ? 'lucide:sun' : 'lucide:moon'} className="h-4 w-4" />
+                    <ThemeIcon aria-hidden="true" className="h-4 w-4" />
                   </Button>
                 </HoverTooltip>
               </div>
@@ -1015,7 +1021,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         <ModalContent>
           <ModalHeader>{t('confirmDeleteRoomTitle')}</ModalHeader>
           <ModalBody>
-            <p>{t('confirmDeleteRoomDescription', { roomName: roomToDelete?.name })}</p>
+            <p className="break-words">{t('confirmDeleteRoomDescription', { roomName: roomToDelete?.name })}</p>
           </ModalBody>
           <ModalFooter>
             <Button variant="flat" onPress={() => setRoomToDelete(null)}>
