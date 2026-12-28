@@ -122,7 +122,10 @@ export class PersonalAgentGoogleService {
       account:connection.account,connectionId:connection.connectionId,target,targetVersion,
       ...(source?{sourceRoomId:source.roomId,sourceTurnId:source.turnId}:{}),
       status:'awaiting_review',createdAt:new Date().toISOString(),expiresAt:new Date(Date.now()+1800000).toISOString()};
-    const saved = await this.put(clientId,'action',action.id,action,connection.connectionId);
+    const saved = await this.store.savePersonalGoogleRecord!({
+      clientId, kind:'action', id:action.id, data:{...action}, connectionId:connection.connectionId, updatedAt:action.createdAt,
+    }, undefined, source);
+    if (!saved) throw new PersonalGoogleError('The task is no longer running. No action was prepared.',409);
     await this.record(clientId,action,'Ready for your review');
     return {action:{...action,updatedAt:saved.updatedAt}};
   }
@@ -191,7 +194,15 @@ export class PersonalAgentGoogleService {
         : error instanceof OutcomeUnknownError ? 'outcome_unknown' : 'failed';
       finished.error = error instanceof Error ? error.message : 'Execution failed';
     }
-    const saved = await this.put(clientId,'action',id,finished,action.connectionId,claimed.updatedAt);
+    const saved = await this.put(clientId,'action',id,finished,action.connectionId,claimed.updatedAt).catch(async error => {
+      // A timeout may have marked the write unknown after dispatch. Reconcile
+      // the actual receipt with that version without sending the request again.
+      if (!(error instanceof PersonalGoogleError) || error.status !== 409 || finished.status !== 'succeeded') throw error;
+      const current = await this.store.readPersonalAgentReview!(clientId,id);
+      if (current?.data.status !== 'outcome_unknown' || current.connectionId !== action.connectionId ||
+        current.data.createdAt !== action.createdAt) throw error;
+      return this.put(clientId,'action',id,finished,action.connectionId,current.updatedAt);
+    });
     await this.record(clientId,finished,finished.result ?? finished.error ?? finished.status);
     if (event) {
       try { await this.put(clientId,'event',`${event.calendarId}:${event.id}`,event,action.connectionId); }

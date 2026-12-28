@@ -169,9 +169,16 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   })), [roomUpdates, snapshot]);
   const mainRoom = rooms.find(room => room.id === snapshot?.profile.mainRoomId);
   React.useEffect(()=>{if(mainRoom && !selectedRoomId && !selectingMain.current){selectingMain.current=true;(onMainRoomSelect || onRoomSelect)(mainRoom);}},[mainRoom,selectedRoomId,onMainRoomSelect,onRoomSelect]);
-  const activeTask=rooms.find(room=>room.personalAgentTaskStatus==='waiting_input' || room.personalAgentTaskStatus==='waiting_review') || rooms.find(room=>room.personalAgentTaskStatus==='running');
-  const questionRoomId = activeTask?.personalAgentTaskStatus === 'waiting_input' ? activeTask.id : undefined;
-  const agentStatus=activeTask?activeTask.personalAgentTaskStatus==='waiting_review'?t('personalSourceReadyReview',{title:activeTask.name}):activeTask.personalAgentTaskStatus==='waiting_input'?t('personalSourceNeedsInput',{title:activeTask.name}):activeTask.personalAgentTaskPlan?.find(step=>step.status==='in_progress')?.step || t('personalAgentThinking'):rooms.some(room=>room.personalAgentTaskStatus==='queued' && room.personalAgentTaskKind)?t('personalSourcePickingUp'):null;
+  const statusId = React.useId();
+  const activeTask = rooms.find(room => room.personalAgentTaskStatus === 'waiting_input' ||
+    (room.personalAgentTaskStatus === 'waiting_review' && !room.personalAgentActionExecuting))
+    ?? rooms.find(room => room.personalAgentTaskStatus === 'waiting_review')
+    ?? rooms.find(room => room.personalAgentTaskStatus === 'running');
+  const agentStatus = activeTask?.personalAgentTaskStatus === 'waiting_review'
+    ? t(activeTask.personalAgentActionExecuting ? 'personalSourceExecuting' : 'personalSourceReadyReview', {title:activeTask.name})
+    : activeTask?.personalAgentTaskStatus === 'waiting_input' ? t('personalSourceNeedsInput',{title:activeTask.name})
+    : activeTask ? activeTask.personalAgentTaskPlan?.find(step=>step.status==='in_progress')?.step || t('personalAgentThinking')
+    : rooms.some(room=>room.personalAgentTaskStatus==='queued' && room.personalAgentTaskKind) ? t('personalSourcePickingUp') : undefined;
 
   const isConnected = connection?.status === 'connected';
 
@@ -223,13 +230,15 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
             <Menu size={20} aria-hidden="true"/>
           </Button>
           <button type="button" className="flex h-12 min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left"
-            onClick={()=>questionRoomId ? setTaskId(questionRoomId) : setTab('activity')}
-            aria-haspopup={questionRoomId ? 'dialog' : undefined}
-            aria-label={questionRoomId && agentStatus ? agentStatus : t('personalSourceOpenActivity',{name:snapshot.profile.name})}>
+            onClick={()=>activeTask ? setTaskId(activeTask.id) : setTab('activity')}
+            aria-haspopup={activeTask ? 'dialog' : undefined}
+            aria-describedby={activeTask?.personalAgentTaskStatus==='running' ? statusId : undefined}
+            aria-label={!activeTask ? t('personalSourceOpenActivity',{name:snapshot.profile.name})
+              : activeTask.personalAgentTaskStatus==='running' ? `${t('personalTaskDetail')} · ${activeTask.name}` : agentStatus}>
             <AgentAvatar color={snapshot.profile.avatar} className="size-9 shrink-0"/>
             <span className="min-w-0">
               <span className="block truncate text-base font-semibold">{snapshot.profile.name}</span>
-              {agentStatus && <span className="block truncate text-xs text-default-600">{agentStatus}</span>}
+              <span id={statusId} role="status" className="block truncate text-xs text-default-600">{agentStatus}</span>
             </span>
           </button>
           {tab==='chats' && <Button isIconOnly variant="light" className="size-11" aria-label={t('personalAgentComputer')} title={t('personalAgentComputer')}

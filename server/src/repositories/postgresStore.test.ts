@@ -1856,7 +1856,7 @@ describe('PostgresStore', () => {
       { rowCount: 0, assertCall: call => assert.equal(call.sql, 'BEGIN') },
       {
         rows: [{ id: 'turn-1', room_id: 'room-1', lease_owner: null, lease_fence: null }],
-        assertCall: call => assert.match(call.sql, /FROM room_agent_turns/),
+        assertCall: call => assert.match(call.sql, /FROM rooms room JOIN room_agent_turns turn[\s\S]+FOR UPDATE OF room, turn SKIP LOCKED/),
       },
       { rows: [], assertCall: call => assert.match(call.sql, /FROM code_agent_room_leases/) },
       { rowCount: 0, assertCall: call => assert.match(call.sql, /DELETE FROM code_agent_room_leases/) },

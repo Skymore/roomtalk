@@ -74,9 +74,9 @@ describe('personal agent round continuations', { skip: !url }, () => {
     if (!running) await complete();
 
     // Persist the same receipts the Google service writes without invoking a provider.
-    const review = async (status: PersonalGoogleAction['status'], extra: Record<string, unknown> = {}) => {
+    const review = async (status: PersonalGoogleAction['status'], extra: Record<string, unknown> = {}, connectionId?: string) => {
       const id = randomUUID();
-      const saved = await store.savePersonalGoogleRecord({ clientId: owner, kind: 'action', id, updatedAt: now,
+      const saved = await store.savePersonalGoogleRecord({ clientId: owner, kind: 'action', id, updatedAt: now, connectionId,
         data: { id, sourceRoomId: roomId, sourceTurnId: turnId, status, createdAt: now,
           expiresAt: new Date(Date.now() + 1800000).toISOString(), ...extra } });
       assert.ok(saved);
@@ -475,7 +475,7 @@ describe('personal agent round continuations', { skip: !url }, () => {
     assert.equal(started.outcome, 'started');
     const { placeholder, lease, materializedPrompt } = started;
     assert.equal(materializedPrompt?.id, queuedMessageId);
-    const finish = async (outcome: 'complete' | 'cancelled' = 'complete') => {
+    const finish = async (outcome: 'complete' | 'cancelled' | 'error' = 'complete') => {
       const result = await store.finishCodeAgentTurn({ claim: lease, outcome, completedAt: new Date().toISOString(),
         finalMessageId: placeholder.id, expectedMessageOwnership: { ownerId: lease.ownerId, fence: 0 },
         message: { ...placeholder, content: outcome, status: outcome === 'complete' ? 'complete' : 'error' } });
@@ -492,6 +492,212 @@ describe('personal agent round continuations', { skip: !url }, () => {
     assert.equal((await store.readPersonalAgentRooms(owner)).find(room => room.id === roomId)?.personalAgentTaskStatus, status);
     assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
   }
+
+  async function expireLease(roomId: string) {
+    const result = await pool.query("UPDATE code_agent_room_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE room_id=$1", [roomId]);
+    assert.equal(result.rowCount, 1);
+  }
+
+  function createPeerPool() {
+    const peerUrl = new URL(url!);
+    peerUrl.searchParams.set('options', peerUrl.searchParams.get('options') + ' -clock_timeout=3000');
+    return createPostgresPool(peerUrl.href, logger as any);
+  }
+
+  async function interruptible(kind: 'task' | 'goal' | 'main' | 'side') {
+    const source = await round([], kind, true);
+    const { roomId, turn } = source;
+    const run = await start(roomId, undefined, turn.id);
+    const fail = async (mode: 'error' | 'crash') => {
+      if (mode === 'error') await run.finish('error');
+      else {
+        await expireLease(roomId);
+        assert.equal(await store.failInterruptedRoomAgentTurns(), 1);
+      }
+      assert.equal(await store.failInterruptedRoomAgentTurns(), 0);
+      await restartAndRace();
+    };
+    return { ...source, fail };
+  }
+
+  for (const kind of ['goal', 'task'] as const) for (const mode of ['error', 'crash'] as const) {
+    it('keeps a reviewed ' + kind + ' stopped after ' + mode + ' despite a queued follow-up', async () => {
+      const { roomId, turn, tasks, review, messages, fail } = await interruptible(kind);
+      const { request } = await tasks.request({ clientId: owner, roomId, turnId: turn.id }, { question: 'When?' });
+      await tasks.answer(owner, roomId, request.id, { text: 'Tomorrow' });
+      await review('succeeded', { result: 'Existing receipt' });
+      const other = await review('awaiting_review');
+      assert.ok(await store.claimPersonalGoogleAction(owner, other.id, other.updatedAt, 'denied'));
+      const manual = await enqueue(roomId, 'Include a packing list');
+      await fail(mode);
+
+      const detail = await tasks.detail(owner, roomId);
+      assert.equal(detail.room.personalAgentTaskStatus, 'error');
+      assert.equal(detail.canRetry, false);
+      assert.equal((await tasks.list(owner)).tasks.find(room => room.id === roomId)?.personalAgentTaskStatus, 'error');
+      await assert.rejects(tasks.control(owner, roomId, { action: 'retry' }), { statusCode: 409 });
+      const [answer] = await store.readPersonalAgentInputRequests(owner, roomId);
+      assert.equal(answer.answer?.text, 'Tomorrow');
+      assert.equal(answer.continuationPending, false);
+      const receipts = await store.readPersonalGoogleRecords(owner, 'action');
+      assert.deepEqual(receipts.map(row => row.data.status).sort(), ['denied', 'succeeded']);
+      assert.equal(receipts.find(row => row.data.status === 'succeeded')?.data.result, 'Existing receipt');
+      assert.ok(receipts.every(row => row.data.taskOutcomeRecorded && !row.data.taskContinuationMessageId));
+      assert.deepEqual((await store.readPersonalAgentNotifications(owner)).notifications.map(row => row.kind), ['task_error']);
+      if (kind === 'goal') assert.equal((await store.readPersonalAgentGoals(owner))[0].milestones?.length || 0, 0);
+
+      assert.deepEqual((await messages()).filter(row => row.codeAgentQueuedInput).map(row => row.id), [manual.id]);
+      assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+      // A claim already held by a second App must not bypass the room guard.
+      await pool.query("UPDATE room_messages SET code_agent_queued_input=jsonb_set(code_agent_queued_input,'{state}','\"starting\"') WHERE id=$1", [manual.id]);
+      assert.equal((await begin(roomId, manual.id)).outcome, 'busy');
+      assert.equal((await store.readRoomAgentTurns(roomId)).length, 1);
+    });
+  }
+
+  for (const kind of ['main', 'side'] as const) {
+    it('allows a fresh question in the ' + kind + ' chat after an interrupted review', async () => {
+      const { roomId, review, fail } = await interruptible(kind);
+      await review('denied');
+      await fail(kind === 'main' ? 'error' : 'crash');
+      const next = await enqueue(roomId, 'New question');
+      assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, next.id);
+      await (await start(roomId, next.id)).finish();
+    });
+  }
+
+  it('blocks a stale approval but keeps the real receipt of an already executing action', async () => {
+    const { roomId, review, fail } = await interruptible('task');
+    const connection = randomUUID();
+    await pool.query('INSERT INTO personal_google_credentials(client_id,generation,connection_id) VALUES($1,$2,$2)', [owner, connection]);
+    const waiting = await review('awaiting_review', {}, connection);
+    const writing = await review('awaiting_review', {}, connection);
+    assert.ok(await store.readPersonalAgentReview(owner, waiting.id, true));
+    const executing = await store.claimPersonalGoogleAction(owner, writing.id, writing.updatedAt, 'executing');
+    assert.ok(executing);
+    await fail('crash');
+    assert.equal(await store.claimPersonalGoogleAction(owner, waiting.id, waiting.updatedAt, 'executing'), null);
+    const [denied] = await store.readPersonalGoogleRecords(owner, 'action', waiting.id);
+    assert.equal(denied.data.status, 'denied');
+    assert.equal(await store.claimPersonalGoogleAction(owner, waiting.id, denied.updatedAt, 'executing'), null);
+    const record = async () => (await store.readPersonalGoogleRecords(owner, 'action', writing.id))[0];
+    const pending = await record();
+    assert.equal(pending.data.status, 'executing');
+    assert.equal(pending.updatedAt, executing.updatedAt);
+    assert.equal(pending.data.taskOutcomeRecorded, true);
+    await succeed(executing);
+    await restartAndRace();
+    const completed = await record();
+    assert.equal(completed.data.status, 'succeeded');
+    assert.equal(completed.data.result, 'Receipt ' + writing.id);
+    assert.equal(completed.data.taskOutcomeRecorded, true);
+    assert.equal(completed.data.taskContinuationMessageId, undefined);
+    assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+    assert.deepEqual((await store.readPersonalAgentNotifications(owner)).notifications.map(row => row.kind), ['task_error']);
+  });
+
+  it('skips live and locked rooms, then recovers an unreviewed task for an explicit retry', async () => {
+    const { roomId, tasks, messages } = await interruptible('task');
+    assert.equal(await store.failInterruptedRoomAgentTurns(), 0);
+    await expireLease(roomId);
+    const peerPool = createPeerPool();
+    const peer = new PostgresStore(peerPool, logger as any);
+    try {
+      const lock = await pool.connect();
+      try {
+        await lock.query('BEGIN');
+        await lock.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE', [roomId]);
+        assert.equal(await peer.failInterruptedRoomAgentTurns(), 0);
+      } finally {
+        await lock.query('ROLLBACK');
+        lock.release();
+      }
+      const recovered = await Promise.all([store.failInterruptedRoomAgentTurns(), peer.failInterruptedRoomAgentTurns()]);
+      assert.deepEqual(recovered.sort(), [0, 1]);
+    } finally { await peerPool.end?.(); }
+    assert.equal((await tasks.detail(owner, roomId)).canRetry, true);
+    await tasks.control(owner, roomId, { action: 'retry' });
+    await restartAndRace();
+    assert.equal((await messages()).filter(row => row.codeAgentQueuedInput).length, 1);
+    assert.ok(await store.claimNextCodeAgentQueuedMessage(roomId));
+  });
+
+  it('does not stop the current task or notify for an older interrupted turn', async () => {
+    const { roomId, turn, review, tasks } = await interruptible('goal');
+    await review('denied');
+    await expireLease(roomId);
+    const newer = { ...turn, id: randomUUID(), startedAt: new Date(Date.now() + 1000).toISOString() };
+    await store.upsertRoomAgentTurn({ ...newer, status: 'complete' });
+    await store.failInterruptedRoomAgentTurns();
+    await restartAndRace();
+    assert.equal((await tasks.detail(owner, roomId)).room.personalAgentTaskStatus, 'complete');
+    assert.equal((await store.readPersonalAgentNotifications(owner)).total, 0);
+    const next = await enqueue(roomId, 'Next question');
+    assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, next.id);
+  });
+
+  for (const action of ['pause', 'cancel'] as const) {
+    it('preserves an explicit ' + action + ' when a reviewed turn loses its lease', async () => {
+      const { roomId, tasks, review, fail } = await interruptible('task');
+      await review('succeeded');
+      await enqueue(roomId, 'Later');
+      await tasks.control(owner, roomId, { action });
+      await fail('crash');
+      assert.equal((await tasks.detail(owner, roomId)).room.personalAgentTaskStatus, action === 'pause' ? 'paused' : 'cancelled');
+      assert.equal((await store.readPersonalAgentNotifications(owner)).total, 0);
+      if (action === 'pause') {
+        const resumed = await tasks.control(owner, roomId, { action: 'resume' });
+        assert.equal(resumed.room.personalAgentTaskStatus, 'error');
+        await restartAndRace();
+        assert.equal((await tasks.detail(owner, roomId)).room.personalAgentTaskStatus, 'error');
+        assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+      } else {
+        await assert.rejects(tasks.control(owner, roomId, { action: 'resume' }), { statusCode: 409 });
+      }
+    });
+  }
+
+  it('does not present a previous turn plan as progress on the running task', async () => {
+    const { roomId, turn, tasks } = await round([], 'task');
+    const plan = async (turnId: string, step: string, status: 'completed' | 'in_progress') => {
+      const steps = [{ step, status }];
+      assert.ok(await store.appendMessage({ roomId, id: randomUUID(), clientId: 'ai_assistant', messageType: 'tool_call',
+        content: '', turnId, toolName: 'update_plan', toolCallId: randomUUID(), toolArgs: { plan: steps }, timestamp: new Date().toISOString() }));
+      return steps;
+    };
+    const check = async (expected?: Awaited<ReturnType<typeof plan>>) => {
+      const listed = (await tasks.list(owner)).tasks.find(room => room.id === roomId)!;
+      for (const room of [listed, (await tasks.detail(owner, roomId)).room]) assert.deepEqual(room.personalAgentTaskPlan, expected);
+    };
+    await check(await plan(turn.id, 'Earlier trip reserved', 'completed'));
+    const next = await enqueue(roomId, 'Now check trains');
+    assert.equal((await store.claimNextCodeAgentQueuedMessage(roomId))?.message.id, next.id);
+    const running = await start(roomId, next.id);
+    await check();
+    await check(await plan(running.turnId, 'Train booking', 'in_progress'));
+  });
+
+  it('only indicates execution for a current review without another decision to make', async () => {
+    const { roomId, tasks, review } = await round([], 'main');
+    const check = async (executing: true | undefined, status = 'waiting_review') => {
+      const listed = (await store.readPersonalAgentRooms(owner)).find(room => room.id === roomId)!;
+      for (const room of [listed, (await tasks.detail(owner, roomId)).room]) {
+        assert.equal(room.personalAgentTaskStatus, status);
+        assert.equal(room.personalAgentActionExecuting, executing);
+      }
+    };
+    await review('awaiting_review', { sourceTurnId: 'older' });
+    await review('executing');
+    await check(true);
+    await review('awaiting_review', { expiresAt:'2000-01-01T00:00:00Z' });
+    await check(true);
+    const sibling = await review('awaiting_review');
+    await check(undefined);
+    await succeed(sibling);
+    await check(true);
+    await tasks.control(owner, roomId, { action: 'pause' });
+    await check(undefined, 'paused');
+  });
 
   it('keeps the question reachable, runs the answer first, then runs each manual input in order', async () => {
     const source = await round(['City?']);
@@ -602,9 +808,7 @@ describe('personal agent round continuations', { skip: !url }, () => {
     assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null, 'unaggregated receipt must go first');
     await restartAndRace();
     const [, summary] = await source.messages();
-    const peerUrl = new URL(url!);
-    peerUrl.searchParams.set('options', peerUrl.searchParams.get('options') + ' -clock_timeout=3000');
-    const peerPool = createPostgresPool(peerUrl.href, logger as any);
+    const peerPool = createPeerPool();
     const peer = new PostgresStore(peerPool, { ...logger, error: (message: string) => assert.fail(message) } as any);
     try {
       const lock = await pool.connect();

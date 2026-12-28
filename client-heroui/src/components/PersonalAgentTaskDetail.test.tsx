@@ -3,12 +3,11 @@ import {act, cleanup, fireEvent, render, screen, within} from '@testing-library/
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
 import type {PersonalAgentTaskDetail,PersonalGoogleAction} from '../utils/personalAgent';
 
-const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),controlPersonalAgentTask:vi.fn()}));
+const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),controlPersonalAgentTask:vi.fn(),readPersonalAgentAction:vi.fn(),personalGoogleRequest:vi.fn()}));
 vi.mock('../utils/personalAgent',async importOriginal=>({...await importOriginal<typeof import('../utils/personalAgent')>(),...api}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
 vi.mock('@iconify/react',()=>({Icon:()=>null}));
 vi.mock('./MarkdownContent',()=>({MarkdownContent:({content}:{content:string})=><div>{content}</div>}));
-vi.mock('./PersonalAgentGoogleReview',()=>({PersonalAgentGoogleReview:()=>null}));
 vi.mock('./PersonalAgentFiles',()=>({PersonalAgentFiles:()=>null}));
 vi.mock('./PersonalAgentComputer',()=>({PersonalAgentBrowserSessionCard:()=>null}));
 vi.mock('./PersonalAgentBrowser',()=>({PersonalAgentBrowserControl:()=>null}));
@@ -27,7 +26,7 @@ function detail():PersonalAgentTaskDetail {
     task:{kind:'plan',prompt:'Give me ski trip options'},requests:[],actions:[],hasMore:false,canRetry:false,
     turns:[{id:'run',roomId:'task',status:'complete',startedAt:now,updatedAt:now,backend:'codex-app-server',assistantName:'My Agent',finalMessageId:'answer'}],
     messages:[
-      {id:'plan',roomId:'task',clientId:'owner',timestamp:now,messageType:'tool_call',toolName:'update_plan',toolArgs:{plan:[{step:'Compare resorts',status:'completed'}]},content:''},
+      {id:'plan',roomId:'task',turnId:'run',clientId:'owner',timestamp:now,messageType:'tool_call',toolName:'update_plan',toolArgs:{plan:[{step:'Compare resorts',status:'completed'}]},content:''},
       {id:'search',roomId:'task',clientId:'owner',timestamp:now,messageType:'tool_call',toolName:'search_web',toolCallId:'search-call',content:''},
       {id:'receipt',roomId:'task',clientId:'owner',timestamp:now,messageType:'tool_result',toolCallId:'search-call',content:JSON.stringify(searchResult)},
       {id:'progress',roomId:'task',clientId:'owner',turnId:'run',timestamp:now,messageType:'ai',content:'Checking resort dates'},
@@ -382,6 +381,22 @@ describe('OpenMuse task detail layout',()=>{
     expect(within(timeline).queryByText('Three confirmed ski trip options')).toBeNull();
     expect(screen.queryByTestId('personal-search-tool-card')).toBeNull();
   });
+  it('shows only a plan issued during the current turn, even after a refresh',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='running';
+    const next={...data.turns[0],id:'next',status:'running' as const};
+    data.turns.push(next);
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByRole('button',{name:'personalAgentPause'});
+    expect(screen.queryByText('Compare resorts')).toBeNull();
+    expect(screen.queryByText('personalTaskSteps')).toBeNull();
+    const current={...data.messages[0],id:'new-plan',turnId:next.id,toolArgs:{plan:[{step:'Check train times',status:'in_progress'}]}};
+    api.readPersonalAgentTask.mockResolvedValue({...data,messages:[...data.messages,current]});
+    await act(async()=>{fireEvent.focus(window);});
+    expect(await screen.findByText('Check train times')).toBeTruthy();
+    expect(screen.queryByText('Compare resorts')).toBeNull();
+  });
   it('keeps running commentary in the timeline and retains the pause action',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='running';data.turns[0].status='running';delete data.turns[0].finalMessageId;
     api.readPersonalAgentTask.mockResolvedValue(data);api.controlPersonalAgentTask.mockResolvedValue({});
@@ -446,6 +461,28 @@ describe('OpenMuse task detail layout',()=>{
     expect(Boolean(screen.queryByText('personalTaskResumeReview'))).toBe(status==='paused');
     expect(Boolean(screen.queryByText('personalTaskCheckSent'))).toBe(status==='cancelled');
   });
+  it('retires an open approval when the task fails even if the action read is still stale',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_review';
+    const action=receipt('awaiting_review');
+    data.actions=[action];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    api.readPersonalAgentAction.mockResolvedValue({action});
+    open();
+    fireEvent.click(await screen.findByRole('button',{name:'personalTaskReviewAction'}));
+    await screen.findByRole('button',{name:'personalGoogleSend'});
+    const failed=detail();
+    failed.room.personalAgentTaskStatus='error';
+    failed.turns[0].status='error';
+    failed.actions=[{...action,status:'expired'},receipt('executing')];
+    api.readPersonalAgentTask.mockResolvedValue(failed);
+    await act(async()=>{fireEvent.focus(window);});
+    await screen.findByText('personalGoogleAction_expired');
+    expect(screen.queryByRole('button',{name:'personalGoogleSend'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalTaskReviewAction'})).toBeNull();
+    expect(screen.getByText('personalGoogleAction_executing')).toBeTruthy();
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+  });
   it('only offers current, unexpired approvals and keeps all visible receipts distinct',async()=>{
     const data=detail();
     data.room.personalAgentTaskStatus='waiting_review';
@@ -457,6 +494,22 @@ describe('OpenMuse task detail layout',()=>{
     expect(approve.closest('article')?.textContent).toContain('Email today');
     expect(screen.getByText('personalGoogleAction_executing')).toBeTruthy();
   });
+  it('puts actionable reviews before other receipts and task controls without changing the order within each group',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_review';
+    data.actions=[receipt('executing'),{...receipt('awaiting_review','old'),expiresAt:now},
+      receipt('awaiting_review','first'),receipt('succeeded'),receipt('awaiting_review','second')];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByText('personalGoogleAction_expired');
+    const rows=screen.getAllByTestId('personal-action-receipt');
+    expect(rows.map(row=>within(row).getByRole('heading').textContent)).toEqual([
+      'Email first','Email second','Email executing','Email old','Email succeeded',
+    ]);
+    const buttons=screen.getAllByRole('button').map(button=>button.textContent);
+    expect(buttons.filter(text=>['personalTaskReviewAction','personalAgentPause','personalTaskCancel'].includes(text || '')))
+      .toEqual(['personalTaskReviewAction','personalTaskReviewAction','personalAgentPause','personalTaskCancel']);
+  });
   it('shows a pending question once when the timeline only repeats its status',async()=>{
     const data=detail();
     data.room.personalAgentTaskStatus='waiting_input';
@@ -467,6 +520,21 @@ describe('OpenMuse task detail layout',()=>{
     expect(screen.getByText('personalTaskWaitingInput')).toBeTruthy();
     expect(screen.queryByTestId('personal-task-timeline')).toBeNull();
     expect(screen.getByRole('button',{name:'personalTaskContinue'})).toBeTruthy();
+  });
+  it.each(['running','waiting_review'] as const)('omits a repeated %s timeline until there is history to show',async status=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus=status;
+    data.messages=[];
+    if (status==='running') data.turns[0].status='running';
+    else data.actions=[receipt('executing')];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByRole('button',{name:'personalAgentPause'});
+    expect(screen.queryByTestId('personal-task-timeline')).toBeNull();
+    if (status==='waiting_review') {
+      expect(screen.getByText('Email executing')).toBeTruthy();
+      expect(screen.queryByRole('button',{name:'personalTaskReviewAction'})).toBeNull();
+    }
   });
   it('does not present a request for missing information as a completed outcome',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='waiting_input';data.messages.at(-1)!.content='Which departure city should I use?';

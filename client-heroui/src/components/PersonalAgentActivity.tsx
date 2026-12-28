@@ -28,15 +28,28 @@ import {ChevronRight,CircleAlert,CircleCheck,ListChecks,MessageSquareMore,Shield
 import {useTranslation} from 'react-i18next';
 import type {Room} from '../utils/types';
 import {PersonalAgentGoogleActivity} from './PersonalAgentGoogleActivity';
-export const personalTaskStatusKey=(room:Room)=>room.personalAgentTaskStatus==='scheduled'?'personalWatchActive':room.personalAgentTaskStatus==='paused'?'personalAgentPaused':room.personalAgentTaskStatus==='queued'?'personalTaskQueued':room.personalAgentTaskStatus==='waiting_input'?'personalTaskWaitingInput':room.personalAgentTaskStatus==='waiting_review'?'personalGoogleNeedsReview':room.personalAgentTaskStatus==='complete'?'personalTaskSucceeded':room.personalAgentTaskStatus==='cancelled'?'personalAgentStopped':room.personalAgentTaskStatus==='error'?'personalAgentTaskFailed':'personalAgentWorking';
+export const personalTaskStatusKey=(room:Room, executing=room.personalAgentActionExecuting)=>{
+  switch (room.personalAgentTaskStatus) {
+    case 'scheduled': return 'personalWatchActive';
+    case 'paused': return 'personalAgentPaused';
+    case 'queued': return 'personalTaskQueued';
+    case 'waiting_input': return 'personalTaskWaitingInput';
+    case 'waiting_review': return executing ? 'personalGoogleAction_executing' : 'personalGoogleNeedsReview';
+    case 'complete': return 'personalTaskSucceeded';
+    case 'cancelled': return 'personalAgentStopped';
+    case 'error': return 'personalAgentTaskFailed';
+    default: return 'personalAgentWorking';
+  }
+};
 const active=(room:Room)=>!['complete','error','cancelled'].includes(room.personalAgentTaskStatus || 'queued');
 export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;onOpen:()=>void}>=({room,compact,onOpen})=>{
   const {t}=useTranslation();
   const statusId=React.useId();
   const plan=room.personalAgentTaskPlan || [],done=plan.filter(step=>step.status==='completed').length;
   const status=room.personalAgentTaskStatus;
-  const waiting=status==='waiting_review' || status==='waiting_input';
-  const StatusIcon=status==='waiting_review'?ShieldCheck:status==='waiting_input'?MessageSquareMore:
+  const needsReview=status==='waiting_review' && !room.personalAgentActionExecuting;
+  const waiting=needsReview || status==='waiting_input';
+  const StatusIcon=needsReview?ShieldCheck:status==='waiting_input'?MessageSquareMore:
     status==='error'?CircleAlert:status==='complete'?CircleCheck:ListChecks;
   const statusClass=status==='error'?'font-medium text-danger':waiting?'font-medium text-secondary':'text-default-500';
   return <button type="button" aria-label={t('personalTaskOpen',{title:room.name})} aria-describedby={statusId}

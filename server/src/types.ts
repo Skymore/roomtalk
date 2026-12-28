@@ -215,6 +215,7 @@ export interface Room {
   creatorId: string;
   personalAgentOwnerId?: string;
   personalAgentTaskStatus?: 'scheduled' | 'queued' | 'running' | 'complete' | 'error' | 'cancelled' | 'paused' | 'waiting_input' | 'waiting_review';
+  personalAgentActionExecuting?: boolean;
   personalAgentTaskControl?: 'paused' | 'cancelled' | 'error';
   personalAgentResumedTurnId?:string;
   personalAgentTaskKind?: 'plan' | 'document' | 'finance' | 'agent' | 'monitor';

@@ -36,7 +36,7 @@ import {PersonalAgentTaskArtifacts} from './PersonalAgentTaskArtifacts';
 import {MarkdownContent} from './MarkdownContent';
 import {readPersonalInlineSteps} from '../utils/personalToolSteps';
 import {z} from 'openmuse-zod';
-import type {RoomAgentTurn} from '../utils/types';
+import type {Room, RoomAgentTurn} from '../utils/types';
 type Answer = NonNullable<PersonalAgentInputRequest['answer']>;
 interface SubmitInput { (request:PersonalAgentInputRequest,answer:Answer):Promise<void> }
 
@@ -119,16 +119,17 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
 }
 const turnStatus=(turn:RoomAgentTurn) => turn.status==='running' ? 'personalAgentWorking' : turn.status==='complete' ? 'personalTaskSucceeded' : turn.status==='cancelled' ? 'personalAgentStopped' : 'personalAgentTaskFailed';
 
+const receiptStatus = (action: PersonalGoogleAction) =>
+  action.status === 'awaiting_review' && Date.parse(action.expiresAt) <= Date.now() ? 'expired' : action.status;
+
 function ActionReceipt({action, onReview, checkAccount}: {
   action: PersonalGoogleAction;
   onReview?: (action: PersonalGoogleAction) => void;
   checkAccount: boolean;
 }) {
   const {t} = useTranslation();
-  const pending = action.status === 'awaiting_review';
-  const expired = pending && Date.parse(action.expiresAt) <= Date.now();
-  const reviewable = pending && !expired && onReview;
-  const status = expired ? 'expired' : action.status;
+  const status = receiptStatus(action);
+  const reviewable = status === 'awaiting_review' && onReview;
   const check = status === 'outcome_unknown' || (checkAccount && status === 'succeeded');
   return <article data-testid="personal-action-receipt" className={`space-y-2 rounded-2xl p-4 text-sm ${reviewable ? 'bg-warning/10' : 'bg-content2'}`}>
     <h4 className="font-semibold">{action.title}</h4>
@@ -208,6 +209,8 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
       const value = await readPersonalAgentTask(clientId, roomId, undefined, requestId);
       if (version !== readVersion.current) return;
       setDetail(current => refreshHistory(current, value));
+      // A decision read can lag the task failure. Retire the old confirmation immediately.
+      if (value.room.personalAgentTaskStatus === 'error' || value.turns.at(-1)?.status === 'error') setReview(undefined);
       setReadError('');
     } catch (failure) {
       if (version !== readVersion.current || clearUnavailable(failure)) return;
@@ -265,8 +268,9 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     return () => { active = false; };
   }, [clientId, roomId, requestId, before, oldest, clearUnavailable]);
 
-  const latestPlan=messages.filter(message=>message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan as {step:string;status:string}[]|undefined;
   const latestTurn=detail?.turns.at(-1);
+  const latestPlan=latestTurn && messages.filter(message=>message.roomId===roomId && message.turnId===latestTurn.id &&
+    message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan as Room['personalAgentTaskPlan'];
   const actions = detail?.actions.filter(action => action.sourceRoomId === roomId) ?? [];
   const currentActions = actions.filter(action => action.sourceTurnId === latestTurn?.id);
   const previousActions = actions.filter(action => action.sourceTurnId !== latestTurn?.id && action.status !== 'awaiting_review');
@@ -284,10 +288,13 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
   }
   const sources=[...sourceMap.values()];
   const status=detail?.room.personalAgentTaskStatus;
-  const executing = status === 'waiting_review' && currentActions.some(item => item.status === 'executing') &&
-    !currentActions.some(item => item.status === 'awaiting_review');
+  const pendingReviews = status === 'waiting_review'
+    ? new Set(currentActions.filter(action => receiptStatus(action) === 'awaiting_review')) : undefined;
+  const reviewFirst = Boolean(pendingReviews?.size);
+  if (pendingReviews?.size) currentActions.sort((a,b) => Number(pendingReviews.has(b)) - Number(pendingReviews.has(a)));
+  const executing = status === 'waiting_review' && !reviewFirst && currentActions.some(item => item.status === 'executing');
   const pausing = status === 'paused' && latestTurn?.status === 'running';
-  const taskStatusKey = pausing ? 'personalTaskPausing' : executing ? 'personalGoogleAction_executing' : detail ? personalTaskStatusKey(detail.room) : '';
+  const taskStatusKey = pausing ? 'personalTaskPausing' : detail ? personalTaskStatusKey(detail.room, executing) : '';
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
   const timeline = new Map<string, PersonalAgentTaskDetail['messages']>();
   for (const message of messages) {
@@ -296,7 +303,8 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     if (entries) entries.push(message);
     else timeline.set(message.turnId, [message]);
   }
-  const onlyWaitingStatus = status === 'waiting_input' && detail?.turns.length === 1 && !detail.hasMore && !timeline.size;
+  const onlyWaitingStatus = detail?.turns.length === 1 && !detail.hasMore && !timeline.size &&
+    (status === 'waiting_input' || ((status === 'waiting_review' || status === 'running') && latestTurn?.startedAt === latestTurn?.updatedAt));
   const cancelled=status==='cancelled',paused=status==='paused';
   const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
     if (busy || (action === 'retry' && !detail?.canRetry)) return;
@@ -348,6 +356,12 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     }
     await load();
   };
+  const controls = detail && status && !requestId && <div className="flex flex-wrap gap-2">
+    {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
+    {paused && <Button size="sm" variant="flat" isDisabled={busy || pausing} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
+    {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={busy || !!readError} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
+    {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
+  </div>;
   return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1'}}><ModalContent className="personal-agent-theme"><ModalHeader className="[overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6 [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     {readError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger">{t(readError)}</p><Button size="sm" onPress={()=>void load()}>{t('retry')}</Button></div>}
@@ -357,12 +371,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
       onDraft={()=>setDraftRequests(previous=>[...previous,request])} onSubmit={answer}/>)}
     {detail && !status && <p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p>}
     {detail && status && <><p className="text-xs text-default-500"><span>{t(taskStatusKey)}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString()}</time></p>{prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
-      {!requestId && <div className="flex flex-wrap gap-2">
-        {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
-        {paused && <Button size="sm" variant="flat" isDisabled={busy || pausing} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
-        {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={busy || !!readError} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
-        {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
-      </div>}
+      {!reviewFirst && controls}
       {currentActions.length>0 && <section className="space-y-2" aria-label={t('personalTaskReviewsReceipts')}>
         <h3 className="text-sm font-semibold">{t('personalTaskReviewsReceipts')}</h3>
         {status==='error' && !detail.canRetry && <p role="alert" className="text-sm">{t('personalTaskCheckBeforeRestart')}</p>}
@@ -370,6 +379,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
         {currentActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={status==='error' || cancelled}
           onReview={canContinue && !readError && !requestId ? setReview : undefined}/>)}
       </section>}
+      {reviewFirst && controls}
       {savedAnswers.length>0 && <details className="space-y-2 [overflow-wrap:anywhere]">
         <summary className="cursor-pointer py-2 text-sm">{t('personalTaskSavedAnswer')} ({savedAnswers.length})</summary>
         {savedAnswers}

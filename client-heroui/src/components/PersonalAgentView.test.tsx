@@ -143,6 +143,63 @@ describe('PersonalAgentView', () => {
     render(<PersonalAgentView {...props()} selectedRoomId={room.id} conversation={() => <p>{room.name}</p>} />);
     await screen.findByText('personalAgentThinking');
     expect(screen.getAllByText(room.name)).toHaveLength(1);
+    const status=screen.getByRole('status');
+    const button=screen.getByRole('button',{name:'personalTaskDetail · '+room.name});
+    expect(button.getAttribute('aria-describedby')).toBe(status.id);
+    fireEvent.click(button);
+    expect(screen.getByTestId('source-task-detail').textContent).toBe(room.id);
+    expect(screen.getByRole('button',{name:'personalAgentChats'}).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('keeps the status shortcut distinct from the running task card on Activity',async()=>{
+    const task={...snapshot.rooms[0],id:'plan',name:'Riverside',personalAgentTaskKind:'plan' as const,personalAgentTaskStatus:'running' as const};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[...snapshot.rooms,task]});
+    api.personalGoogleRequest.mockResolvedValue({actions:[],activity:[]});
+    render(<PersonalAgentView {...props()} selectedRoomId="main-1"/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalAgentActivity'}));
+    expect(screen.getByRole('button',{name:'personalTaskDetail · Riverside'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalTaskOpen'})).toBe(screen.getByTestId('personal-activity-room'));
+  });
+
+  it.each([true,false])('opens the exact room and shows its current review state (executing=%s)', async executing => {
+    const room = {...snapshot.rooms[0],id:'task-1',name:'Itinerary',personalAgentThreadKind:'task' as const,
+      personalAgentTaskKind:'plan' as const,personalAgentTaskStatus:'waiting_review' as const,personalAgentActionExecuting:executing};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[...snapshot.rooms,room]});
+    api.personalGoogleRequest.mockResolvedValue({actions:[],activity:[]});
+    render(<PersonalAgentView {...props()} selectedRoomId="main-1" conversation={()=><textarea aria-label="Draft"/>}/>);
+    const editor=await screen.findByLabelText('Draft');
+    fireEvent.change(editor,{target:{value:'Another draft'}});
+    const button=screen.getByRole('button',{name:executing?'personalSourceExecuting':'personalSourceReadyReview'});
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+    fireEvent.click(button);
+    expect(screen.getByTestId('source-task-detail').textContent).toBe(room.id);
+    expect(screen.getByDisplayValue('Another draft')).toBe(editor);
+    expect(api.personalGoogleRequest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentActivity'}));
+    const card=await screen.findByTestId('personal-activity-room');
+    expect(card.textContent).toContain(executing?'personalGoogleAction_executing':'personalGoogleNeedsReview');
+  });
+
+  it('prioritizes a pending review over a newer execution and does not move focus on refresh',async()=>{
+    const executing={...snapshot.rooms[0],personalAgentTaskStatus:'waiting_review' as const,personalAgentActionExecuting:true};
+    const review={...executing,id:'side',name:'Review me',personalAgentThreadKind:'task' as const,personalAgentActionExecuting:false};
+    api.getPersonalAgent.mockResolvedValueOnce({...snapshot,rooms:[executing]}).mockResolvedValue({...snapshot,rooms:[executing,review]});
+    render(<PersonalAgentView {...props()} selectedRoomId="main-1" conversation={()=><textarea aria-label="Draft"/>}/>);
+    const editor=await screen.findByLabelText('Draft');
+    editor.focus();
+    await act(async()=>{fireEvent.focus(window);});
+    const button=await screen.findByRole('button',{name:'personalSourceReadyReview'});
+    expect(document.activeElement).toBe(editor);
+    fireEvent.click(button);
+    expect(screen.getByTestId('source-task-detail').textContent).toBe('side');
+  });
+
+  it('keeps activity navigation when no task needs attention or is running',async()=>{
+    api.personalGoogleRequest.mockResolvedValue({actions:[],activity:[]});
+    render(<PersonalAgentView {...props()} selectedRoomId="main-1"/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalSourceOpenActivity'}));
+    expect(await screen.findByText('personalTaskActivityEmpty')).toBeTruthy();
+    expect(screen.queryByTestId('source-task-detail')).toBeNull();
   });
 
   it('preserves a failed tracking draft and controls the saved watch with its current revision', async () => {

@@ -844,7 +844,7 @@ export interface DurableRoomStore {
   readPersonalAgentPending?(clientId: string, options: { limit: number; offset: number }): Promise<{ items: PersonalAgentPendingItem[]; total: number }>;
   readPersonalAgentTaskReviews?(clientId: string, roomId: string): Promise<PersonalGoogleRecord[]>;
   readPersonalAgentReview?(clientId: string, id: string, onlyActive?: boolean): Promise<PersonalGoogleRecord | null>;
-  savePersonalGoogleRecord?(record: PersonalGoogleRecord, expectedUpdatedAt?: string): Promise<PersonalGoogleRecord | null>;
+  savePersonalGoogleRecord?(record: PersonalGoogleRecord, expectedUpdatedAt?: string, source?: {roomId:string;turnId:string}): Promise<PersonalGoogleRecord | null>;
   claimPersonalGoogleAction?(clientId: string, id: string, expectedUpdatedAt: string, status: string): Promise<PersonalGoogleRecord | null>;
   savePersonalAgentInputRequest?(input: PersonalAgentInputRequest): Promise<PersonalAgentInputRequest | null>;
   readPersonalAgentInputRequest?(clientId: string,roomId: string,id: string): Promise<PersonalAgentInputRequest|null>;
@@ -1164,8 +1164,8 @@ export class CompositeRoomStore implements RoomStore {
   readPersonalAgentPending(clientId: string, options: { limit: number; offset: number }) { return this.durableStore.readPersonalAgentPending!(clientId,options); }
   readPersonalAgentTaskReviews(clientId: string, roomId: string) { return this.durableStore.readPersonalAgentTaskReviews!(clientId, roomId); }
   readPersonalAgentReview(clientId: string, id: string, onlyActive?: boolean) { return this.durableStore.readPersonalAgentReview!(clientId,id,onlyActive); }
-  async savePersonalGoogleRecord(record: PersonalGoogleRecord, expectedUpdatedAt?: string) {
-    const saved = await this.durableStore.savePersonalGoogleRecord!(record, expectedUpdatedAt);
+  async savePersonalGoogleRecord(record: PersonalGoogleRecord, expectedUpdatedAt?: string, source?: {roomId:string;turnId:string}) {
+    const saved = await this.durableStore.savePersonalGoogleRecord!(record, expectedUpdatedAt, source);
     if (saved?.kind === 'action') this.signalPersonalAgentChange(record.clientId);
     return saved;
   }

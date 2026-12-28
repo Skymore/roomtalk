@@ -83,18 +83,23 @@ export class PersonalAgentTaskService {
     const sessionIds=[...new Set(observations.observations.flatMap(visit=>visit.sessionId?[visit.sessionId]:[]))];
     const sessions=await Promise.all(sessionIds.map(id=>this.store.getPersonalAgentBrowserSession!(clientId,id)));
     const browsers=sessions.flatMap(session=>session?[personalBrowserMetadata(session)]:[]);
-    const plan=page.messages.filter(message=>message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan;
+    const plan=latest && page.messages.filter(message=>message.turnId===latest.id && message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan;
     if(plan)room.personalAgentTaskPlan=plan as Room['personalAgentTaskPlan'];
     const queued=page.messages.some(message=>message.codeAgentQueuedInput?.state==='queued' || message.codeAgentQueuedInput?.state==='starting');
     const reviews=actions.filter(action=>action.data.sourceRoomId===roomId && action.data.sourceTurnId===latest?.id);
-    const waitingReview=reviews.some(action=>['awaiting_review','executing'].includes(String(action.data.status)));
+    const awaiting=reviews.some(action=>action.data.status==='awaiting_review' &&
+      (action.data.expiresAt == null || Date.parse(String(action.data.expiresAt))>Date.now()));
+    const executing=reviews.some(action=>action.data.status==='executing');
     const failedReview = reviews.some(action => ['denied', 'failed', 'expired', 'outcome_unknown'].includes(String(action.data.status)));
     const pendingOutcome = currentRequests.some(item => item.turnId === latest?.id && item.continuationPending)
       || reviews.some(action => !action.data.taskContinuationMessageId && !action.data.taskOutcomeRecorded);
     if(room.personalAgentTaskControl)room.personalAgentTaskStatus=room.personalAgentTaskControl;
     else if(latest?.status==='running')room.personalAgentTaskStatus='running';
     else if(currentRequests.some(request=>!request.answeredAt))room.personalAgentTaskStatus='waiting_input';
-    else if(validTurn && waitingReview)room.personalAgentTaskStatus='waiting_review';
+    else if(validTurn && (awaiting || executing)) {
+      room.personalAgentTaskStatus='waiting_review';
+      if (!awaiting) room.personalAgentActionExecuting = true;
+    }
     else if(queued)room.personalAgentTaskStatus='queued';
     else if(latest?.status==='error' || (latest?.status==='cancelled' && room.personalAgentResumedTurnId!==latest.id))room.personalAgentTaskStatus=latest.status;
     else if(failedReview)room.personalAgentTaskStatus='error';
@@ -128,7 +133,7 @@ export class PersonalAgentTaskService {
     let room:Room;
     try{room=await this.store.controlPersonalAgentTask!(clientId,roomId,action,message);}catch(error){if(error instanceof PersonalAgentTaskControlError)throw new PersonalAgentTaskError(error.message,409);throw error;}
     if(action==='pause' || action==='cancel')await this.continuation.interrupt?.(roomId,clientId);
-    else await this.continuation.wake(room);
+    else if(room.personalAgentTaskControl!=='error')await this.continuation.wake(room);
     return {room};
   }
   async request(source:{clientId:string;roomId:string;turnId:string},input:Record<string,unknown>){

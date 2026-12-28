@@ -155,6 +155,7 @@ type RoomRow = {
   creator_id: string;
   personal_agent_owner_id?: string | null;
   personal_agent_task_status?: Room['personalAgentTaskStatus'];
+  personal_agent_action_executing?: boolean;
   personal_agent_task_control?: Room['personalAgentTaskControl'];
   personal_agent_resumed_turn_id?: string;
   personal_agent_task_kind?: Room['personalAgentTaskKind'];
@@ -597,6 +598,7 @@ const mapRoom = (row: RoomRow): Room => {
   if (row.personal_agent_task_summary) room.personalAgentTaskSummary=row.personal_agent_task_summary;
   if (row.personal_agent_task_kind) room.personalAgentTaskKind=row.personal_agent_task_kind;
   if (row.personal_agent_task_status) room.personalAgentTaskStatus = row.personal_agent_task_status;
+  if (room.personalAgentTaskStatus === 'waiting_review' && row.personal_agent_action_executing) room.personalAgentActionExecuting = true;
   if (row.code_agent_access) room.codeAgentAccess = row.code_agent_access as Room['codeAgentAccess'];
   if (row.code_agent_mode) room.codeAgentMode = row.code_agent_mode as Room['codeAgentMode'];
   if (row.code_agent_backend) room.codeAgentBackend = row.code_agent_backend as Room['codeAgentBackend'];
@@ -1671,9 +1673,23 @@ export class PostgresStore implements DurableRoomStore {
     return { items, total: Number(result.rows[0].total) };
   }
 
-  async savePersonalGoogleRecord(value: PersonalGoogleRecord, expectedUpdatedAt?: string): Promise<PersonalGoogleRecord | null> {
+  async savePersonalGoogleRecord(value: PersonalGoogleRecord, expectedUpdatedAt?: string, source?: {roomId:string;turnId:string}): Promise<PersonalGoogleRecord | null> {
+    // Preparing a proposal can span an attachment or calendar read. Serialize
+    // insertion with task controls and completion, after those reads finish.
+    if (source) return this.transaction(async client => {
+      const {room, latest} = await this.lockPersonalAgentRound(client, value.clientId, source.roomId);
+      if (!room || room.personal_agent_task_control || latest?.id !== source.turnId || latest.status !== 'running') return null;
+      const saved = await client.query(`INSERT INTO personal_google_records(client_id, kind, id, data, connection_id)
+        SELECT $1, 'action', $2, $3::jsonb, $4 FROM code_agent_room_leases
+        WHERE room_id=$5 AND turn_id=$6 AND expires_at>clock_timestamp() FOR SHARE RETURNING *`,
+        [value.clientId, value.id, JSON.stringify(value.data), value.connectionId, source.roomId, source.turnId]);
+      return saved.rows[0] ? this.mapPersonalGoogleRecord(saved.rows[0]) : null;
+    });
     const rows = expectedUpdatedAt
-      ? await this.pool.query(`UPDATE personal_google_records SET data=$4::jsonb,connection_id=$5,updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',personal_google_records.updated_at)+INTERVAL '1 millisecond')
+      ? await this.pool.query(`UPDATE personal_google_records SET
+          data=CASE WHEN kind='action' AND data ? 'taskOutcomeRecorded'
+            THEN $4::jsonb || '{"taskOutcomeRecorded":true}'::jsonb ELSE $4::jsonb END,
+          connection_id=$5,updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',personal_google_records.updated_at)+INTERVAL '1 millisecond')
           WHERE client_id=$1 AND kind=$2 AND id=$3 AND date_trunc('milliseconds',updated_at)=$6::timestamptz RETURNING *`,
           [value.clientId,value.kind,value.id,JSON.stringify(value.data),value.connectionId ?? null,expectedUpdatedAt])
       : await this.pool.query(`INSERT INTO personal_google_records(client_id,kind,id,data,connection_id) VALUES($1,$2,$3,$4::jsonb,$5)
@@ -1883,7 +1899,8 @@ export class PostgresStore implements DurableRoomStore {
       `SELECT ${ROOM_COLUMNS.split(', ').map(column=>`room.${column}`).join(', ')},
         COALESCE((SELECT kind FROM personal_agent_tasks WHERE room_id=room.id),CASE WHEN watch.id IS NOT NULL THEN 'monitor' END) AS personal_agent_task_kind,
         COALESCE(watch.updated_at,room.updated_at) AS updated_at,
-        (SELECT tool_args->'plan' FROM room_messages WHERE room_id=room.id AND tool_name='update_plan' AND jsonb_typeof(tool_args->'plan')='array' ORDER BY position DESC LIMIT 1) AS personal_agent_task_plan,
+        review.executing AND NOT review.awaiting AS personal_agent_action_executing,
+        (SELECT tool_args->'plan' FROM room_messages WHERE room_id=room.id AND turn_id=turn.id AND tool_name='update_plan' AND jsonb_typeof(tool_args->'plan')='array' ORDER BY position DESC LIMIT 1) AS personal_agent_task_plan,
         COALESCE(watch.error,left(watch.last_text,1000),(SELECT question FROM personal_agent_input_requests WHERE room_id=room.id AND turn_id=turn.id AND answered_at IS NULL ORDER BY created_at DESC LIMIT 1),(SELECT content FROM room_messages WHERE room_id=room.id AND message_type='ai' ORDER BY position DESC LIMIT 1)) AS personal_agent_task_summary,
         CASE WHEN watch.id IS NOT NULL THEN CASE watch.status WHEN 'stopped' THEN 'cancelled' WHEN 'paused' THEN 'paused' ELSE 'scheduled' END
           WHEN room.personal_agent_task_control IS NOT NULL THEN room.personal_agent_task_control
@@ -1891,16 +1908,26 @@ export class PostgresStore implements DurableRoomStore {
           WHEN (turn.status='complete' OR (turn.status='cancelled' AND room.personal_agent_resumed_turn_id=turn.id)) AND
             EXISTS(SELECT 1 FROM personal_agent_input_requests input WHERE input.room_id=room.id AND input.turn_id=turn.id AND input.answered_at IS NULL) THEN 'waiting_input'
           WHEN (turn.status='complete' OR (turn.status='cancelled' AND room.personal_agent_resumed_turn_id=turn.id)) AND
-            EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND action.data->>'status' IN ('awaiting_review','executing')) THEN 'waiting_review'
+            (review.awaiting OR review.executing) THEN 'waiting_review'
           WHEN EXISTS(SELECT 1 FROM room_messages WHERE room_id=room.id AND code_agent_queued_input->>'state' IN ('queued','starting')) THEN 'queued'
           WHEN turn.status='error' OR (turn.status='cancelled' AND room.personal_agent_resumed_turn_id IS DISTINCT FROM turn.id) THEN turn.status
-          WHEN EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND action.data->>'status' IN ('failed','denied','expired','outcome_unknown')) THEN 'error'
+          WHEN review.failed THEN 'error'
           WHEN EXISTS(SELECT 1 FROM personal_agent_input_requests input WHERE input.room_id=room.id AND input.turn_id=turn.id AND input.continuation_pending) THEN 'queued'
-          WHEN EXISTS(SELECT 1 FROM personal_google_records action WHERE action.client_id=$1 AND action.kind='action' AND action.data->>'sourceRoomId'=room.id AND action.data->>'sourceTurnId'=turn.id AND NOT(action.data ? 'taskContinuationMessageId') AND NOT(action.data ? 'taskOutcomeRecorded')) THEN 'queued'
+          WHEN review.pending THEN 'queued'
           ELSE turn.status END AS personal_agent_task_status
       FROM rooms room
       LEFT JOIN personal_agent_watches watch ON watch.room_id=room.id AND watch.client_id=room.personal_agent_owner_id
       LEFT JOIN LATERAL(SELECT id,status FROM room_agent_turns WHERE room_id=room.id ORDER BY started_at DESC,id DESC LIMIT 1) turn ON TRUE
+      LEFT JOIN (
+        SELECT data->>'sourceRoomId' AS room_id, data->>'sourceTurnId' AS turn_id,
+          bool_or(data->>'status' = 'awaiting_review' AND
+            (data->>'expiresAt' IS NULL OR (data->>'expiresAt')::timestamptz > statement_timestamp())) AS awaiting,
+          bool_or(data->>'status' = 'executing') AS executing,
+          bool_or(data->>'status' IN ('failed','denied','expired','outcome_unknown')) AS failed,
+          bool_or(NOT (data ? 'taskContinuationMessageId' OR data ? 'taskOutcomeRecorded')) AS pending
+        FROM personal_google_records WHERE client_id=$1 AND kind='action'
+        GROUP BY data->>'sourceRoomId', data->>'sourceTurnId'
+      ) review ON review.room_id=room.id AND review.turn_id=turn.id
       WHERE room.personal_agent_owner_id = $1
       ORDER BY room.personal_agent_thread_kind = 'main' DESC, room.last_activity_at DESC, room.created_at DESC`, [clientId],
     );
@@ -2207,13 +2234,45 @@ export class PostgresStore implements DurableRoomStore {
     return { room: updated };
   }
 
+  // Both a runner error and a lost lease end this round. A later queued
+  // supplement cannot turn a failed reviewed task into a completed goal.
+  private async finishFailedPersonalRound(
+    client: PostgresClient, clientId: string, roomId: string, turnId: string, completedAt: string,
+    hasFinalMessage: boolean,
+  ) {
+    const { room, latest } = await this.lockPersonalAgentRound(client, clientId, roomId);
+    if (!room || latest?.id !== turnId || latest.status !== 'error' || room.personal_agent_task_control === 'cancelled') return;
+    await client.query(`UPDATE personal_agent_input_requests SET continuation_pending = FALSE
+      WHERE room_id = $1 AND turn_id = $2 AND continuation_pending`, [roomId, turnId]);
+
+    // An in-flight write owns its version until its receipt arrives. Keep
+    // that version and its timeout intact, even as we close the model round.
+    const reviews = await client.query(`UPDATE personal_google_records SET
+        data = data || '{"taskOutcomeRecorded":true}'::jsonb ||
+          CASE WHEN data->>'status'='awaiting_review' THEN '{"status":"denied"}'::jsonb ELSE '{}'::jsonb END,
+        updated_at = CASE WHEN data->>'status'='executing' THEN updated_at
+          ELSE GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') END
+      WHERE client_id=$1 AND kind='action' AND data->>'sourceRoomId'=$2 AND data->>'sourceTurnId'=$3`,
+      [clientId, roomId, turnId]);
+    if (!reviews.rowCount || room.personal_agent_task_control || !(room.personal_agent_goal_id || room.personal_agent_task_kind)) return;
+
+    const updated = await client.query<RoomRow>(`UPDATE rooms SET personal_agent_task_control='error', updated_at=clock_timestamp()
+      WHERE id=$1 RETURNING ${ROOM_COLUMNS}`, [roomId]);
+    // Normal final messages already create their own task notification.
+    if (!hasFinalMessage) {
+      const id = 'task:' + turnId;
+      await this.insertPersonalNotification(client, {
+        id, clientId, roomId, eventKey: id, kind: 'task_error', title: 'Task needs attention',
+        body: 'This task stopped. Check its action receipts before starting again.', createdAt: completedAt,
+      });
+    }
+    return updated.rows[0];
+  }
+
   async controlPersonalAgentTask(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<Room>{
     return this.transaction(async client=>{
-      const saved=await client.query<RoomRow>(`SELECT ${ROOM_COLUMNS} FROM rooms WHERE id=$1 AND creator_id=$2 AND personal_agent_owner_id=$2 FOR UPDATE`,[roomId,clientId]);
-      const row=saved.rows[0];if(!row)throw new PersonalAgentTaskControlError('Task not found');
-      const latest = await client.query<Pick<RoomAgentTurnRow,'id'|'status'>>(
-        'SELECT id,status FROM room_agent_turns WHERE room_id=$1 ORDER BY started_at DESC,id DESC LIMIT 1',[roomId]);
-      const turn = latest.rows[0];
+      const {room:row, latest:turn} = await this.lockPersonalAgentRound(client, clientId, roomId);
+      if(!row)throw new PersonalAgentTaskControlError('Task not found');
       // Another app may still own this turn. Clearing the pause before it observes
       // the control would let it finish and then run a second, generic prompt.
       if (action === 'resume' && row.personal_agent_task_control === 'paused' && turn?.status === 'running') {
@@ -2226,10 +2285,8 @@ export class PostgresStore implements DurableRoomStore {
       const inputs = await client.query<{ continuation_pending: boolean }>(`SELECT continuation_pending FROM personal_agent_input_requests
         WHERE room_id = $1 AND turn_id = $2 AND (answered_at IS NULL OR continuation_pending)`, [roomId, turn?.id || null]);
       const waitingInput = inputs.rows.some(input => !input.continuation_pending);
-      if(!turn && !queue.rows.length && !inputs.rows.length && !row.personal_agent_goal_id){
-        const task=await client.query('SELECT 1 FROM personal_agent_tasks WHERE client_id=$1 AND room_id=$2',[clientId,roomId]);
-        if(!task.rows.length)throw new PersonalAgentTaskControlError('No task has started in this conversation');
-      }
+      const dedicated = row.personal_agent_goal_id || row.personal_agent_task_kind;
+      if(!turn && !queue.rows.length && !inputs.rows.length && !dedicated)throw new PersonalAgentTaskControlError('No task has started in this conversation');
       const waitingReview=actions.rows.some(item=>['awaiting_review','executing'].includes(item.data.status));
       const failedReview = actions.rows.some(({ data }) => ['denied', 'failed', 'expired', 'outcome_unknown'].includes(data.status));
       const pendingOutcome = inputs.rows.some(input => input.continuation_pending)
@@ -2247,7 +2304,8 @@ export class PostgresStore implements DurableRoomStore {
       if(action==='resume' && status!=='paused')throw new PersonalAgentTaskControlError('Only paused tasks can be resumed');
       if(action==='pause' && ['complete','error','cancelled','paused'].includes(status))return mapRoom(row);
       if(action==='retry' && actions.rows.length)throw new PersonalAgentTaskControlError('Check the reviewed action before retrying; its outcome may be uncertain. Start a new task when reconciled.');
-      const control=action==='pause'?'paused':action==='cancel'?'cancelled':null;
+      const reviewedError = action === 'resume' && turn?.status === 'error' && actions.rows.length && dedicated;
+      const control=action==='pause'?'paused':action==='cancel'?'cancelled':reviewedError?'error':null;
       const updated=await client.query<RoomRow>(`UPDATE rooms SET personal_agent_task_control=$3,personal_agent_resumed_turn_id=CASE WHEN $4 THEN $5 ELSE personal_agent_resumed_turn_id END,updated_at=GREATEST(clock_timestamp(),updated_at+INTERVAL '1 millisecond') WHERE id=$1 AND personal_agent_owner_id=$2 RETURNING ${ROOM_COLUMNS}`,[roomId,clientId,control,action==='resume' && interrupted,turn?.id || null]);
       if(action==='cancel')await client.query(`UPDATE personal_google_records SET data=jsonb_set(data,'{status}','"denied"'::jsonb),updated_at=clock_timestamp() WHERE client_id=$1 AND kind='action' AND id=ANY($2::text[]) AND data->>'status'='awaiting_review'`,[clientId,actions.rows.map(item=>item.id)]);
       if (action === 'cancel' || action === 'retry') {
@@ -4444,8 +4502,12 @@ export class PostgresStore implements DurableRoomStore {
             )`,[room.rows[0].personal_agent_goal_id,room.rows[0].personal_agent_owner_id,JSON.stringify([{id:claim.roomId,title:room.rows[0].name,done:true}]),claim.roomId]);
         }
       }
-      if (room.rows[0].personal_agent_owner_id && (actualOutcome === 'error'
-        || (actualOutcome === 'cancelled' && !paused && room.rows[0].personal_agent_resumed_turn_id !== claim.turnId))) {
+      if (room.rows[0].personal_agent_owner_id && actualOutcome === 'error') {
+        const failed = await this.finishFailedPersonalRound(client, room.rows[0].personal_agent_owner_id,
+          claim.roomId, claim.turnId, input.completedAt, !!savedMessage);
+        if (failed) room.rows[0] = failed;
+      } else if (room.rows[0].personal_agent_owner_id && actualOutcome === 'cancelled'
+        && !paused && room.rows[0].personal_agent_resumed_turn_id !== claim.turnId) {
         await client.query(`UPDATE personal_agent_input_requests SET continuation_pending = FALSE
           WHERE room_id = $1 AND turn_id = $2 AND continuation_pending`, [claim.roomId, claim.turnId]);
       }
@@ -4894,17 +4956,26 @@ export class PostgresStore implements DurableRoomStore {
   async failInterruptedRoomAgentTurns(completedAt = new Date().toISOString()): Promise<number> {
     try {
       return await this.transaction(async client => {
+        // Avoid locking healthy rooms while an interrupted task waits on its
+        // receipts. Recheck the exact lease under lock before recovery.
         const candidates = await client.query<{
           id: string;
           room_id: string;
+          personal_agent_owner_id: string | null;
           lease_owner: string | null;
           lease_fence: number | string | null;
         }>(
-          `SELECT id, room_id, lease_owner, lease_fence
-          FROM room_agent_turns
-          WHERE status = 'running'
-          ORDER BY room_id, id
-          FOR UPDATE SKIP LOCKED`,
+          `SELECT turn.id, turn.room_id, turn.lease_owner, turn.lease_fence, room.personal_agent_owner_id
+          FROM rooms room JOIN room_agent_turns turn ON turn.room_id = room.id
+          WHERE turn.status = 'running' AND NOT EXISTS (
+            SELECT 1 FROM code_agent_room_leases live
+            WHERE live.room_id = room.id AND live.turn_id = turn.id
+              AND (turn.lease_owner IS NULL OR live.owner_id = turn.lease_owner)
+              AND (turn.lease_fence IS NULL OR live.fence = turn.lease_fence)
+              AND live.expires_at > $1::timestamptz
+          )
+          ORDER BY room.id, turn.id
+          FOR UPDATE OF room, turn SKIP LOCKED`, [completedAt],
         );
         const turnIds: string[] = [];
         for (const candidate of candidates.rows) {
@@ -4952,7 +5023,12 @@ export class PostgresStore implements DurableRoomStore {
             RETURNING id`,
             [candidate.id, completedAt],
           );
-          if (recovered.rows[0]) turnIds.push(recovered.rows[0].id);
+          if (!recovered.rows[0]) continue;
+          turnIds.push(candidate.id);
+          if (candidate.personal_agent_owner_id) {
+            await this.finishFailedPersonalRound(client, candidate.personal_agent_owner_id,
+              candidate.room_id, candidate.id, completedAt, false);
+          }
         }
         if (turnIds.length > 0) {
           await client.query(

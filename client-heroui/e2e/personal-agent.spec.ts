@@ -979,9 +979,14 @@ test('shows a side chat title once while work is starting on mobile',async({page
   await createSideChat(page,'Side chat');
   runningRoomId=await page.evaluate(()=>JSON.parse(localStorage.getItem('roomtalk_current_room')!).id as string);
   await page.getByRole('button',{name:'Activity',exact:true}).click();
-  const status=page.getByRole('button',{name:'Open My Agent activity and approvals',exact:true});
+  const status=page.locator('header').getByRole('button',{name:'Task details · Side chat',exact:true});
   await expect(status.getByText('Working on it…',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Chat',exact:true}).click();
+  await status.press('Enter');
+  const details=page.getByRole('dialog',{name:'Side chat',exact:true});
+  await expect(details).toBeVisible();
+  await details.getByRole('button',{name:'Close',exact:true}).first().click();
+  await expect(status).toBeFocused();
   await expect(page.getByText('Side chat',{exact:true})).toHaveCount(1);
   await expect(page.getByRole('button',{name:'Task details',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
@@ -1665,13 +1670,17 @@ test('resumes an unanswered main chat question from Updates with no task notific
   await expect(editor).toHaveText('Keep this draft');
 });
 
-const seedReview = async (clientId: string, source?: {sourceRoomId: string; sourceTurnId: string}) => {
+const openReviewStore = () => {
   const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
   const { createPostgresPool } = requireServer('./dist/src/repositories/postgresPool.js');
   const { PostgresStore } = requireServer('./dist/src/repositories/postgresStore.js');
   const logger = {debug(){},info(){},warn(){},error(){}};
   const pool = createPostgresPool(process.env.E2E_DATABASE_URL!, logger);
-  const store = new PostgresStore(pool, logger);
+  return {pool, store: new PostgresStore(pool, logger)};
+};
+
+const seedReview = async (clientId: string, source?: {sourceRoomId: string; sourceTurnId: string}) => {
+  const {pool, store} = openReviewStore();
   const generation = randomUUID(), connectionId = randomUUID(), id = randomUUID();
   const title = 'Review lunch invitation';
   const now = new Date().toISOString();
@@ -1836,7 +1845,7 @@ test.describe('personal updates across devices', () => {
   const title = 'Plan a train journey';
   test.setTimeout(75000);
 
-  const prepare = async (page: Page) => {
+  const prepare = async (page: Page, withQuestions = true) => {
     const clientId = await seedClient(page.context(), uniqueName('personal-updates'));
     await openRoomsPage(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
@@ -1847,18 +1856,14 @@ test.describe('personal updates across devices', () => {
     await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible({timeout: 15000});
     const headers = accountHeaders(clientId, (await page.evaluate(() => localStorage.getItem('clientAuthToken')))!);
     await openPersonalAgent(page);
-    const requireServer = createRequire(new URL('../../server/package.json', import.meta.url));
-    const {createPostgresPool} = requireServer('./dist/src/repositories/postgresPool.js');
-    const {PostgresStore} = requireServer('./dist/src/repositories/postgresStore.js');
-    const logger = {info(){}, debug(){}, error(){}, warn(){}};
-    const pool = createPostgresPool(process.env.E2E_DATABASE_URL!, logger);
-    const store = new PostgresStore(pool, logger);
+    const {pool, store} = openReviewStore();
     const turnId = randomUUID(), requestId = randomUUID(), noticeId = `task:${randomUUID()}`;
     const now = new Date().toISOString();
     try {
       const {id: roomId} = await store.createPersonalAgentThread(clientId, title);
       await store.upsertRoomAgentTurn({id: turnId, roomId, status: 'complete', startedAt: now,
         backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now});
+      if (!withQuestions) return {headers, roomId, turnId, requestId, noticeId};
       // Keep a sibling question open so a reply never starts a provider turn.
       await pool.query(`INSERT INTO personal_agent_input_requests(id,client_id,room_id,turn_id,question,fields)
         VALUES ($1,$2,$3,$4,$5,'[]'), ($6,$2,$3,$4,'What time?', '[]')`,
@@ -1930,6 +1935,40 @@ test.describe('personal updates across devices', () => {
     await expect(editor).toHaveText('Keep this on the phone');
     await expect(editor).toBeFocused();
     expect(page.url()).toBe(before);
+  });
+
+  test('opens the current review from chat and distinguishes an operation already in progress', async ({page, request}) => {
+    await page.setViewportSize({width: 320, height: 568});
+    const {headers, roomId, turnId} = await prepare(page, false);
+    const clientId = headers['X-Client-Id'];
+    const review = await seedReview(clientId, {sourceRoomId: roomId, sourceTurnId: turnId});
+    await page.reload();
+    const editor = page.getByTestId('message-editor');
+    await editor.fill('Draft in my main chat');
+    const status = page.locator('header').getByRole('button', {name: 'Review · ' + title, exact: true});
+    await status.press('Space');
+    const dialog = page.getByRole('dialog', {name: title, exact: true});
+    const reviewButton = dialog.getByRole('button', {name:'Review action', exact:true});
+    await expect(reviewButton).toBeVisible();
+    const read = async () => (await (await request.get(`${root}/actions/${review.id}`, {headers})).json()).action;
+    const before = await read();
+    expect(before.status).toBe('awaiting_review');
+
+    // Simulate the other device taking the claim. No provider call or decision request.
+    const {pool, store} = openReviewStore();
+    try {
+      expect(await store.claimPersonalGoogleAction(clientId, review.id, before.updatedAt, 'executing')).toBeTruthy();
+    } finally { await pool.end(); }
+    await expect(reviewButton).toHaveCount(0, {timeout: 10000});
+    await expect(dialog.getByText('Executing', {exact:true}).first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    const executing = page.locator('header').getByRole('button', {name: 'Executing · ' + title, exact:true});
+    await expect(executing).toBeFocused();
+    await expect(editor).toHaveText('Draft in my main chat');
+    await executing.press('Enter');
+    await expect(dialog.getByText('Executing', {exact:true}).first()).toBeVisible();
+    await expect(reviewButton).toHaveCount(0);
+    expect((await read()).status).toBe('executing');
   });
 
   test('keeps a partially filled answer while reviewing another action in the same task', async ({page, request}) => {

@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { before,after,describe,it } from 'node:test';
 import { createPostgresPool } from './postgresPool';
 import { PostgresStore,PostgresPool } from './postgresStore';
-import { PersonalAgentGoogleAuth } from '../services/personalAgentGoogleAuth';
+import { PersonalAgentGoogleAuth, PersonalGoogleError } from '../services/personalAgentGoogleAuth';
 import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalAgentFileService } from '../services/personalAgentFiles';
+import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
-const url = process.env.ROOM_EVENT_TEST_DATABASE_URL;
-if (url && !/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(url).pathname.slice(1))) throw Error('Google integration tests require a test database');
+const url = isolatedPostgresTestUrl();
 const logger = {info(){},warn(){},error(){},debug(){}};
 const owner = `google-test-${randomUUID()}`,other = `google-other-${randomUUID()}`;
 const config = {clientId:'test-client',clientSecret:'synthetic-client-secret',encryptionKey:'test-google-encryption-key',redirectUri:'http://127.0.0.1/api/personal-agent/google/callback'};
@@ -37,7 +37,20 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     const result = await auth.connect(owner,true),state = new URL(result.url).searchParams.get('state')!;
     await auth.callback(state,'synthetic-code');return state;
   };
-  const approveDuring = async (action: { id: string; updatedAt: string }, path: string, change: () => Promise<unknown>) => {
+  const runningSource = async (clientId = owner) => {
+    const room = await store.createPersonalAgentThread(clientId, 'Review source');
+    const now = new Date().toISOString();
+    const turn = { id: randomUUID(), roomId: room.id, startedAt: now, backend: 'codex-app-server' as const, assistantName: 'Agent', updatedAt: now };
+    await store.upsertRoomAgentTurn({ ...turn, status: 'running' });
+    const lease = await store.acquireCodeAgentRoomLease(room.id, turn.id, 'review-worker', now, 60000);
+    assert.ok(lease);
+    const finish = async (status: 'complete' | 'cancelled' | 'error') => {
+      await store.upsertRoomAgentTurn({ ...turn, status });
+      await store.releaseCodeAgentRoomLease(room.id, turn.id, lease.ownerId, lease.fence);
+    };
+    return { room, turn, finish, source: { roomId: room.id, turnId: turn.id } };
+  };
+  const duringRequest = async <T>(path: string, run: () => Promise<T>, change: () => Promise<unknown>) => {
     let entered!: () => void, release!: () => void;
     const waiting = new Promise<void>(resolve => { entered = resolve; });
     const barrier = new Promise<void>(resolve => { release = resolve; });
@@ -45,7 +58,7 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
       if (new URL(request.url).pathname.endsWith(path)) { entered(); await barrier; }
       return defaultRequest(request);
     };
-    const deciding = service.decide(owner, action.id, action.updatedAt, 'approve');
+    const deciding = run();
     try {
       await Promise.race([waiting, deciding.then(() => assert.fail(`Expected a request to ${path}`))]);
       await change();
@@ -55,6 +68,8 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     }
     return deciding;
   };
+  const approveDuring = (action: { id: string; updatedAt: string }, path: string, change: () => Promise<unknown>) =>
+    duringRequest(path, () => service.decide(owner, action.id, action.updatedAt, 'approve'), change);
   before(async()=>{
     pool=createPostgresPool(url!,logger as any);store=new PostgresStore(pool,logger as any);await store.initializeSchema();
     for (const clientId of [owner,other]) {await store.createPasswordAccountForClient({clientId,accountId:clientId,now:new Date().toISOString()});await store.ensurePersonalAgentProfile(clientId);}
@@ -80,16 +95,51 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
   });
   it('records the source task and prevents a cancelled task from executing its reviewed action',async()=>{
     onRequest=defaultRequest;await connect();
-    const room=await store.createPersonalAgentThread(owner,'Source review');const turnId=randomUUID(),now=new Date().toISOString();
-    await store.upsertRoomAgentTurn({id:turnId,roomId:room.id,status:'running',startedAt:now,backend:'codex-app-server',assistantName:'Agent',updatedAt:now});
-    const proposed=await service.propose(owner,{kind:'email.send',data:{to:['recipient@example.com'],subject:'Confirmed source task',body:'Actual proposed message'}},{roomId:room.id,turnId});
-    assert.equal(proposed.action.sourceRoomId,room.id);assert.equal(proposed.action.sourceTurnId,turnId);
-    await store.upsertRoomAgentTurn({id:turnId,roomId:room.id,status:'cancelled',startedAt:now,backend:'codex-app-server',assistantName:'Agent',updatedAt:new Date().toISOString()});
+    const { source, finish } = await runningSource();
+    const proposed=await service.propose(owner,{kind:'email.send',data:{to:['recipient@example.com'],subject:'Confirmed source task',body:'Actual proposed message'}},source);
+    assert.equal(proposed.action.sourceRoomId,source.roomId);assert.equal(proposed.action.sourceTurnId,source.turnId);
+    await finish('cancelled');
     const sent=requests.filter(item=>item.url.endsWith('/messages/send')).length;
     await assert.rejects(service.decide(owner,proposed.action.id,proposed.action.updatedAt,'approve'),/Cancelled tasks cannot execute/);
     assert.equal(requests.filter(item=>item.url.endsWith('/messages/send')).length,sent);
     assert.equal((await service.decide(owner,proposed.action.id,proposed.action.updatedAt,'deny')).action.status,'denied');
   });
+
+  const reviewCounts = async () => (await pool.query(`SELECT kind, count(*) FROM personal_google_records
+    WHERE client_id=$1 AND kind IN ('action','activity') GROUP BY kind ORDER BY kind`, [owner])).rows;
+  const conflict = (error: unknown) => error instanceof PersonalGoogleError && error.status === 409;
+
+  it('cannot propose a new action for another account or another room of the same account', async () => {
+    await connect();
+    const current = await runningSource(), foreign = await runningSource(other);
+    const before = await reviewCounts();
+    const email = { kind: 'email.send', data: { to: ['a@example.com'], subject: 'Review', body: 'Private' } };
+    await assert.rejects(service.propose(owner, email, foreign.source), conflict);
+    await assert.rejects(service.propose(owner, email, { ...current.source,
+      roomId: (await store.getPersonalAgentProfile(owner))!.mainRoomId }), conflict);
+    assert.deepEqual(await reviewCounts(), before);
+  });
+
+  for (const state of ['expired', 'paused', 'cancelled', 'complete', 'error', 'superseded'] as const) {
+    it('does not publish a review when the source becomes ' + state + ' during calendar lookup', async () => {
+      await connect();
+      const { source, finish, turn } = await runningSource();
+      const before = await reviewCounts(), offset = requests.length;
+      const propose = () => service.propose(owner, { kind: 'calendar.update', data: {
+        eventId: event.id, title: 'Update', start: event.start.dateTime, end: event.end.dateTime,
+      } }, source);
+      await assert.rejects(duringRequest('/events/event-1', propose, async () => {
+        // Preparing a review must not hold the room lock over a network request.
+        await pool.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE NOWAIT', [source.roomId]);
+        if (state === 'expired') await pool.query("UPDATE code_agent_room_leases SET expires_at=now()-interval '1 second' WHERE room_id=$1", [source.roomId]);
+        else if (state === 'paused' || state === 'cancelled') await pool.query('UPDATE rooms SET personal_agent_task_control=$2 WHERE id=$1', [source.roomId, state]);
+        else if (state === 'superseded') await store.upsertRoomAgentTurn({ ...turn, status: 'running', id: randomUUID(), startedAt: new Date(Date.now() + 1000).toISOString() });
+        else await finish(state);
+      }), conflict);
+      assert.deepEqual(requests.slice(offset).map(request => request.method), ['GET']);
+      assert.deepEqual(await reviewCounts(), before);
+    });
+  }
 
   it('rejects an in-flight OAuth callback after disconnect instead of reviving the connection',async()=>{
     const result = await auth.connect(owner,true),state = new URL(result.url).searchParams.get('state')!;
@@ -175,24 +225,25 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
 
   it('rechecks expiry, connection, room, active turn and explicit resume before displaying a review', async () => {
     await connect();
-    const room = await store.createPersonalAgentThread(owner, 'Review source');
-    const now = new Date().toISOString();
-    const turn = { id: randomUUID(), roomId: room.id, status: 'complete' as const, startedAt: now,
-      backend: 'codex-app-server' as const, assistantName: 'Agent', updatedAt: now };
-    await store.upsertRoomAgentTurn(turn);
-    const propose = async (roomId = room.id) => (await service.propose(owner, {
+    const { room, turn, finish, source } = await runningSource();
+    const propose = async () => (await service.propose(owner, {
       kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Review', body: 'Private' },
-    }, { roomId, turnId: turn.id })).action;
-    const review = await propose(), expired = await propose(), executing = await propose();
-    const foreign = await propose((await store.getPersonalAgentProfile(other))!.mainRoomId);
+    }, source)).action;
+    const review = await propose(), expired = await propose(), executing = await propose(), sibling = await propose();
+    await finish('complete');
+    const original = await store.readPersonalAgentReview(owner, review.id);
+    assert.ok(original);
+    const foreign = randomUUID();
+    assert.ok(await store.savePersonalGoogleRecord({ ...original, id: foreign, data: { ...original.data, id: foreign,
+      sourceRoomId: (await store.getPersonalAgentProfile(other))!.mainRoomId } }));
     await pool.query(`UPDATE personal_google_records SET data = data || '{"expiresAt":"2000-01-01T00:00:00Z"}'::jsonb
       WHERE client_id = $1 AND kind = 'action' AND id = $2`, [owner, expired.id]);
     await store.claimPersonalGoogleAction(owner, executing.id, executing.updatedAt, 'executing');
     const pending = async () => (await store.readPersonalAgentPending(owner, { limit: 20, offset: 0 })).items.map(item => item.id);
-    assert.deepEqual(await pending(), [review.id]);
+    assert.deepEqual((await pending()).sort(), [review.id, sibling.id].sort());
     await assert.rejects(service.action(owner, expired.id), { status: 404 });
     assert.equal(await store.claimPersonalGoogleAction(owner, expired.id, expired.updatedAt, 'executing'), null);
-    await assert.rejects(service.action(owner, foreign.id), { status: 404 });
+    await assert.rejects(service.action(owner, foreign), { status: 404 });
     await pool.query("UPDATE rooms SET personal_agent_task_control = 'paused' WHERE id = $1", [room.id]);
     assert.deepEqual(await pending(), []);
     await assert.rejects(service.action(owner, review.id), { status: 404 });
@@ -201,13 +252,12 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     await store.upsertRoomAgentTurn({ ...turn, status: 'cancelled' });
     assert.deepEqual(await pending(), []);
     await pool.query('UPDATE rooms SET personal_agent_resumed_turn_id = $2 WHERE id = $1', [room.id, turn.id]);
-    assert.deepEqual(await pending(), [review.id]);
-    const sibling = await propose();
+    assert.deepEqual((await pending()).sort(), [review.id, sibling.id].sort());
     assert.equal((await service.decide(owner, sibling.id, sibling.updatedAt, 'approve')).action.status, 'succeeded');
     assert.deepEqual(await pending(), [review.id]);
     const sent = requests.length;
     // The resume marker remains on the room when a newer turn starts.
-    await store.upsertRoomAgentTurn({ ...turn, id: randomUUID(), startedAt: new Date(Date.now() + 1000).toISOString() });
+    await store.upsertRoomAgentTurn({ ...turn, id: randomUUID(), status: 'complete', startedAt: new Date(Date.now() + 1000).toISOString() });
     await assert.rejects(service.decide(owner, review.id, review.updatedAt, 'approve'), { status: 409 });
     assert.equal(requests.length, sent);
     assert.deepEqual(await pending(), []);
@@ -222,12 +272,9 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
   for (const phase of ['loading an attachment', 'reading profile', 'sending email'] as const) {
     it(`cancels while ${phase} and preserves the actual dispatch outcome`, async t => {
       await connect();
-      const room = await store.createPersonalAgentThread(owner, 'Cancel review');
-      const turnId = randomUUID(), now = new Date().toISOString();
-      await store.upsertRoomAgentTurn({ id: turnId, roomId: room.id, status: 'complete', startedAt: now,
-        backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now });
+      const { room, turn, finish, source } = await runningSource();
       const cancel = () => store.controlPersonalAgentTask(owner, room.id, 'cancel', { id: randomUUID(), clientId: owner,
-        roomId: room.id, content: '', messageType: 'text', timestamp: now });
+        roomId: room.id, content: '', messageType: 'text', timestamp: turn.startedAt });
       const withAttachment = phase === 'loading an attachment';
       if (withAttachment) {
         let reads = 0;
@@ -239,7 +286,8 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
       }
       const { action } = await service.propose(owner, { kind: 'email.send', data: {
         to: ['recipient@example.com'], subject: 'Cancelled task', body: 'Private', attachmentIds: withAttachment ? ['file'] : [],
-      } }, { roomId: room.id, turnId });
+      } }, source);
+      await finish('complete');
       const sent = () => requests.filter(request => request.url.endsWith('/messages/send')).length;
       const before = sent(), dispatched = phase === 'sending email';
       const result = withAttachment ? await service.decide(owner, action.id, action.updatedAt, 'approve')
@@ -294,6 +342,25 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     }), { status: 409 });
     assert.equal(requests.slice(before).some(request => request.method === 'POST'), false);
     assert.equal((await service.action(owner, action.id)).action.status, 'outcome_unknown');
+  });
+
+  it('saves a late send receipt after timeout recovery without sending twice', async () => {
+    await connect();
+    const { action } = await service.propose(owner, { kind: 'email.send', data: {
+      to: ['recipient@example.com'], subject: 'Late response', body: 'Private',
+    } });
+    const before = requests.length;
+    const result = await approveDuring(action, '/messages/send', async () => {
+      await pool.query(`UPDATE personal_google_records SET updated_at=now()-interval '121 seconds'
+        WHERE client_id=$1 AND kind='action' AND id=$2 AND data->>'status'='executing'`, [owner, action.id]);
+      await store.readReadyPersonalAgentRounds();
+      assert.equal((await service.action(owner, action.id)).action.status, 'outcome_unknown');
+    });
+    assert.equal(result.action.status, 'succeeded');
+    assert.equal(result.action.result, 'Gmail sent message · sent-1');
+    assert.deepEqual(await service.action(owner, action.id), result);
+    await service.decide(owner, action.id, result.action.updatedAt, 'approve');
+    assert.equal(requests.slice(before).filter(request => request.url.endsWith('/messages/send')).length, 1);
   });
 
   it('keeps the successful receipt when the local calendar cache fails', async t => {
