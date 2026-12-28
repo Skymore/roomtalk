@@ -1661,14 +1661,30 @@ test('opens source mail and memory cards from the personal chat with explicit to
     }
     await page.reload();await expect(page.getByTestId('personal-mail-tool-card')).toContainText('Source email card');
     await expect(page.getByTestId('personal-search-tool-card').getByRole('link')).toHaveCount(1);
-    await expect(page.getByText('Search completed',{exact:true})).toHaveCount(2);
-    await expect(page.getByText('Results were saved to a file.',{exact:true})).toHaveCount(2);
+    await expect(page.getByText('Results saved for 2 searches',{exact:true})).toHaveCount(1);
+    await expect(page.getByTestId('personal-search-tool-card')).toHaveCount(2);
+    const memoryLink=page.getByTestId('personal-server-tool-card');
+    await expect(memoryLink).toHaveText('View Memory');
+    const viewMemory=memoryLink.getByRole('button',{name:'View Memory',exact:true});
+    for (const [width,height] of [[320,568],[1280,800],[390,844]]) {
+      await page.setViewportSize({width,height});
+      await expect(viewMemory).toBeVisible();
+      const size=await viewMemory.evaluate(button=>({
+        hit:button.clientHeight,
+        row:button.parentElement!.clientHeight,
+        overflow:button.scrollWidth-button.clientWidth,
+      }));
+      expect(size.hit).toBeGreaterThanOrEqual(44);
+      expect(size.row).toBe(size.hit);
+      expect(size.overflow).toBeLessThanOrEqual(1);
+    }
     await expect(page.getByText('Search failed',{exact:true})).toHaveCount(0);
     await expect(page.getByText('Search did not return readable results.',{exact:true})).toHaveCount(0);
     await page.screenshot({path:'/tmp/roomtalk-openmuse-inline-cards-mobile.png',fullPage:true});
     await page.getByRole('button',{name:'Open email',exact:true}).click();await expect(page.getByRole('dialog')).toContainText('Second complete thread message');
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();await page.getByRole('button',{name:'Chat',exact:true}).click();
-    await page.getByRole('button',{name:'View Memory',exact:true}).click();await expect(page.getByTestId('personal-memory-library')).toBeVisible();await expect(page.getByTestId('personal-agent-profile-summary')).toBeVisible();
+    await viewMemory.press('Enter');
+    await expect(page.getByTestId('personal-memory-library')).toBeVisible();await expect(page.getByTestId('personal-agent-profile-summary')).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     const entry=page.getByTestId('personal-memory-entry');
     await expect(entry).toHaveCount(1);
