@@ -1,3 +1,12 @@
+import { createElement, type SVGProps } from 'react';
+import { vi } from 'vitest';
+
+// Named Iconify icons fetch missing SVGs. Their callbacks can outlive jsdom.
+vi.mock('@iconify/react', () => ({
+  Icon: ({ icon, ...props }: SVGProps<SVGSVGElement> & { icon: string }) =>
+    createElement('svg', { 'aria-hidden': true, ...props, 'data-icon': icon }),
+}));
+
 type JsdomGlobal = typeof globalThis & {
   jsdom?: {
     window: Window;
