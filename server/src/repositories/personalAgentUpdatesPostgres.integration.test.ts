@@ -29,6 +29,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
   const owner = 'updates-' + randomUUID(), other = 'other-' + randomUUID();
   const logger = new Logger('PersonalUpdatesTest');
   const signals: string[][] = [], pushes: string[] = [], sends: number[] = [];
+  let reviewWakes = 0;
   let server: Server, origin: string, roomId: string, foreignRoom: string, context: CodeAgentRoomContextService;
   let database: PostgresStore, store: CompositeRoomStore, notifications: PersonalAgentNotificationService;
   const pool = url ? createPostgresPool(url, logger) : undefined;
@@ -70,7 +71,7 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     });
     const app = express();
     app.use(express.json());
-    registerPersonalAgentRoutes(app, { store, logger, tasks, google, notifications,
+    registerPersonalAgentRoutes(app, { store, logger, tasks, google, notifications, reviewDecided: async () => { reviewWakes++; },
       files: new PersonalAgentFileService(store, {} as MediaObjectStorage, logger),
       getClientId: req => req.header('x-client-auth-token') || null, authorizeClientRequest: async () => true });
     registerPersonalAgentContextRoutes(app, { store, logger, roomContext: context });
@@ -309,6 +310,45 @@ describe('personal agent updates across devices', { skip: !url }, () => {
     assert.deepEqual(signals, [[owner], [owner]]);
     assert.equal((await store.readPersonalAgentReview(owner, action.id))?.data.status, 'succeeded');
     assert.deepEqual(pushes, []);
+  });
+
+  it('returns page and tool proposals and wakes each decided task even without activity storage', async t => {
+    const room = await store.createPersonalAgentThread(owner, 'Prepare a report'), turnId = randomUUID();
+    await store.upsertRoomAgentTurn({ id: turnId, roomId: room.id, status: 'running', startedAt: now,
+      backend: 'codex-app-server', assistantName: 'Agent', updatedAt: now });
+    assert.ok(await store.acquireCodeAgentRoomLease(room.id, turnId, owner, now, 60000));
+    const token = context.issueTurnToken({ clientId: owner, roomId: room.id, turnId, mode: 'fullAccess' });
+    const save = database.savePersonalGoogleRecord.bind(database);
+    const attempted: unknown[] = [];
+    t.mock.method(database, 'savePersonalGoogleRecord', async (...args: Parameters<typeof save>) => {
+      if (args[0].kind === 'activity') {
+        attempted.push(args[0].data.status);
+        throw Error('Timeline unavailable');
+      }
+      return save(...args);
+    });
+    const before = (await database.readPersonalGoogleRecords(owner, 'action')).length, wakes = reviewWakes;
+    const email = { kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Report', body: 'Private content' } };
+    const page = await request('actions', owner, email);
+    const tool = await fetch(origin + '/api/code-agent/room-context/personal-google', {
+      method: 'PATCH', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'propose', data: email }),
+    });
+    assert.deepEqual([page.status, tool.status], [201, 200]);
+    assert.equal((await database.readPersonalGoogleRecords(owner, 'action')).length, before + 2);
+    assert.deepEqual(signals.splice(0), [[owner], [owner]]);
+    for (const [response, decision, status] of [[page, 'approve', 'succeeded'], [tool, 'deny', 'denied']] as const) {
+      const { action } = await response.json() as { action: { id: string; updatedAt: string } };
+      const decide = () => request('actions/' + action.id + '/decide', owner, { decision, expectedUpdatedAt: action.updatedAt });
+      const result = await decide();
+      assert.equal(result.status, 200);
+      assert.equal((await result.json() as { action: { status: string } }).action.status, status);
+      assert.equal((await decide()).status, 409);
+    }
+    assert.equal(reviewWakes, wakes + 2);
+    assert.deepEqual(attempted, ['awaiting_review', 'awaiting_review', 'executing', 'succeeded', 'denied']);
+    assert.deepEqual(signals, [[owner], [owner], [owner]]);
+    assert.deepEqual(sends, [1]);
   });
 
   it('preserves committed writes when the realtime signal fails', async () => {

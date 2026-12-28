@@ -325,6 +325,30 @@ describe('Personal Agent pending items', () => {
     expect(bell.nextElementSibling).toBeNull();
   });
 
+  it('returns to the remaining inbox item after another device completes an open review',async()=>{
+    const pending=action();
+    api.readPersonalAgentPending.mockResolvedValue(list(review,input));
+    api.readPersonalAgentAction.mockResolvedValueOnce({action:pending})
+      .mockResolvedValue({action:{...pending,status:'succeeded',result:'Saved elsewhere'}});
+    api.personalGoogleRequest.mockRejectedValue(Object.assign(new Error('Stale approval'),{status:409}));
+    const {bell,onChange}=mount();
+    fireEvent.click(bell);
+    const trigger=(await screen.findByText(review.title)).closest('button')!;
+    trigger.focus();
+    fireEvent.click(trigger);
+    const approve=await screen.findByRole('button',{name:'personalGoogleConfirm'});
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    approve.focus();
+    fireEvent.click(approve);
+    await screen.findByText('Saved elsewhere');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.personalGoogleRequest).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!,{key:'Escape',code:'Escape'});
+    await waitFor(()=>expect(document.activeElement===screen.getByText(input.title).closest('button')).toBe(true));
+  });
+
   it('uses the latest action after returning to the page and never revives an expired approval',async()=>{
     api.readPersonalAgentPending.mockResolvedValue(list(review));
     let resolve!: (value: {action: PersonalGoogleAction}) => void;
@@ -359,7 +383,7 @@ describe('Personal Agent pending items', () => {
     const pending = action();
     api.personalGoogleRequest.mockResolvedValueOnce({actions:[pending]}).mockResolvedValueOnce({activity:[]});
     api.readPersonalAgentAction.mockResolvedValue({action:{...pending,status:'denied',data:{title:'Receipt only'}}});
-    render(<PersonalAgentGoogleActivity clientId="owner" showError={vi.fn()}/>);
+    render(<PersonalAgentGoogleActivity clientId="owner"/>);
     fireEvent.click(await screen.findByText(pending.title));
     await screen.findByText('personalGoogleAction_denied');
     expect(api.readPersonalAgentAction).toHaveBeenCalledWith('owner',pending.id);

@@ -41,18 +41,37 @@ export const PersonalAgentGoogleReview: React.FC<ReviewProps> = props =>
 function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: ReviewProps) {
   const {t} = useTranslation();
   const id = actionId ?? initial.id;
-  const [action,setAction] = React.useState(initial),[busy,setBusy] = React.useState(false),[error,setError] = React.useState('');
+  const [action,setAction] = React.useState(initial),[error,setError] = React.useState('');
+  const [busy,setBusy] = React.useState<'approve'|'deny'|'edit'>();
   const [readError,setReadError] = React.useState('');
   const [checking,setChecking] = React.useState(false);
   const [attachmentNames,setAttachmentNames] = React.useState(new Map<string,string>());
   const loadedAttachment = React.useCallback(({id,name}:PersonalAgentFile) => {
     setAttachmentNames(previous=>new Map(previous).set(id,name));
   }, []);
+  const dialog = React.useRef<HTMLElement>(null);
+  const title = React.useRef<HTMLElement>(null);
+  const account = React.useRef<HTMLParagraphElement>(null);
+  const pending = action?.status === 'awaiting_review';
+  const message = pending && !busy && error ? error : action?.error;
+  React.useLayoutEffect(() => {
+    // Show a new receipt or revised proposal even after reading a long email.
+    const body = account.current?.parentElement;
+    if (body) body.scrollTop = 0;
+  }, [action?.status,action?.updatedAt,message]);
+  React.useLayoutEffect(() => {
+    // A disabled or replaced decision button can leave keyboard focus on the page.
+    if (dialog.current && !dialog.current.contains(document.activeElement)) {
+      title.current?.focus({preventScroll:true});
+    }
+  }, [action?.status,busy,checking,readError]);
   const version = React.useRef(0);
+  const reading = React.useRef(false);
   const deciding = React.useRef(false);
   const load = React.useCallback(async (foreground = false) => {
     if (deciding.current || document.hidden) return;
     const request = ++version.current;
+    reading.current = true;
     setReadError('');
     if (foreground) setChecking(true);
     try {
@@ -69,15 +88,18 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
       setAction(undefined);
       setReadError([401,403,404].includes((failure as {status:number}).status) ? 'personalPendingUnavailable' : 'personalPendingLoadFailed');
     } finally {
-      if (version.current === request) setChecking(false);
+      if (version.current === request) {
+        reading.current = false;
+        setChecking(false);
+      }
     }
   }, [id,clientId]);
-  const terminal = !!action && !['awaiting_review','executing'].includes(action.status);
+  const terminal = !!action && !['awaiting_review','executing','outcome_unknown'].includes(action.status);
   React.useEffect(() => {
     if (terminal) return;
     if (actionId) void load();
     const refresh = () => load(true);
-    const timer = window.setInterval(() => void load(),15000);
+    const timer = window.setInterval(() => { if (!reading.current) void load(); },15000);
     const unsubscribe = subscribePersonalAgentUpdates(clientId, refresh);
     return () => {
       version.current += 1;
@@ -90,14 +112,16 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
     const expire = () => {
       if (deciding.current) return;
       version.current += 1;
+      reading.current = false;
+      setChecking(false);
       setAction(undefined);
       setReadError('personalPendingUnavailable');
     };
     const timer = window.setTimeout(expire, Date.parse(action.expiresAt) - Date.now());
     return () => window.clearTimeout(timer);
   }, [action?.expiresAt,action?.status]);
-  if (!action) return <Modal isOpen onClose={onClose} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none">
-    <ModalHeader>{t('personalPendingReview')}</ModalHeader>
+  if (!action) return <Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none">
+    <ModalHeader ref={title} tabIndex={-1} className="pr-12 text-base">{t('personalPendingReview')}</ModalHeader>
     <ModalBody className="pb-6">{readError ? <>
       <p role="alert" className="text-sm text-danger">{t(readError)}</p>
       <Button className="min-h-11 rounded-lg" onPress={()=>void load()}>{t('retry')}</Button>
@@ -109,29 +133,35 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
   const decide = async (decision:'approve'|'deny',edit = false) => {
     if (deciding.current || checking || (decision === 'approve' && !ready)) return;
     deciding.current = true;
-    version.current += 1;
-    setBusy(true);setError('');
+    const attempt = ++version.current;
+    reading.current = false;
+    setBusy(edit ? 'edit' : decision);setError('');
     try {
       const result = await personalGoogleRequest<{action:PersonalGoogleAction}>(clientId,`/actions/${encodeURIComponent(action.id)}/decide`,'POST',{expectedUpdatedAt:action.updatedAt,decision});
+      if (version.current !== attempt) return;
       setAction(result.action);onDone();
       if (edit && result.action.status === 'denied') onEdit?.(action);
     } catch(error) {
-      setError(error instanceof Error ? error.message : String(error));
+      if (version.current !== attempt) return;
+      setError((error as {status?:number}).status === 409 ? t('personalGoogleReviewChanged') : error instanceof Error ? error.message : String(error));
       deciding.current = false;
-      await load();
-    } finally {deciding.current = false;setBusy(false);}
+      await load(true);
+    } finally {deciding.current = false;setBusy(undefined);}
   };
-  const pending = action.status === 'awaiting_review', data = action.data;
+  const data = action.data;
   const deleting = action.kind === 'calendar.delete';
   const labels: [string, unknown][] = deleting
     ? action.target ? [] : [['personalGoogleTitle',data.title]]
     : action.kind === 'email.send'
     ? [['personalGoogleTo',data.to],['personalGoogleCc',data.cc],['personalGoogleBcc',data.bcc],['personalGoogleSubject',data.subject],['personalGoogleMessage',data.body]]
     : [['personalGoogleTitle',data.title],['personalGoogleStart',data.start],['personalGoogleEnd',data.end],['personalGoogleTimeZone',data.timeZone],['personalGoogleLocation',data.location],['personalGoogleDescriptionField',data.description],['personalGoogleAttendees',data.attendees]];
-  return <Modal isOpen onClose={onClose} scrollBehavior="inside" size="2xl"><ModalContent className="personal-agent-theme rounded-xl shadow-none">
-    <ModalHeader className="pr-12 [overflow-wrap:anywhere]">{pending ? t(deleting ? 'personalGoogleDeleteEvent' : 'personalGoogleLastLook') : action.title}</ModalHeader>
+  return <Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="2xl"><ModalContent className="personal-agent-theme max-h-[90dvh] rounded-xl shadow-none">
+    <ModalHeader ref={title} tabIndex={-1} aria-live="polite" className="pr-12 text-base [overflow-wrap:anywhere]">{pending ? t(deleting ? 'personalGoogleDeleteEvent' : 'personalGoogleLastLook') : t(`personalGoogleAction_${action.status}`)}</ModalHeader>
     <ModalBody className="gap-3 text-sm [overflow-wrap:anywhere]">
-      <p>{t('personalGoogleAccount')}: {action.account}</p>
+      <p ref={account}>{t('personalGoogleAccount')}: {action.account}</p>
+      {action.result && <p className="whitespace-pre-wrap" role="status">{action.result}</p>}
+      {message && <p className="whitespace-pre-wrap text-danger" role="alert">{message}</p>}
+      {!pending && <h3 className="font-medium">{action.title}</h3>}
       {labels.length > 0 && <dl className="divide-y divide-divider border-y border-divider">{labels.map(([label,value])=>{
         const text = Array.isArray(value) ? value.join(', ') : String(value ?? '');
         // An empty value on an update can mean that an existing field is being cleared.
@@ -153,14 +183,11 @@ function ReviewDetail({clientId,action:initial,actionId,onClose,onDone,onEdit}: 
         <p>{action.target.start} — {action.target.end}</p>
         {action.target.timeZone && <p>{action.target.timeZone}</p>}
       </section>}
-      {action.result && <p className="text-sm" role="status">{action.result}</p>}
-      {(error || action.error) && <p className="whitespace-pre-wrap text-sm text-danger" role="alert">{error || action.error}</p>}
-      {!pending && <p className="text-sm text-default-500">{t(`personalGoogleAction_${action.status}`)}</p>}
     </ModalBody>
-    <ModalFooter className="flex-wrap [&_button]:min-h-11 [&_button]:rounded-lg">{pending ? <>
-      {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
-      <Button variant="light" isDisabled={busy || checking} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
-      <Button color={deleting ? 'danger' : 'secondary'} isDisabled={checking || !ready} isLoading={busy} onPress={()=>void decide('approve')}>
+    <ModalFooter className="flex-wrap [&_button]:min-h-11 [&_button]:min-w-16 [&_button]:rounded-lg">{pending ? <>
+      {onEdit && action.kind !== 'calendar.delete' && <Button variant="light" isDisabled={!!busy || checking} isLoading={busy==='edit'} onPress={()=>void decide('deny',true)}>{t('edit')}</Button>}
+      <Button variant="light" isDisabled={!!busy || checking} isLoading={busy==='deny'} onPress={()=>void decide('deny')}>{t('personalGoogleDecline')}</Button>
+      <Button color={deleting ? 'danger' : 'secondary'} isDisabled={!!busy || checking || !ready} isLoading={busy==='approve'} onPress={()=>void decide('approve')}>
         {t(deleting ? 'confirmDelete' : action.kind === 'email.send' ? 'personalGoogleSend' : 'personalGoogleConfirm')}
       </Button>
     </> : <Button onPress={onClose}>{t('close')}</Button>}</ModalFooter>

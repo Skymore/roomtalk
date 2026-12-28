@@ -17,19 +17,19 @@ it.each([
   ['waiting_review','personalGoogleNeedsReview','personalTaskReviewRequested'],
 ] as const)('describes a %s task once and opens the matching room', (status, label, duplicate) => {
   const onTask = vi.fn();
-  render(<PersonalAgentActivity clientId="owner" rooms={[{...room,personalAgentTaskStatus:status}]} onTask={onTask} showError={vi.fn()}/>);
+  render(<PersonalAgentActivity clientId="owner" rooms={[{...room,personalAgentTaskStatus:status}]} onTask={onTask}/>);
   expect(screen.queryByText(duplicate)).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'personalTaskOpen',description:label}));
   expect(onTask).toHaveBeenCalledWith(room.id);
 });
 
 it('distinguishes an empty filter from a workspace without tasks', () => {
-  const view = render(<PersonalAgentActivity clientId="owner" rooms={[room]} onTask={vi.fn()} showError={vi.fn()}/>);
+  const view = render(<PersonalAgentActivity clientId="owner" rooms={[room]} onTask={vi.fn()}/>);
   fireEvent.click(screen.getByRole('button',{name:'personalTaskFilter_finished'}));
   expect(screen.getByRole('button',{name:'personalTaskFilter_finished',pressed:true})).toBeTruthy();
   expect(screen.getByText('personalTaskFilterEmpty')).toBeTruthy();
   expect(screen.queryByTestId('personal-activity-room')).toBeNull();
-  view.rerender(<PersonalAgentActivity clientId="owner" rooms={[]} onTask={vi.fn()} showError={vi.fn()}/>);
+  view.rerender(<PersonalAgentActivity clientId="owner" rooms={[]} onTask={vi.fn()}/>);
   expect(screen.getByText('personalTaskActivityEmpty')).toBeTruthy();
   expect(screen.queryByText('personalTaskActivityEmptyHint')).toBeNull();
 });

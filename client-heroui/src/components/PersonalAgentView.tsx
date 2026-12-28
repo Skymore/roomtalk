@@ -290,7 +290,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           onRefresh={()=>{setInboxRevision(revision=>revision+1);void refresh();}}
           showSuccess={showSuccess} showError={showError} /></>}
 
-        {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} onTask={setTaskId} showError={showError}/>}
+        {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} onTask={setTaskId}/>}
 
         {tab === 'memory' && <section className="space-y-5">
           <div id="personal-personality-memory" className="space-y-5">

@@ -2,6 +2,7 @@
 // Original MIT notice is retained in personalAgentGoogleTypes.ts.
 import { randomUUID } from 'node:crypto';
 import { z } from 'openmuse-zod';
+import { Logger } from '../logger';
 import { RoomStore } from '../repositories/store';
 import { PersonalAgentFileService } from './personalAgentFiles';
 import { PersonalAgentGoogleAuth, PersonalGoogleError } from './personalAgentGoogleAuth';
@@ -18,7 +19,8 @@ class GoogleWriteBlocked extends PersonalGoogleError {
 
 export class PersonalAgentGoogleService {
   constructor(private readonly store: RoomStore, readonly auth: PersonalAgentGoogleAuth,
-    private readonly files: PersonalAgentFileService, private readonly fetcher = fetch) {}
+    private readonly files: PersonalAgentFileService, private readonly fetcher = fetch,
+    private readonly logger: Pick<Logger, 'warn'> = new Logger('PersonalAgentGoogle')) {}
   private async connection(clientId: string) {
     const tokens = await this.auth.tokens(clientId);
     if (!tokens) throw new PersonalGoogleError('Google is disconnected',409);
@@ -134,7 +136,12 @@ export class PersonalAgentGoogleService {
   }
   private async record(clientId:string,action:PersonalGoogleAction,detail:string){
     const id=randomUUID();
-    await this.put(clientId,'activity',id,{id,actionId:action.id,title:action.title,detail,date:new Date().toISOString(),status:action.status});
+    // The action is already committed. A missing timeline entry must not invite a retry.
+    try {
+      await this.put(clientId,'activity',id,{id,actionId:action.id,title:action.title,detail,date:new Date().toISOString(),status:action.status});
+    } catch {
+      this.logger.warn('Personal Google activity could not be saved', { actionId: action.id, status: action.status });
+    }
   }
   async actions(clientId: string) {
     const actions = await this.records(clientId,'action');

@@ -69,23 +69,22 @@ export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;onOpen:(
     <ChevronRight size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-default-500"/>
   </button>;
 };
-export const PersonalAgentActivity:React.FC<{clientId:string;rooms:Room[];onTask:(id:string)=>void;showError:(message:string)=>void}>=({clientId,rooms,onTask,showError})=>{
+export const PersonalAgentActivity:React.FC<{clientId:string;rooms:Room[];onTask:(id:string)=>void}>=({clientId,rooms,onTask})=>{
   const {t}=useTranslation(),[filter,setFilter]=React.useState<'all'|'active'|'finished'>('all');
   const tasks=rooms.filter(room=>room.personalAgentTaskKind || room.personalAgentGoalId);
   const visible=tasks.filter(room=>filter==='all' || (filter==='active'?active(room):!active(room)))
     .sort((a,b)=>(b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
   return <section>
-    <div className="flex flex-wrap gap-x-4 border-b border-divider">
+    {tasks.length>0 && <div className="flex flex-wrap gap-x-4 border-b border-divider">
       {(['all','active','finished'] as const).map(value=><button key={value} type="button" aria-pressed={filter===value}
         onClick={()=>setFilter(value)} className="min-h-11 border-b-2 border-transparent px-1 text-sm text-default-600 hover:text-foreground aria-pressed:border-secondary aria-pressed:font-semibold aria-pressed:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary">
         {t(`personalTaskFilter_${value}`)}
       </button>)}
-    </div>
-    <div className="divide-y divide-divider">
+    </div>}
+    {tasks.length===0 ? <p className="hidden py-4 text-sm text-default-500 only:block">{t('personalTaskActivityEmpty')}</p> : <div className="divide-y divide-divider">
       {visible.map(room=><PersonalAgentTaskCard key={room.id} room={room} onOpen={()=>onTask(room.id)}/>)}
-      {!visible.length && <p className="py-4 text-sm text-default-500">{t(tasks.length?'personalTaskFilterEmpty':'personalTaskActivityEmpty')}</p>}
-    </div>
-    <h3 className="mb-2 mt-5 text-base font-semibold">{t('personalTaskReviewsReceipts')}</h3>
-    <PersonalAgentGoogleActivity clientId={clientId} showError={showError}/>
+      {!visible.length && <p className="py-4 text-sm text-default-500">{t('personalTaskFilterEmpty')}</p>}
+    </div>}
+    <PersonalAgentGoogleActivity key={clientId} clientId={clientId}/>
   </section>;
 };

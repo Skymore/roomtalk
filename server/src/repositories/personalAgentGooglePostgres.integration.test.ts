@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { before,after,describe,it } from 'node:test';
+import { before,after,describe,it,type TestContext } from 'node:test';
 import { createPostgresPool } from './postgresPool';
 import { PostgresStore,PostgresPool } from './postgresStore';
 import { PersonalAgentGoogleAuth, PersonalGoogleError } from '../services/personalAgentGoogleAuth';
@@ -262,6 +262,71 @@ describe('personal Google durable account and review flows',{skip:!url},()=>{
     assert.ok(timeline.some(item=>item.detail==='Gmail sent message · sent-1'));
     assert.deepEqual((await service.activity(other)).activity,[]);
   });
+
+  const email = { kind: 'email.send', data: { to: ['recipient@example.com'], subject: 'Private title', body: 'Private body' } };
+  const rejectWrite = async (t: TestContext, kind: 'action' | 'activity', status: string) => {
+    await connect();
+    // Only this file's schema is affected. Fail the real INSERT or UPDATE, not the provider.
+    await pool.query(`ALTER TABLE personal_google_records ADD CONSTRAINT reject_write
+      CHECK (kind <> '${kind}' OR data->>'status' <> '${status}') NOT VALID`);
+    t.after(async () => {
+      onRequest = defaultRequest;
+      await pool.query('ALTER TABLE personal_google_records DROP CONSTRAINT reject_write');
+    });
+    const warn = t.mock.fn();
+    const google = new PersonalAgentGoogleService(store as any, auth, files, fetcher, { warn });
+    const offset = requests.length;
+    return { google, warn, sends: () => requests.slice(offset).filter(req => req.url.endsWith('/messages/send')).length };
+  };
+  for (const status of ['awaiting_review', 'denied', 'executing', 'succeeded', 'failed', 'outcome_unknown']) {
+    it('preserves the decision when writing activity fails at ' + status, async t => {
+      const { google, warn, sends } = await rejectWrite(t, 'activity', status);
+      const { action } = await google.propose(owner, email);
+      if (status === 'failed' || status === 'outcome_unknown') onRequest = async request => {
+        if (!request.url.endsWith('/messages/send')) return defaultRequest(request);
+        if (status === 'outcome_unknown') throw Error('Lost response');
+        return Response.json({ error: { message: 'Delivery refused' } }, { status: 403 });
+      };
+      const decision = status === 'denied' ? 'deny' : 'approve';
+      const result = await google.decide(owner, action.id, action.updatedAt, decision);
+      const expected = status === 'awaiting_review' || status === 'executing' ? 'succeeded' : status;
+      assert.equal(result.action.status, expected);
+      if (expected === 'succeeded') assert.equal(result.action.result, 'Gmail sent message · sent-1');
+      if (expected === 'failed') assert.match(result.action.error!, /Delivery refused/);
+      if (expected === 'outcome_unknown') assert.match(result.action.error!, /Check Google/);
+      assert.deepEqual(await service.action(owner, action.id), result);
+      await assert.rejects(google.decide(owner, action.id, action.updatedAt, decision), conflict);
+      assert.deepEqual(await google.decide(owner, action.id, result.action.updatedAt, decision), result);
+      assert.equal(sends(), status === 'denied' ? 0 : 1);
+      assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+        ['Personal Google activity could not be saved', { actionId: action.id, status }],
+      ]);
+      const timeline = (await google.activity(owner)).activity.filter(item => item.actionId === action.id);
+      assert.equal(timeline.length, status === 'denied' ? 1 : 2);
+      assert.ok(!timeline.some(item => item.status === status));
+    });
+  }
+  for (const status of ['awaiting_review', 'executing', 'succeeded']) {
+    it('still reports an actual action write failure at ' + status, async t => {
+      const { google, warn, sends } = await rejectWrite(t, 'action', status);
+      if (status === 'awaiting_review') {
+        const before = await reviewCounts();
+        await assert.rejects(google.propose(owner, email), { code: '23514' });
+        assert.deepEqual(await reviewCounts(), before);
+      } else {
+        const { action } = await google.propose(owner, email);
+        await assert.rejects(google.decide(owner, action.id, action.updatedAt, 'approve'), { code: '23514' });
+        const current = await service.action(owner, action.id);
+        assert.equal(current.action.status, status === 'executing' ? 'awaiting_review' : 'executing');
+        if (status === 'succeeded') {
+          await assert.rejects(google.decide(owner, action.id, action.updatedAt, 'approve'), conflict);
+          assert.deepEqual(await google.decide(owner, action.id, current.action.updatedAt, 'approve'), current);
+        }
+      }
+      assert.equal(sends(), status === 'succeeded' ? 1 : 0);
+      assert.equal(warn.mock.callCount(), 0);
+    });
+  }
   it('refuses a changed calendar version before dispatching the write and preserves unknown outcomes',async()=>{
     const proposed = await service.propose(owner,{kind:'calendar.update',data:{eventId:event.id,calendarId:'primary',title:'Update',start:'2026-10-10T09:00:00-07:00',end:'2026-10-10T10:00:00-07:00'}});
     assert.equal(proposed.action.targetVersion,event.etag);

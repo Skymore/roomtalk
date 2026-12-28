@@ -1805,6 +1805,70 @@ test('reviews a standalone email from Updates without an implicit decision', asy
   await expect(item).toHaveCount(0);
 });
 
+test('recovers a late Google receipt after a conflicting decision and a timeline outage', async ({page,request}) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({width:320,height:568});
+  const headers = await signInToPersonalAgent(page);
+  const clientId = headers['X-Client-Id'];
+  const {id,title} = await seedReview(clientId);
+  const endpoint = `${serverURL}/api/personal-agent/actions/${id}`;
+  const read = async () => (await (await request.get(endpoint, {headers})).json()).action;
+  const before = await read();
+  let offline = true;
+  await page.route('**/api/personal-agent/activity', route => offline
+    ? route.fulfill({status:503,json:{error:'offline'}})
+    : route.continue());
+  const decisions: string[] = [];
+  page.on('request',req => {
+    if (req.url().endsWith('/actions/' + id + '/decide')) decisions.push(req.postDataJSON().decision);
+  });
+  await page.getByRole('button',{name:'Activity',exact:true}).click();
+  await expect(page.getByText('Can’t update the timeline right now.')).toBeVisible();
+  const needsReview = page.getByRole('button',{name:/^Needs review/});
+  await expect(needsReview).toContainText('1');
+  await needsReview.click();
+  await page.getByRole('button').filter({hasText:title}).press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Private lunch details')).toBeVisible();
+  const {pool,store} = openReviewStore();
+  const receipt = 'Gmail sent message · ' + 'W'.repeat(155);
+  try {
+    // Advance the synthetic second device without calling Google or sending a message.
+    const claim = await store.claimPersonalGoogleAction(clientId,id,before.updatedAt,'executing');
+    expect(claim).toBeTruthy();
+    const uncertain = await store.savePersonalGoogleRecord({...claim,data:{...claim.data,
+      status:'outcome_unknown',error:'Synthetic timeout'}},claim.updatedAt);
+    expect(uncertain).toBeTruthy();
+    const conflict = page.waitForResponse(response => response.url().endsWith('/actions/' + id + '/decide'));
+    await dialog.getByRole('button',{name:'Decline',exact:true}).click();
+    expect((await conflict).status()).toBe(409);
+    await expect(dialog.getByText('Synthetic timeout',{exact:true})).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'Send email'})).toHaveCount(0);
+    expect(await store.savePersonalGoogleRecord({...claim,data:{...claim.data,status:'succeeded',result:receipt}},
+      uncertain.updatedAt)).toBeTruthy();
+    offline = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(dialog.getByText(receipt,{exact:true})).toBeVisible({timeout:5000});
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    for (const [width,height] of [[320,568],[390,844],[1280,800]]) {
+      await page.setViewportSize({width,height});
+      await expect(dialog.getByText('test@example.com',{exact:false})).toBeVisible();
+      await expect(dialog.getByText('review@example.com',{exact:true})).toBeVisible();
+      expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(needsReview).toBeFocused();
+    await expect(needsReview).not.toContainText('1');
+    await expect(page.getByText('Nothing to review',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'All activity',exact:true}).click();
+    await expect(page.getByRole('button').filter({hasText:title})).toContainText('Completed');
+    await expect(page.getByText('Can’t update the timeline right now.')).toHaveCount(0);
+    expect(decisions).toEqual(['deny']);
+    expect((await read()).status).toBe('succeeded');
+  } finally { await pool.end(); }
+});
+
 test('retries a manual plan with the full goal title after a service error on mobile', async ({page,request}) => {
   await page.setViewportSize({width:320,height:568});
   const headers = await signInToPersonalAgent(page);
