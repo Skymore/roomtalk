@@ -148,7 +148,7 @@ test('persists fake AI, image messages, and shared room joins in PostgreSQL mode
     const joinPage = await joinContext.newPage();
     await joinPage.goto(`/?room=${room.id}`);
     await expect(joinPage.getByText('Join Room?')).toBeVisible();
-    await expect(joinPage.getByText(`Would you like to join the room "${room.name}"?`)).toBeVisible();
+    await expect(joinPage.getByRole('dialog').getByText(room.name, { exact: true })).toBeVisible();
     await joinPage.getByRole('button', { name: 'Join' }).click();
     await expectChatRoom(joinPage, room.name);
     await expectMessage(joinPage, responseText).toBeVisible();

@@ -37,8 +37,8 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
     id: randomUUID(), clientId: owner, title, prompt: `Prepare ${title}`, schedule: 'manual', time: '09:00', timezone: 'UTC',
     enabled: true, createdAt: now, updatedAt: now, ...changes,
   });
-  const proposal = (sourceId: string, sourceKind = 'goal') => ideas.propose(owner, {
-    sourceId, sourceKind, title: 'Useful next step', reason: 'Based on the saved source', prompt: 'Prepare a practical plan',
+  const proposal = (sourceId: string, sourceKind = 'goal', title = 'Useful next step') => ideas.propose(owner, {
+    sourceId, sourceKind, title, reason: 'Based on the saved source', prompt: 'Prepare a practical plan',
     source: { title: 'Fabricated source', excerpt: 'Fabricated evidence' }, clientId: other,
   });
 
@@ -58,7 +58,7 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
   });
 
   it('concurrent acceptance creates one full-access task with the edited instructions', async () => {
-    const saved = await goal('Accepted plan'); const idea = (await proposal(saved.id)).idea;
+    const saved = await goal('Accepted plan'); const idea = (await proposal(saved.id, 'goal', '计划'.repeat(600))).idea;
     const [a, b] = await Promise.all([scheduler.acceptIdea(owner, idea.id, 'My edited instructions', idea.updatedAt),
       scheduler.acceptIdea(owner, idea.id, 'Another edit', idea.updatedAt)]);
     assert.equal(a.room.id, b.room.id); assert.equal(a.idea.prompt, b.idea.prompt);
@@ -78,7 +78,7 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
   });
 
   it('rejects obsolete sources and permits a new version without resurrecting a dismissed version', async () => {
-    const saved = await goal('Versioned'); const original = (await proposal(saved.id)).idea;
+    const saved = await goal('Versioned'); const original = (await proposal(saved.id, 'goal', '旧'.repeat(161))).idea;
     const updated = await store.savePersonalAgentGoal({ ...saved, prompt: 'A newly confirmed goal' }, saved.updatedAt);
     await assert.rejects(scheduler.acceptIdea(owner, original.id, 'Old plan', original.updatedAt));
     const fresh = (await ideas.refresh(owner)).ideas.find(item => item.source.id === saved.id)!;
@@ -160,8 +160,35 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
     assert.equal(accepted.idea.status, 'accepted');
   });
 
+  const prefix = '列'.repeat(158);
+  for (const [title, expected] of [
+    [prefix + '🚆', prefix + '🚆'],
+    [prefix + '🚆站', prefix + '…'],
+    ['行'.repeat(1200), '行'.repeat(159) + '…'],
+  ]) {
+    it(`keeps the original ${title.length}-unit suggestion and uses one editable name for the goal and task`, async () => {
+      const saved = await goal('Rail itinerary');
+      const { idea } = await proposal(saved.id, 'goal', title);
+      const instructions = '只查周六上午的车次。'.repeat(100);
+      const { room, idea: accepted } = await scheduler.acceptIdea(owner, idea.id, instructions, idea.updatedAt);
+      assert.equal(accepted.title, title);
+      assert.equal(accepted.prompt, instructions);
+      assert.equal(room.name, expected);
+      const created = (await store.readPersonalAgentGoals(owner)).find(item => item.id === room.personalAgentGoalId)!;
+      assert.equal(created.title, expected);
+      assert.equal(created.prompt, idea.reason);
+      assert.equal((await store.readPersonalAgentTask(owner, room.id))?.prompt, instructions);
+      assert.deepEqual((await store.readMessagesByRoom(room.id)).map(message => message.content), [instructions]);
+    });
+  }
+
+  it('still rejects a proposal exceeding the original title limit', async () => {
+    const saved = await goal('Overlong proposal');
+    await assert.rejects(proposal(saved.id, 'goal', '行'.repeat(1201)), /Invalid title/);
+  });
+
   it('rolls back queue admission and leaves the suggestion retryable when message persistence fails', async () => {
-    const saved = await goal('Atomic queue'); const idea = (await proposal(saved.id)).idea;
+    const saved = await goal('Atomic queue'); const idea = (await proposal(saved.id, 'goal', '重'.repeat(161))).idea;
     // Trigger only this fixture's queue insert, leaving concurrent tests untouched.
     const functionName = `ideas_fail_${randomUUID().replace(/-/g, '')}`;
     await pool.query(`CREATE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -172,6 +199,7 @@ describe('personal suggestions PostgreSQL transactions', { skip: !databaseUrl },
       await assert.rejects(scheduler.acceptIdea(owner, idea.id, 'Fail this insert', idea.updatedAt), /fixture insert failed/);
       assert.equal((await store.readPersonalAgentRooms(owner)).length, before);
       assert.equal((await ideas.list(owner, { id: idea.id })).ideas[0].status, 'new');
+      assert.equal((await store.readPersonalAgentGoals(owner)).some(item => item.id === `idea-goal-${idea.id}`), false);
       assert.equal((await store.readPersonalAgentGoals(owner)).find(item => item.id === saved.id)!.lastRunRoomId, undefined);
     } finally {
       await pool.query(`DROP TRIGGER ${functionName} ON room_messages`); await pool.query(`DROP FUNCTION ${functionName}()`);

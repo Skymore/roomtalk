@@ -498,3 +498,16 @@
 - 标题与寻找入口同排，自动目标使用当前界面语言，省去重复标题和模板原因，原始任务指令及自写建议不变。来源、时间和编辑区分组。使用[可展开按钮](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)，键盘编辑时焦点进入输入框。保留修改后可以核对文字，查看任务按钮[名称包含可见文字](https://www.w3.org/WAI/WCAG22/Understanding/label-in-name.html)并能辨认哪项任务。五语、长标题和 320、390、1280 像素下检查键盘、触屏与鼠标，不发送真实外部请求。
 - 第一版对照中，前 50 条全被忽略时，用户看到一片空白和孤立的“加载更多”。打开建议时，若已读范围里没有任何可显示的建议或任务，继续按页读取到出现内容、没有下一页或读取失败为止。已有内容的列表保留手动翻页。离开建议页不预取，失败保留重试。页面中已有任务或本地稿时省去多余空状态。
 - 复核聊天页的请求记录，尚未打开建议时，前面新增两条记录也触发了第二页读取。未打开建议时只接收已有的主页快照。移动侧聊用例两次截图已完成，退出时拦截的主页读取因页面关闭而报错。依照 [Playwright 路由清理](https://playwright.dev/docs/api/class-page#page-unroute-all)，让在途处理结束后再关闭上下文，保留失败报告，重复回放小屏和正常高度。
+
+### PA-06 与 PA-07 从长标题建议开始任务
+
+- 在隔离数据库中，由记忆或目标提出的手写建议可以保存 1200 个 [UTF-16 码元](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/length)。用目标复现，160 可以开始，161 和 1200 的建议点开始时才返回目标名称超长，任务与唤醒数均为零。用户在建议里只能改指令，无法改标题。1201 已在建议入口被拒绝。
+- 保留建议原文及已有上限。在同一[行锁和事务](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)中，以锁定的建议生成新目标和任务房间的同一个名称。160 及以内原样保留，超出时使用既有的省略号规则，避免[切断代理对](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String#utf-16_characters_unicode_code_points_and_grapheme_clusters)。不缩短用户提交的任务指令，不重写旧记录，不改目标的编辑限制。
+- 同时验证既存建议、生成建议、长中文和跨越边界的 emoji、来源失效、其他账号、同一建议并发提交和失败回滚。只有一次入队，重放仍返回原任务。
+
+### PA-07 普通房间的创建与分享
+
+- 旧版三个宽度下，创建者给“资料室”设置密码后，又看到“加入房间？”“您想加入房间…吗？”和加入按钮，必须重输密码。实测返回的创建者与当前账号一致。服务端加入逻辑已对创建者免密，客户端可以[省去重复输入](https://www.w3.org/WAI/WCAG22/Understanding/redundant-entry.html)。
+- 从房间列表和桌面侧栏新建后，创建者按房间编号直接尝试加入。新打开的分享链接保留确认，创建者无需再填密码。其他用户通过编号或分享链接进入受保护房间仍须输入密码。以服务器加入结果为准，服务器要求补输时即使先前看似本人也要重开密码框。不得缓存或转交创建密码，不提前保存房间或展示消息。不改后端身份、权限、密码和成员规则。
+- 弹窗保留简短标题和可折行的实际房间名，去掉重复问句、占位提示和不必要的装饰。保留可识别的[密码标签](https://www.w3.org/WAI/tutorials/forms/labels/)、取消、关闭、错误和重试。空白密码禁用加入，[回车提交](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#implicit-submission)与点击走同一条路径，取消和 [Escape](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/) 不加入。检查误输重试、过期响应、换房、分享确认、长名称、手机与桌面。
+- 集成复查发现，手机创建请求尚未返回时，从右上角或用 Escape 关闭，随后仍会突然进入房间。沿用桌面与取消按钮的等待行为，创建途中避免误关，失败可改、可退出。另用延迟应答核对返回、换链接和换账号，旧请求不能盖住下一间房的确认、重开已离开的输入框或替新账号发起加入。

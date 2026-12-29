@@ -5,6 +5,7 @@ import {
   expectChatRoom,
   expectMessage,
   fakeAIResponseText,
+  getClientRoomsViaApi,
   messageItem,
   openRoomFromCard,
   openRoomsPage,
@@ -189,8 +190,43 @@ test('opens a shared room link and joins after confirmation', async ({ page, con
 
   await page.goto(`/?room=${room.id}`);
   await expect(page.getByText('Join Room?')).toBeVisible();
-  await expect(page.getByText(`Would you like to join the room "${room.name}"?`)).toBeVisible();
+  await expect(page.getByRole('dialog').getByText(room.name, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Join' }).click();
 
   await expectChatRoom(page, room.name);
+});
+
+test('joins a newly protected room as its creator and lets a guest retry from a shared link', async ({ page, context, request, browser }) => {
+  const owner = await seedClient(context);
+  const name = shortName('locked');
+  const password = 'guest-pass';
+  await openRoomsPage(page);
+  await page.getByRole('button', { name: 'Create Room' }).click();
+  const create = page.getByRole('dialog');
+  await create.getByLabel('Room Name').fill(name);
+  await create.locator('input[type=password]').fill(password);
+  await create.getByRole('button', { name: 'Create Room' }).click();
+  await expectChatRoom(page, name);
+
+  const room = (await getClientRoomsViaApi(request, owner)).find(item => item.name === name);
+  expect(room).toBeTruthy();
+  const guest = await browser.newContext();
+  try {
+    await seedClient(guest);
+    const joinPage = await guest.newPage();
+    await joinPage.goto(`/?room=${room!.id}`);
+    const dialog = joinPage.getByRole('dialog');
+    await expect(dialog.getByText(name, { exact: true })).toBeVisible();
+    const input = dialog.getByLabel('Password');
+    await expect(dialog.getByRole('button', { name: 'Join' })).toBeDisabled();
+    await input.fill('wrong');
+    await input.press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Incorrect password. Try again.');
+    await expect(input).toHaveValue('');
+    await input.fill(password);
+    await input.press('Enter');
+    await expectChatRoom(joinPage, name);
+  } finally {
+    await guest.close();
+  }
 });

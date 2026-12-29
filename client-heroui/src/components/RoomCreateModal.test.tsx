@@ -32,8 +32,8 @@ const renderModal = (
     ...overrides,
   };
 
-  render(<RoomCreateModal {...props} />);
-  return props;
+  const { rerender } = render(<RoomCreateModal {...props} />);
+  return { ...props, rerender };
 };
 
 describe('RoomCreateModal', () => {
@@ -65,6 +65,29 @@ describe('RoomCreateModal', () => {
     expect(dialog.className).toContain('max-h-[var(--app-height,100dvh)]');
     expect(dialog.className).toContain('rounded-none');
     expect(dialog.className).toContain('sm:max-w-lg');
+  });
+
+  it.each(['Close', 'Escape', 'backdrop', 'cancel'])('prevents %s while creating and allows it after failure', action => {
+    const { rerender, ...props } = renderModal(false);
+    const dismiss = () => {
+      const dialog = screen.getByRole('dialog');
+      if (action === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+      else if (action === 'backdrop') fireEvent.click(dialog.closest('[data-slot="wrapper"]')!.previousElementSibling!);
+      else fireEvent.click(screen.getByRole('button', { name: action }));
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'create' }));
+    expect(props.onCreate).toHaveBeenCalledOnce();
+    rerender(<RoomCreateModal {...props} isCreating />);
+    if (action === 'Close') expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    else dismiss();
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    rerender(<RoomCreateModal {...props} createError="Try again" />);
+    expect(screen.getByRole('alert').textContent).toBe('Try again');
+    fireEvent.change(screen.getByRole('textbox', { name: 'roomName' }), { target: { value: 'Another name' } });
+    expect(props.onRoomNameChange).toHaveBeenCalledWith('Another name');
+    dismiss();
+    expect(props.onClose).toHaveBeenCalledOnce();
   });
 
   it('gives each text field one visible-label accessible name', () => {

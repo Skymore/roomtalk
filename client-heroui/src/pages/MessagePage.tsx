@@ -80,6 +80,8 @@ const isDesktopLayout = () => (
 );
 
 type RoomRestoreSource = RoomSessionSource;
+type RoomLookup = { roomId: string };
+const needsRoomPassword = (room: Room) => Boolean(room.hasPassword && room.creatorId !== clientId);
 const VISIBLE_RESTORE_SOURCES = new Set<RoomRestoreSource>(["storage", "manual", "url"]);
 // 后台 rejoin 超过这个时长仍未完成才显示"重连中"转圈:
 // 健康连接下的 rejoin 是毫秒级的,立即显示会在每次切前台时闪一下(回归 #6)
@@ -158,7 +160,10 @@ export const MessagePage: React.FC = () => {
   const roomSession = useRoomSession();
   // Room metadata lookups are their own intent stream. A late response from an
   // older URL/manual lookup must never reopen its modal or start a stale join.
-  const roomLookupRef = useRef<{ roomId: string } | null>(null);
+  const roomLookupRef = useRef<RoomLookup | null>(null);
+  const isCurrentLookup = useCallback((lookup: RoomLookup | null) => (
+    roomLookupRef.current === lookup && localStorage.getItem('clientId') === clientId
+  ), []);
   const roomListDeltasRef = useRef<RoomListDelta[] | null>(null);
   const [roomPermissions, setRoomPermissions] = useState<RoomPermissions | null>(() => {
     const storedRoom = getStoredRoom();
@@ -193,7 +198,11 @@ export const MessagePage: React.FC = () => {
 
   const [isLoadingRoom, setIsLoadingRoom] = useState(false);
   // 当 URL 参数包含房间时，先保存待确认的房间信息
-  const [roomToJoin, setRoomToJoin] = useState<Room | null>(null);
+  const [joinPrompt, setJoinPrompt] = useState<{
+    roomToJoin: Room;
+    requiresPassword: boolean;
+    passwordRejected?: boolean;
+  } | null>(null);
   // 添加房间成员数量状态
   const [memberCount, setMemberCount] = useState<number | null>(null);
   // 添加用户名状态
@@ -448,6 +457,12 @@ export const MessagePage: React.FC = () => {
     setSearchParams(newParams);
   }, [searchParams, setSearchParams]);
 
+  const cancelRoomLookup = useCallback(() => {
+    roomLookupRef.current = null;
+    setIsLoadingRoom(false);
+    setJoinPrompt(null);
+  }, []);
+
   const discardRoom = useCallback((roomId: string) => {
     personalDeliveries.delete(roomId);
     roomListDeltasRef.current?.push({ kind: 'room-removed', roomId });
@@ -537,6 +552,7 @@ export const MessagePage: React.FC = () => {
     source: RoomRestoreSource;
   }) => {
     const { roomId, password, fallbackRoom, source } = options;
+    const lookup = roomLookupRef.current;
     const previousRoomId = currentRoomRef.current?.id ?? null;
     const previousRoom = currentRoomRef.current;
     const showRestoreIndicator = VISIBLE_RESTORE_SOURCES.has(source);
@@ -626,14 +642,13 @@ export const MessagePage: React.FC = () => {
       }
 
       const passwordPrompt = errorCode === "ROOM_PASSWORD_REQUIRED_OR_INCORRECT" && fallbackRoom
-        ? { ...fallbackRoom, hasPassword: true } : null;
+        ? { roomToJoin: { ...fallbackRoom, hasPassword: true }, requiresPassword: true, passwordRejected: Boolean(password) }
+        : null;
       if (firstSelection && passwordPrompt) {
         // Forget the rejected credential so reconnect and foreground events cannot retry it.
         leaveRoom(roomId);
-        if (roomLookupRef.current) return null;
-        roomLookupRef.current = { roomId };
-        setRoomToJoin(passwordPrompt);
-        setError(message);
+        if (!isCurrentLookup(lookup)) return null;
+        setJoinPrompt(passwordPrompt);
         return null;
       }
 
@@ -647,10 +662,13 @@ export const MessagePage: React.FC = () => {
         } catch (rollbackError) {
           console.error("Failed to restore the previous room after a rejected room switch:", rollbackError);
         }
-        if (roomLookupRef.current) return null;
-        if (passwordPrompt) setRoomToJoin(passwordPrompt);
-        clearRoomUrlParam();
-        setError(message);
+        if (!isCurrentLookup(lookup)) return null;
+        if (passwordPrompt) {
+          setJoinPrompt(passwordPrompt);
+        } else {
+          setError(message);
+          clearRoomUrlParam();
+        }
         return null;
       }
 
@@ -677,7 +695,7 @@ export const MessagePage: React.FC = () => {
         foregroundCounts.delete(roomId);
       }
     }
-  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, consumeRoomSessionResult]);
+  }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, consumeRoomSessionResult, isCurrentLookup]);
 
   const ensureActiveRoomSession = useCallback((options: {
     roomId: string;
@@ -804,6 +822,7 @@ export const MessagePage: React.FC = () => {
   }, [view]);
 
   const handleViewChange = useCallback((nextView: AppView) => {
+    cancelRoomLookup();
     setError(null);
     if (nextView === 'chat' && currentRoomRef.current?.personalAgentOwnerId) {
       const ordinaryRoomId = localStorage.getItem(`roomtalk.chat.activeRoom.${clientId}`);
@@ -819,18 +838,22 @@ export const MessagePage: React.FC = () => {
         if (room?.personalAgentOwnerId) setPersonalChatSelection(value=>value+1);
       }).catch(error=>setError(error instanceof Error ? error.message : t('errorLoading')));
     }
-    if (nextView !== 'personal' && searchParams.has('personal')) {
+    if (searchParams.has('room') || (nextView !== 'personal' && searchParams.has('personal'))) {
       const params = new URLSearchParams(searchParams);
-      params.delete('personal');
-      params.delete('tab');
+      params.delete('room');
+      if (nextView !== 'personal') {
+        params.delete('personal');
+        params.delete('tab');
+      }
       setSearchParams(params, { replace: true });
     }
-  }, [searchParams, setSearchParams, ensureActiveRoomSession, personalChatId, t]);
+  }, [searchParams, setSearchParams, ensureActiveRoomSession, personalChatId, t, cancelRoomLookup]);
 
   const clearStatusForTask = useCallback(() => {
+    cancelRoomLookup();
     setError(null);
     setSuccess(null);
-  }, []);
+  }, [cancelRoomLookup]);
 
   useEffect(() => {
     const handleHistoryBack = () => {
@@ -926,40 +949,43 @@ export const MessagePage: React.FC = () => {
   }, []);  // 仅在组件挂载时执行一次
 
   // 当组件加载或 URL 参数变化时，如果 URL 包含 room 参数，则先加载房间信息并要求确认
+  const sharedRoomActive = currentRoomId === roomIdFromUrl;
   useEffect(() => {
-    if (!roomIdFromUrl || currentRoomId === roomIdFromUrl) {
-      roomLookupRef.current = null;
+    if (!roomIdFromUrl || sharedRoomActive) {
       setIsLoadingRoom(false);
       return;
     }
 
     const lookup = { roomId: roomIdFromUrl };
     roomLookupRef.current = lookup;
-    setRoomToJoin(null);
+    setJoinPrompt(null);
     setIsLoadingRoom(true);
     getRoomById(roomIdFromUrl)
       .then((roomInfo) => {
-        if (roomLookupRef.current !== lookup) return;
+        if (!isCurrentLookup(lookup)) return;
         setIsLoadingRoom(false);
         if (roomInfo) {
-          // 始终要求用户确认后进入房间
-          setRoomToJoin(roomInfo);
+          // Shared links always ask for confirmation, including the creator's own links.
+          setJoinPrompt({ roomToJoin: roomInfo, requiresPassword: needsRoomPassword(roomInfo) });
         } else {
           roomLookupRef.current = null;
           setError(translationRef.current("errorRoomNotFound", { roomId: roomIdFromUrl }));
         }
       })
       .catch(() => {
-        if (roomLookupRef.current !== lookup) return;
+        if (!isCurrentLookup(lookup)) return;
         roomLookupRef.current = null;
         setIsLoadingRoom(false);
         setError(translationRef.current("errorLoading"));
       });
 
     return () => {
-      if (roomLookupRef.current === lookup) roomLookupRef.current = null;
+      if (roomLookupRef.current === lookup) {
+        roomLookupRef.current = null;
+        setJoinPrompt(null);
+      }
     };
-  }, [currentRoomId, roomIdFromUrl]);
+  }, [sharedRoomActive, roomIdFromUrl, isCurrentLookup]);
 
   const handleRoomPermissionsInvalidated = useCallback((roomId: string) => {
     if (currentRoomRef.current?.id === roomId) {
@@ -969,7 +995,7 @@ export const MessagePage: React.FC = () => {
 
   const applyRoomRemoval = useCallback((roomId: string) => {
     discardRoom(roomId);
-    setRoomToJoin(room => room?.id === roomId ? null : room);
+    setJoinPrompt(prompt => prompt?.roomToJoin.id === roomId ? null : prompt);
     if (roomLookupRef.current?.roomId === roomId) {
       roomLookupRef.current = null;
       setIsLoadingRoom(false);
@@ -1198,14 +1224,17 @@ export const MessagePage: React.FC = () => {
 
   // 直接加入房间：点击房间卡片或确认弹窗后调用
   const handleRoomSelect = async (room: Room, password?: string, options?:{focusPersonalChat?:boolean}) => {
+    if (localStorage.getItem('clientId') !== clientId) return;
     if(room.personalAgentOwnerId){
       setPersonalChatId(room.id);
       if(options?.focusPersonalChat!==false)setPersonalChatSelection(value=>value+1);
       setView('personal');
     }
-    roomLookupRef.current = null;
+    // Keep the lookup through confirmation and password retries. A later navigation supersedes it.
+    const lookup = roomLookupRef.current?.roomId === room.id ? roomLookupRef.current : { roomId: room.id };
+    roomLookupRef.current = lookup;
     setIsLoadingRoom(false);
-    setRoomToJoin(null);
+    setJoinPrompt(null);
     setError(null);
 
     try {
@@ -1215,7 +1244,8 @@ export const MessagePage: React.FC = () => {
         fallbackRoom: room,
         source: searchParams.get("room") === room.id ? "url" : "manual",
       });
-      if (joinedRoom) {
+      if (joinedRoom && isCurrentLookup(lookup)) {
+        roomLookupRef.current = null;
         if(joinedRoom.personalAgentOwnerId){setPersonalChatId(joinedRoom.id);localStorage.setItem('roomtalk.personalAgent.activeChat',joinedRoom.id);}
         setView(joinedRoom.personalAgentOwnerId ? 'personal' : 'chat');
         clearRoomUrlParam();
@@ -1230,26 +1260,26 @@ export const MessagePage: React.FC = () => {
     const lookup = { roomId };
     roomLookupRef.current = lookup;
     setIsLoadingRoom(false);
-    setRoomToJoin(null);
+    setJoinPrompt(null);
     setError(null);
 
     try {
       const roomInfo = await getRoomById(roomId);
-      if (roomLookupRef.current !== lookup) return;
+      if (!isCurrentLookup(lookup)) return;
       if (!roomInfo) {
         roomLookupRef.current = null;
         setError(t("errorRoomNotFound", { roomId }));
         return;
       }
 
-      if (roomInfo.hasPassword) {
-        setRoomToJoin(roomInfo);
+      if (needsRoomPassword(roomInfo)) {
+        setJoinPrompt({ roomToJoin: roomInfo, requiresPassword: true });
         return;
       }
 
       void handleRoomSelect(roomInfo);
     } catch (error) {
-      if (roomLookupRef.current !== lookup) return;
+      if (!isCurrentLookup(lookup)) return;
       roomLookupRef.current = null;
       console.error("Error loading room by ID:", error);
       setError(t("errorLoading"));
@@ -1258,14 +1288,12 @@ export const MessagePage: React.FC = () => {
 
   // URL 加载的房间确认操作
   const handleConfirmJoin = (confirmed: boolean, password?: string) => {
-    if (!confirmed || !roomToJoin) {
-      roomLookupRef.current = null;
-      setRoomToJoin(null);
+    if (!confirmed || !joinPrompt) {
+      cancelRoomLookup();
       clearRoomUrlParam();
       return;
     }
-    void handleRoomSelect(roomToJoin, password);
-    setRoomToJoin(null);
+    void handleRoomSelect(joinPrompt.roomToJoin, password);
   };
 
   // 离开当前房间
@@ -1658,12 +1686,8 @@ export const MessagePage: React.FC = () => {
       {/* 底部导航栏 - 移除 view !== "settings" 条件 */}
       {view !== 'personal' && !(view === 'chat' && currentRoom?.personalAgentOwnerId) && <BottomNav view={view} setView={handleViewChange} currentRoom={currentRoom} />}
 
-      {/* 加入房间确认弹窗 - 恢复之前的属性传递 */}
-      {roomToJoin && (
-          <RoomJoinModal
-            roomToJoin={roomToJoin} // 传递整个对象
-            handleConfirmJoin={handleConfirmJoin} // 传递处理函数
-          />
+      {joinPrompt && (
+        <RoomJoinModal {...joinPrompt} handleConfirmJoin={handleConfirmJoin} />
       )}
     </div>
   );

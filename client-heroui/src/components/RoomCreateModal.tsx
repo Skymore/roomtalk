@@ -102,7 +102,10 @@ export const RoomCreateModal: React.FC<RoomCreateModalProps> = ({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={isCreating ? undefined : onClose}
+      hideCloseButton={isCreating}
+      isDismissable={!isCreating}
+      isKeyboardDismissDisabled={isCreating}
       size="lg"
       scrollBehavior="inside"
       placement="auto"

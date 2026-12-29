@@ -15,6 +15,7 @@ import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput,
 import { POSTGRES_MIGRATIONS, POSTGRES_SCHEMA_SQL } from './postgresSchema';
 import { PersonalAgentGoalConflictError, PersonalAgentMemoryConflictError, PersonalGoogleAttachment, PersonalGoogleAttachmentRollback } from './store';
 import { nextPersonalAgentGoalRunAt } from '../services/personalAgentSchedule';
+import { personalIdeaGoalTitle } from '../services/personalAgentIdeas';
 import { MediaObjectStorage } from '../services/mediaObjectStorage';
 import { getMediaThumbnailObjectKey } from '../services/mediaThumbnail';
 import { orderMessageBatches } from '../services/messageDomain';
@@ -1501,10 +1502,10 @@ export class PostgresStore implements DurableRoomStore {
           return {idea:mapPersonalAgentIdea(saved.rows[0]),room};
         }
       }
-      if(idea.title.length>160)throw new RangeError('Goal title is limited to 160 characters');
+      const title = personalIdeaGoalTitle(idea.title);
       const goalId=`idea-goal-${idea.id}`;
-      await client.query(`INSERT INTO personal_agent_goals(id,client_id,title,prompt,schedule,time,timezone,enabled,created_at,category) VALUES($1,$2,$3,$4,'manual','09:00','UTC',TRUE,$5,'Personal')`,[goalId,input.clientId,idea.title,idea.reason,input.message.timestamp]);
-      const room = await this.insertPersonalAgentRoom(client,{...input.room,personalAgentGoalId:goalId});
+      await client.query(`INSERT INTO personal_agent_goals(id,client_id,title,prompt,schedule,time,timezone,enabled,created_at,category) VALUES($1,$2,$3,$4,'manual','09:00','UTC',TRUE,$5,'Personal')`,[goalId,input.clientId,title,idea.reason,input.message.timestamp]);
+      const room = await this.insertPersonalAgentRoom(client,{...input.room,name:title,personalAgentGoalId:goalId});
       await client.query(INSERT_MESSAGE_ROW_SQL,messageParams(input.message,0));
       await client.query(`INSERT INTO personal_agent_tasks(room_id,client_id,kind,prompt,input,created_at) VALUES($1,$2,$3,$4,$5::jsonb,$6)`,[room.id,input.clientId,idea.taskKind ?? 'plan',input.message.content,JSON.stringify(idea.input ?? {}),input.message.timestamp]);
       await client.query(`UPDATE personal_agent_goals SET last_run_room_id=$1,last_run_at=$2 WHERE client_id=$3 AND id=$4`,[room.id,input.message.timestamp,input.clientId,goalId]);

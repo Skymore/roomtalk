@@ -15,6 +15,8 @@ const generatedText = (value: string, max: number, suffix = '') => {
   const available = max - suffix.length;
   return (value.length > available ? value.slice(0, available - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : value) + suffix;
 };
+// A suggestion can have a longer title than the goal created on acceptance.
+export const personalIdeaGoalTitle = (title: string) => generatedText(title, 160);
 export const personalIdeaPrompt = (value: unknown) => text(value, 'task instructions', 16000);
 export const personalIdeaRevision = (value: unknown) => {
   const revision = text(value, 'expectedUpdatedAt', 100);
@@ -58,8 +60,7 @@ export class PersonalAgentIdeaService {
     const goals = options.goals ?? await this.store.readPersonalAgentGoals!(clientId);
     for (const goal of goals.filter(item => item.enabled && !item.completedAt && !item.milestones?.length)) {
       try { await this.propose(clientId, { sourceKind: 'goal', sourceId: goal.id, taskKind: 'plan',
-        // Accepted suggestions become goals with a 160-character title limit.
-        title: generatedText(`Let's make a plan for ${goal.title}`, 160),
+        title: personalIdeaGoalTitle(`Let's make a plan for ${goal.title}`),
         reason: 'This goal has no milestones yet. A concrete plan will give it a next step.',
         prompt: generatedText(`Create an actionable plan for ${goal.title}. ${goal.prompt}`, 16000),
       }, undefined, true); }
@@ -84,7 +85,7 @@ export class PersonalAgentIdeaService {
       const candidates=mail.filter(item=>!obsolete(kind,item.id) && (kind==='document'?item.attachments.length && /form|permission|complete|fill|sign/i.test(`${item.subject} ${item.body}`):/coffee|meet|available|schedule/i.test(`${item.subject} ${item.body}`))).slice(0,5);
       for(const message of candidates){
         try{await this.propose(clientId,{sourceKind:'mail',sourceId:message.id,taskKind:kind,
-          title: generatedText(kind === 'document' ? `I can help with ${message.subject}` : `I can help coordinate ${message.subject}`, 160),
+          title: personalIdeaGoalTitle(kind === 'document' ? `I can help with ${message.subject}` : `I can help coordinate ${message.subject}`),
           reason: generatedText(message.sender, 2000, kind === 'document'
             ? ' sent a document that may need your attention. I can prepare it and a reply for your review.'
             : ' mentioned getting together. I can check your calendar and prepare a response for review.'),
