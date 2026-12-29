@@ -165,16 +165,146 @@ describe('personal computer',()=>{
 
     const receipt={id:'rail',command:'pwd',cwd:'/workspace',startedAt:'2026-12-28T10:00:00Z',
       status:'succeeded',exitCode:0,stdout:'Private station map',stderr:'',truncated:false};
-    const openTerminal=async(commands: Array<typeof receipt> = [])=>{
-      api.readComputer.mockImplementation(async(_,operation)=>operation==='list'?directory:{...running,commands});
+    const history=Array.from({length:6},(_,i)=>({...receipt,id:String(i),stdout:'Station '+i}));
+    const openTerminal=async(commands: Array<typeof receipt> = [],commandRunning=false)=>{
+      api.readComputer.mockImplementation(async(_,operation,options)=>{
+        if(operation==='list')return directory;
+        if(options?.history==='none')return running;
+        if(options?.history==='recent')return {...running,commands:commands.slice(0,5),hasEarlierCommands:commands.length>5,commandRunning};
+        if(options?.history==='full')return {...running,commands,commandRunning};
+        return {...running,commands};
+      });
       render(sheet());
       select('Terminal');
       await screen.findByText('personalComputerRunning');
+      if(commands.length)await screen.findAllByTestId('personal-computer-command');
     };
     const failure=(status:number,message='Unavailable')=>Object.assign(new Error(message),{status});
 
     const desktop={...running,provider:'e2b-desktop',network:'enabled'};
     const desktopCard=()=>render(<DesktopToolCard clientId="owner" step={{id:'step',loading:false}} live onOpen={onOpen}/>);
+    const statusOnly=['owner','status',{history:'none'}];
+    const fullStatus=['owner','status',{history:'full'}];
+
+    it('reads status once on opening Browser and skips command history on Files and Desktop',async()=>{
+      api.readComputer.mockImplementation(async(_,op)=>op==='desktop-url'?{url:'about:blank'}:op==='list'?directory:desktop);
+      render(sheet());
+      await screen.findByRole('tab',{name:'personalComputerTab_Desktop'});
+      expect(api.readComputer.mock.calls).toEqual([statusOnly]);
+      select('Files');
+      await screen.findByText('personalComputerFilesEmpty');
+      await act(async()=>{fireEvent(document,new Event('visibilitychange'));});
+      select('Desktop');
+      await screen.findByTitle('personalComputerDesktopTitle');
+      await act(async()=>{fireEvent(document,new Event('visibilitychange'));});
+      for(const call of api.readComputer.mock.calls){
+        if(call[1]!=='list' && call[1]!=='desktop-url')expect(call).toEqual(statusOnly);
+      }
+      expect(screen.queryAllByTestId('personal-computer-command')).toHaveLength(0);
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
+    it('honours a running command beyond the five recent receipts',async()=>{
+      await openTerminal(history,true);
+      expect(api.readComputer).toHaveBeenLastCalledWith('owner','status',{history:'recent'});
+      expect(screen.getAllByTestId('personal-computer-command')).toHaveLength(5);
+      expect(screen.getByText('personalComputerWorking')).toBeTruthy();
+      expect(button('personalComputerNewCommand')).toHaveProperty('disabled',true);
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
+    it('keeps a running command outside the 100 visible receipts until a recent refresh clears it',async()=>{
+      const archive=Array.from({length:100},(_,i)=>({...receipt,id:String(i),stdout:'Station '+i}));
+      await openTerminal(archive,true);
+      fireEvent.click(button('personalComputerEarlier'));
+      await screen.findByText('Station 99');
+      expect(api.readComputer).toHaveBeenLastCalledWith(...fullStatus);
+      expect(button('personalComputerNewCommand')).toHaveProperty('disabled',true);
+      fireEvent.click(button('personalComputerRecent'));
+      expect(screen.getAllByTestId('personal-computer-command')).toHaveLength(5);
+      expect(button('personalComputerNewCommand')).toHaveProperty('disabled',true);
+      expect(screen.getByText('personalComputerWorking')).toBeTruthy();
+      api.readComputer.mockResolvedValueOnce({...running,commands:archive.slice(0,5),hasEarlierCommands:true,commandRunning:false});
+      await act(async()=>{fireEvent.click(button('refresh'));});
+      expect(api.readComputer).toHaveBeenLastCalledWith('owner','status',{history:'recent'});
+      expect(screen.queryByText('personalComputerWorking')).toBeNull();
+      expect(button('personalComputerNewCommand')).toHaveProperty('disabled',false);
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
+    it('revokes access when a pending full refresh returns 403 after collapse',async()=>{
+      await openTerminal(history);
+      fireEvent.click(button('personalComputerEarlier'));
+      await screen.findByText('Station 5');
+      let reject!:(error:Error)=>void;
+      api.readComputer.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+      fireEvent.click(button('refresh'));
+      expect(api.readComputer).toHaveBeenLastCalledWith(...fullStatus);
+      fireEvent.click(button('personalComputerRecent'));
+      expect(screen.getAllByTestId('personal-computer-command')).toHaveLength(5);
+      await act(async()=>reject(failure(403)));
+      expect(screen.queryAllByTestId('personal-computer-command')).toHaveLength(0);
+      const workspace=within(screen.getByTestId('personal-computer-workspace'));
+      expect(workspace.getByText('personalComputerUnavailable')).toBeTruthy();
+      expect(workspace.getAllByRole('button')).toEqual([button('retry')]);
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
+    it('keeps five recent commands on a history failure and retries only on request',async()=>{
+      await openTerminal(history);
+      expect(api.readComputer).toHaveBeenLastCalledWith('owner','status',{history:'recent'});
+      const earlier=button('personalComputerEarlier');
+      expect(earlier.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('Station 5')).toBeNull();
+      api.readComputer.mockClear().mockRejectedValueOnce(failure(503));
+      fireEvent.click(earlier);
+      await screen.findByText('personalComputerHistoryFailed');
+      expect(screen.getAllByTestId('personal-computer-command')).toHaveLength(5);
+      expect(api.readComputer.mock.calls).toEqual([fullStatus]);
+      fireEvent.click(button('personalComputerEarlier'));
+      await screen.findByText('Station 5');
+      expect(api.readComputer.mock.calls).toEqual([fullStatus,fullStatus]);
+      expect(screen.queryByText('personalComputerHistoryFailed')).toBeNull();
+      const recent=button('personalComputerRecent');
+      expect(recent.getAttribute('aria-expanded')).toBe('true');
+      await act(async()=>{fireEvent.click(recent);});
+      expect(screen.queryByText('Station 5')).toBeNull();
+      expect(screen.getAllByTestId('personal-computer-command')).toHaveLength(5);
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
+    it.each([401,403])('removes recent commands when loading earlier history returns %i',async status=>{
+      await openTerminal(history);
+      api.readComputer.mockRejectedValueOnce(failure(status));
+      fireEvent.click(button('personalComputerEarlier'));
+      await screen.findByText('personalComputerUnavailable');
+      expect(screen.queryAllByTestId('personal-computer-command')).toHaveLength(0);
+      expect(screen.queryByText('personalComputerEarlier')).toBeNull();
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
+    it('ignores late history after switching to Files and keeps the terminal draft',async()=>{
+      await openTerminal(history);
+      fireEvent.click(button('personalComputerNewCommand'));
+      change('personalComputerCommand','pwd');
+      let finish!:()=>void;
+      api.readComputer.mockReturnValueOnce(new Promise(resolve=>{
+        finish=()=>resolve({...running,commands:[{...receipt,stdout:'Late command output'}]});
+      }));
+      fireEvent.click(button('personalComputerEarlier'));
+      expect(api.readComputer).toHaveBeenLastCalledWith(...fullStatus);
+      select('Files');
+      await screen.findByText(file.name);
+      await act(async()=>finish());
+      expect(screen.queryAllByTestId('personal-computer-command')).toHaveLength(0);
+      expect(screen.getByText(file.name)).toBeTruthy();
+      select('Terminal');
+      await screen.findByText('Station 0');
+      expect(screen.queryByText('Late command output')).toBeNull();
+      expect(screen.getByLabelText('personalComputerCommand')).toHaveProperty('value','pwd');
+      expect(api.changeComputer).not.toHaveBeenCalled();
+    });
+
     it.each([['status',403],['desktop-url',401]] as const)('keeps the live desktop on 503 but removes it on %s %i until retry',async(operation,status)=>{
       vi.useFakeTimers({toFake:['setInterval','clearInterval']});
       const refresh=()=>act(async()=>{fireEvent(document,new Event('visibilitychange'));});
@@ -182,6 +312,7 @@ describe('personal computer',()=>{
       api.readComputer.mockImplementation(async(_,op='status')=>op==='desktop-url'?link:desktop);
       desktopCard();
       const frame=await screen.findByTitle('personalComputerDesktopTitle');
+      for(const call of api.readComputer.mock.calls)if(call[1]!=='desktop-url')expect(call).toEqual(statusOnly);
       api.readComputer.mockImplementation(async(_,op='status')=>{
         if(op===operation)throw failure(503);
         return op==='desktop-url'?link:desktop;
@@ -232,7 +363,7 @@ describe('personal computer',()=>{
       fireEvent.click(button('retry'));
       await screen.findByRole('button',{name:'personalComputerStart'});
       expect(api.readComputer).toHaveBeenCalled();
-      expect(api.changeComputer.mock.calls).toEqual([['owner','start']]);
+      expect(api.changeComputer.mock.calls).toEqual([['owner','start',{history:'none'}]]);
     });
 
     it.each([401,403])('hides terminal commands on a %i status and only reads on retry',async status=>{
@@ -299,6 +430,7 @@ describe('personal computer',()=>{
       expect(screen.queryByText('personalComputerCwdInvalid')).toBeNull();
       api.changeComputer.mockRejectedValueOnce(failure(409,'Computer is busy'));
       await act(async()=>{fireEvent.click(button('personalComputerStop'));});
+      expect(api.changeComputer).toHaveBeenLastCalledWith('owner','stop',{history:'recent'});
       api.readComputer.mockRejectedValueOnce(failure(503));
       await act(async()=>{fireEvent(document,new Event('visibilitychange'));});
       expect(screen.getByText('Computer is busy')).toBeTruthy();
@@ -325,6 +457,8 @@ describe('personal computer',()=>{
       await act(async()=>{fireEvent(document,new Event('visibilitychange'));});
       expect(screen.getByText('personalComputerStatusFailed')).toBeTruthy();
       expect(screen.getByText(file.name)).toBeTruthy();
+      let resume!:()=>void;
+      api.readComputer.mockReturnValueOnce(new Promise(resolve=>{resume=()=>resolve(running);}));
       select('Terminal');
       const path=screen.getByLabelText('personalComputerCwd');
       expect(path.getAttribute('aria-invalid')).toBe('true');
@@ -333,6 +467,9 @@ describe('personal computer',()=>{
       change('personalComputerCwd','/workspace');
       expect(screen.queryByText('personalComputerCwdInvalid')).toBeNull();
       expect(api.changeComputer).toHaveBeenCalledOnce();
+      expect(button('personalComputerRun')).toHaveProperty('disabled',true);
+      await act(async()=>resume());
+      expect(button('personalComputerRun')).toHaveProperty('disabled',false);
       api.changeComputer.mockResolvedValueOnce(receipt);
       await act(async()=>{fireEvent.click(button('personalComputerRun'));});
       expect(api.changeComputer).toHaveBeenCalledTimes(2);
@@ -360,7 +497,7 @@ describe('personal computer',()=>{
       await act(async()=>{fireEvent.click(button('refresh'));});
       expect(screen.getByText('personalComputerStatusFailed')).toBeTruthy();
       expect(latest().getByText(/Train 80/)).toBeTruthy();
-      api.readComputer.mockResolvedValueOnce({...running,commands:commands.map(row=>({...row}))});
+      api.readComputer.mockResolvedValueOnce({...running,commands:commands.slice(0,5).map(row=>({...row})),hasEarlierCommands:true,commandRunning:false});
       await act(async()=>{fireEvent.click(button('refresh'));});
       const hide=latest().getByRole('button',{name:'personalComputerHideOutput'});
       expect(hide.getAttribute('aria-expanded')).toBe('true');
@@ -369,7 +506,7 @@ describe('personal computer',()=>{
       expect(latest().getByRole('button',{name:'personalComputerShowOutput'}).getAttribute('aria-expanded')).toBe('false');
       expect(latest().queryByText(/Train 80/)).toBeNull();
       fireEvent.click(button('personalComputerEarlier'));
-      expect(screen.getByText('Previous 3')).toBeTruthy();
+      expect(await screen.findByText('Previous 3')).toBeTruthy();
       expect(api.changeComputer).not.toHaveBeenCalled();
     });
 
@@ -491,7 +628,7 @@ describe('personal computer',()=>{
       await screen.findByText('personalComputerStopped');
       expect(screen.queryByText('personalComputerChoosePdf')).toBeNull();
       expect(screen.queryByText('/workspace/Rail.pdf')).toBeNull();
-      expect(api.changeComputer.mock.calls).toEqual([['owner','stop']]);
+      expect(api.changeComputer.mock.calls).toEqual([['owner','stop',{history:'none'}]]);
     });
 
     it('saves after returning from Terminal despite a slow directory and keeps newer edits',async()=>{

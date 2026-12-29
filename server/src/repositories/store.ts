@@ -184,7 +184,7 @@ export interface CodeAgentTurnClaim {
 }
 
 export type PersonalComputerRecords = Pick<DurableRoomStore,
-  'readPersonalComputerRecords' | 'putPersonalComputerRecord' | 'patchPersonalComputerRecord'>;
+  'readPersonalComputerRecords' | 'readPersonalComputerCommands' | 'putPersonalComputerRecord' | 'patchPersonalComputerRecord'>;
 
 export type PersonalAgentHistoryReplacement = { messageId: string; turnId?: string } & (
   | { kind: 'retry' }
@@ -884,6 +884,8 @@ export interface DurableRoomStore {
   deletePersonalAgentGoal?(clientId: string, goalId: string, expectedUpdatedAt?: string): Promise<boolean>;
   readDuePersonalAgentGoals?(now: string, limit?: number): Promise<PersonalAgentGoal[]>;
   readPersonalComputerRecords?(clientId:string,kind:string,id?:string):Promise<{id:string;data:Record<string,unknown>}[]>;
+  /** Newest commands plus every running receipt, including those outside the requested history. */
+  readPersonalComputerCommands?(clientId:string,kind:string,limit:number):Promise<{id:string;data:Record<string,unknown>}[]>;
   putPersonalComputerRecord?(clientId:string,kind:string,id:string,data:Record<string,unknown>,insertOnly?:boolean):Promise<{id:string;data:Record<string,unknown>}|null>;
   patchPersonalComputerRecord?(clientId:string,kind:string,id:string,expected:Record<string,unknown>,patch:Record<string,unknown>):Promise<{id:string;data:Record<string,unknown>}|null>;
   startPersonalAgentTask?(task:import('../types').PersonalAgentTask,room:Room,message:Message):Promise<Room>;
@@ -1322,6 +1324,7 @@ export class CompositeRoomStore implements RoomStore {
   }
 
   readPersonalComputerRecords(clientId:string,kind:string,id?:string){return this.durableStore.readPersonalComputerRecords!(clientId,kind,id);}
+  readPersonalComputerCommands(clientId:string,kind:string,limit:number){return this.durableStore.readPersonalComputerCommands!(clientId,kind,limit);}
   putPersonalComputerRecord(clientId:string,kind:string,id:string,data:Record<string,unknown>,insertOnly?:boolean){return this.durableStore.putPersonalComputerRecord!(clientId,kind,id,data,insertOnly);}
   patchPersonalComputerRecord(clientId:string,kind:string,id:string,expected:Record<string,unknown>,patch:Record<string,unknown>){return this.durableStore.patchPersonalComputerRecord!(clientId,kind,id,expected,patch);}
   startPersonalAgentTask(task:import('../types').PersonalAgentTask,room:Room,message:Message){return this.durableStore.startPersonalAgentTask!(task,room,message);}

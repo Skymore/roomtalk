@@ -46,6 +46,8 @@ export interface ComputerSnapshot {
   network: "disabled" | "enabled";
   message?: string;
   commands: ComputerCommand[];
+  hasEarlierCommands?: boolean;
+  commandRunning?: boolean;
 }
 export interface ComputerDirectory {
   path: string;

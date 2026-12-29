@@ -54,6 +54,8 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 export const computerOutputLimit = 128 * 1024;
 const fileLimit = 256 * 1024;
 const leaseDuration = 180000;
+export const computerHistorySchema = z.enum(["none", "recent", "full"]).optional();
+type ComputerHistory = z.infer<typeof computerHistorySchema>;
 export const computerCommandSchema = z.object({
   command: z.string().trim().min(1).max(16000),
   cwd: z.string().default("/workspace"),
@@ -316,8 +318,10 @@ export class ComputerService {
       { expiresAt: 0 },
     );
   }
-  private async commands(owner: string) {
-    const commands = await this.db.list<ComputerCommand>(owner, this.receipts);
+  private async commands(owner: string, limit: number) {
+    const commands = await this.db.commands(owner, this.receipts, limit);
+    if (!commands.some(command => command.status === "running")) return commands;
+    // Read the lease after the receipts so a newly acquired lease protects its command.
     const lease = await this.db.get<Lease>(owner, "computer-state", "lease");
     if (!lease || lease.expiresAt <= Date.now()) {
       for (const command of commands)
@@ -334,18 +338,26 @@ export class ComputerService {
                 "Execution was interrupted. Its outcome is unknown; inspect files before running it again.",
             },
           );
-          if (saved) Object.assign(command, saved);
+          // A concurrent completion can win the compare-and-swap.
+          const current = saved ?? await this.db.get<ComputerCommand>(owner, this.receipts, command.id);
+          if (current) Object.assign(command, current);
         }
     }
-    return commands.sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 100);
+    return commands;
   }
-  async snapshot(owner: string): Promise<ComputerSnapshot> {
+  async snapshot(owner: string, history?: ComputerHistory): Promise<ComputerSnapshot> {
+    const limit = history === "none" ? 0 : history === "recent" ? 5 : 100;
+    const commands = await this.commands(owner, history === "recent" ? limit + 1 : limit);
     const base = {
       enabled: Boolean(this.config.computerEnabled),
       provider: this.provider,
       workspacePath: "/workspace" as const,
       network: this.backend.network,
-      commands: await this.commands(owner),
+      commands: commands.slice(0, limit),
+      ...(history === "recent" && { hasEarlierCommands: commands.length > limit }),
+      ...((history === "recent" || history === "full") && {
+        commandRunning: commands.some(command => command.status === "running"),
+      }),
     };
     if (!base.enabled)
       return {
@@ -369,11 +381,11 @@ export class ComputerService {
       };
     }
   }
-  async start(owner: string) {
+  async start(owner: string, history?: ComputerHistory) {
     await this.exclusive(owner, () => this.backend.start(owner));
-    return this.snapshot(owner);
+    return this.snapshot(owner, history);
   }
-  async stop(owner: string) {
+  async stop(owner: string, history?: ComputerHistory) {
     this.enabled();
     let lease = await this.db.get<Lease>(owner, "computer-state", "lease");
     if (!lease || lease.expiresAt <= Date.now()) lease = await this.acquire(owner);
@@ -401,7 +413,7 @@ export class ComputerService {
     try {
       // Record intent before Docker Stop so a concurrently exiting command
       // cannot report success over the user's interruption.
-      for (const command of await this.db.list<ComputerCommand>(owner, this.receipts))
+      for (const command of await this.db.commands(owner, this.receipts, 0))
         if (command.status === "running")
           await this.db.compareAndSwap(
             owner,
@@ -435,7 +447,7 @@ export class ComputerService {
       );
       throw error;
     }
-    return this.snapshot(owner);
+    return this.snapshot(owner, history);
   }
   private async running(owner: string) {
     this.enabled();
@@ -456,7 +468,8 @@ export class ComputerService {
     if (previous) {
       if (previous.command !== args.command || previous.cwd !== cwd)
         throw new AppError("This operation ID already belongs to a different command", 409);
-      await this.commands(owner);
+      await this.commands(owner, 0);
+      if (previous.status !== "running") return previous;
       return (await this.db.get<ComputerCommand>(owner, this.receipts, id)) ?? previous;
     }
     return this.exclusive(

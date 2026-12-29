@@ -131,6 +131,15 @@ function personalComputerRecords(db: PostgresQueryable): Required<PersonalComput
         WHERE client_id = $1 AND kind = $2 AND ($3::text IS NULL OR id = $3) ORDER BY updated_at DESC, id`,
       [clientId, kind, id ?? null])).rows;
     },
+    async readPersonalComputerCommands(clientId, kind, limit) {
+      // A zero window only needs running receipts. Filter before ranking to avoid sorting completed history.
+      return (await db.query(`SELECT id, data FROM (
+        SELECT id, data, row_number() OVER (ORDER BY data->>'startedAt' DESC, updated_at DESC, id ASC) AS ordinal
+        FROM personal_agent_computer_records
+        WHERE client_id = $1 AND kind = $2 AND ($3 > 0 OR data->>'status' = 'running')
+      ) commands WHERE ordinal <= $3 OR data->>'status' = 'running'
+      ORDER BY ordinal`, [clientId, kind, limit])).rows;
+    },
     async putPersonalComputerRecord(clientId, kind, id, data, insertOnly = false) {
       return (await db.query(`INSERT INTO personal_agent_computer_records (client_id, kind, id, data)
         VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (client_id, kind, id)
@@ -2284,6 +2293,10 @@ export class PostgresStore implements DurableRoomStore {
 
   readPersonalComputerRecords(clientId: string, kind: string, id?: string) {
     return personalComputerRecords(this.pool).readPersonalComputerRecords(clientId, kind, id);
+  }
+
+  readPersonalComputerCommands(clientId: string, kind: string, limit: number) {
+    return personalComputerRecords(this.pool).readPersonalComputerCommands(clientId, kind, limit);
   }
 
   putPersonalComputerRecord(clientId: string, kind: string, id: string, data: Record<string, unknown>, insertOnly = false) {

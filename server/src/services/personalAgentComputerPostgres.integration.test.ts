@@ -738,6 +738,125 @@ test("desktop receipts are kept apart from Docker receipts", async () => {
   );
 });
 
+const commandKind = "computer-desktop-commands";
+async function seedHistory(owner: string, count = 105) {
+  const rows = Array.from({ length: count }, (_, i): ComputerCommand => ({
+    id: `command-${i}`, command: `sample ${i}`, cwd: "/workspace", status: "succeeded",
+    stdout: `output ${i}\n`, stderr: "", truncated: false, exitCode: 0,
+    startedAt: new Date(Date.UTC(2026, 0, 1) - Math.max(i, 2) * 1000).toISOString(),
+  }));
+  // Updates run opposite to start order. The first three starts tie, then two updates tie.
+  await pool.query(`INSERT INTO personal_agent_computer_records(client_id,kind,id,data,updated_at)
+    SELECT $1, $2, data->>'id', data,
+      timestamptz '2026-01-02 00:00:00+00' + (CASE WHEN n=3 THEN 2 ELSE n END) * interval '1 second'
+    FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS r(data,n)`, [owner, commandKind, JSON.stringify(rows)]);
+  return [rows[1], rows[2], rows[0], ...rows.slice(3)];
+}
+
+test("status, start and stop honor the requested history and keep the default response", async () => {
+  const f = fake();
+  const { computer, owner } = service(f);
+  const api = new PersonalAgentComputerService(computer, {} as PersonalAgentFileService);
+  const base = { enabled: true, provider: "e2b-desktop", workspacePath: "/workspace", network: "enabled" };
+  assert.deepEqual(await api.read(owner, { history: "recent" }), {
+    ...base, status: "stopped", commands: [], hasEarlierCommands: false, commandRunning: false,
+  });
+  const history = await seedHistory(owner);
+  for (const input of [{ history: "none" }, { history: "recent" }, {history: "full"}, {}]) {
+    const recent = input.history === "recent";
+    const expected = {
+      ...base, commands: history.slice(0, recent ? 5 : input.history === "none" ? 0 : 100),
+      ...(recent ? { hasEarlierCommands: true, commandRunning: false } : {}),
+      ...(input.history === "full" && { commandRunning: false }),
+    };
+    assert.deepEqual(await api.write(owner, { operation: "start", ...input }), { ...expected, status: "running" });
+    assert.deepEqual(await api.read(owner, { operation: "status", ...input }), { ...expected, status: "running" });
+    assert.deepEqual(await api.write(owner, { operation: "stop", ...input }), { ...expected, status: "stopped" });
+  }
+  assert.equal(f.calls.run.length, 0);
+});
+
+test("lease cleanup and Stop include older commands only for their owner and provider", async t => {
+  const { computer, owner } = service(fake({ boxes: [{}] }));
+  const other = service(fake()).owner;
+  const history = await seedHistory(owner);
+  const old: ComputerCommand = {
+    id: "earlier", command: "sample", cwd: "/workspace", status: "running",
+    stdout: "", stderr: "", truncated: false, startedAt: "2025-01-01T00:00:00.000Z",
+  };
+  await db.put(owner, commandKind, old);
+  await db.put(other, commandKind, old);
+  await db.put(owner, "computer-commands", old);
+  const lease = { id: "lease", token: "active", operation: "command", stopping: false, expiresAt: Date.now() + 60000 };
+  for (const limit of [0, 6, 100]) {
+    const rows = await records.readPersonalComputerCommands(owner, commandKind, limit);
+    assert.deepEqual(rows.map(row => row.id), [...history.slice(0, limit), old].map(row => row.id));
+  }
+  // An executor can acquire the lease while the history query is in flight.
+  const read = records.readPersonalComputerCommands.bind(records);
+  t.mock.method(records, "readPersonalComputerCommands", async (...args: Parameters<typeof read>) => {
+    const rows = await read(...args);
+    await db.put(owner, "computer-state", lease);
+    return rows;
+  }, { times: 1 });
+  const recent = await computer.snapshot(owner, "recent");
+  assert.deepEqual(recent.commands, history.slice(0, 5));
+  assert.equal(recent.commandRunning, true);
+  const full = await computer.snapshot(owner, "full");
+  assert.equal(full.commands.length, 100);
+  assert.equal(full.commandRunning, true);
+  assert.equal(full.commands.some(command => command.status === "running"), false);
+  assert.equal((await db.get<ComputerCommand>(owner, commandKind, old.id))?.status, "running");
+
+  await db.put(owner, "computer-state", { ...lease, expiresAt: 0 });
+  assert.deepEqual((await computer.snapshot(owner, "none")).commands, []);
+  assert.equal((await db.get<ComputerCommand>(owner, commandKind, old.id))?.status, "interrupted");
+  assert.equal((await computer.snapshot(owner, "recent")).commandRunning, false);
+
+  await db.put(owner, commandKind, old);
+  await db.put(owner, "computer-state", lease);
+  assert.deepEqual((await computer.stop(owner, "none")).commands, []);
+  const stopped = await db.get<ComputerCommand>(owner, commandKind, old.id);
+  assert.equal(stopped?.status, "interrupted");
+  assert.match(stopped?.stderr ?? "", /Stopped by the user/);
+  assert.deepEqual(await db.get(other, commandKind, old.id), old);
+  assert.deepEqual(await db.get(owner, "computer-commands", old.id), old);
+});
+
+test("a command completed during lease cleanup stays successful in storage and the same snapshot", async t => {
+  const { computer, owner } = service(fake());
+  const [completed] = await seedHistory(owner, 5);
+  await db.put(owner, commandKind, { ...completed, status: "running", stdout: "" });
+  const patch = records.patchPersonalComputerRecord.bind(records);
+  t.mock.method(records, "patchPersonalComputerRecord", async (...args: Parameters<typeof patch>) => {
+    await db.put(owner, commandKind, completed);
+    return patch(...args);
+  }, { times: 1 });
+  const recent = await computer.snapshot(owner, "recent");
+  assert.equal(recent.hasEarlierCommands, false);
+  assert.equal(recent.commandRunning, false);
+  assert.deepEqual(recent.commands[0], completed);
+  assert.deepEqual(await db.get(owner, commandKind, completed.id), completed);
+});
+
+test("replaying an old operation reconciles an expired lease without rerunning or accepting changed input", async () => {
+  const f = fake({ boxes: [{}] });
+  const { computer, owner, restarted } = service(f);
+  const api = new PersonalAgentComputerService(computer, {} as PersonalAgentFileService);
+  const input = { operation: "run", command: "sample", operationId: "replay", cwd: "/workspace" };
+  const first = await api.write(owner, input) as ComputerCommand;
+  await db.put(owner, commandKind, { ...first, status: "running", startedAt: "2025-01-01T00:00:00.000Z" });
+  await seedHistory(owner);
+  const retry = new PersonalAgentComputerService(restarted(), {} as PersonalAgentFileService);
+  const replay = await retry.write(owner, input) as ComputerCommand;
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.status, "interrupted");
+  assert.deepEqual(await retry.write(owner, input), replay);
+  await assert.rejects(retry.write(owner, { ...input, command: "different" }), { status: 409 });
+  await assert.rejects(retry.write(owner, { ...input, cwd: "/workspace/elsewhere" }), { status: 409 });
+  assert.equal(f.calls.run.length, 1);
+});
+
 test("each desktop action maps to one xdotool call; coordinates and keys are validated", () => {
   const input = (raw: unknown) => desktopInput(desktopActionSchema.parse(raw));
   assert.equal(input({ action: "screenshot" }), undefined);

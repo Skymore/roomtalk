@@ -1,6 +1,6 @@
 import React from 'react';
 import {Button,Input,Spinner,Textarea} from '@heroui/react';
-import {FilePlus2,FileText,Folder,FolderPlus,RefreshCw} from 'lucide-react';
+import {ChevronDown,FilePlus2,FileText,Folder,FolderPlus,RefreshCw} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {readComputer,changeComputer,type ComputerSnapshot,type ComputerCommand,type ComputerDirectory} from '../../utils/personalComputer';
 import type {PersonalAgentFile} from '../../utils/personalAgent';
@@ -17,15 +17,22 @@ type DocumentList = Omit<React.ComponentProps<typeof ComputerDocuments>, 'copy'>
 };
 const panel='space-y-2 border-t border-divider pt-3';
 const message=(error:unknown)=>error instanceof Error?error.message:String(error);
-export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:string;tab:'Terminal'|'Files'|'Desktop';onSnapshot:(snapshot:ComputerSnapshot)=>void;documents?:DocumentList}){
+type History = 'none'|'recent'|'full';
+function recentCommands(snapshot:ComputerSnapshot){
+  return {...snapshot,history:'recent' as const,commands:snapshot.commands.slice(0,5),hasEarlierCommands:snapshot.commands.length>5};
+}
+export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:string;tab:'Browser'|'Terminal'|'Files'|'Desktop';onSnapshot:(snapshot:ComputerSnapshot)=>void;documents?:DocumentList}){
   const {t}=useTranslation();
-  const [snapshot,setSnapshot]=React.useState<ComputerSnapshot>();
+  const [snapshot,setSnapshot]=React.useState<ComputerSnapshot & {history:History}>();
   const [controlError,setControlError]=React.useState('');
   const [connectionError,setConnectionError]=React.useState<'denied'|'offline'>();
   const [commandError,setCommandError]=React.useState<{cwd?:boolean;message:string}>();
   const [busy,setBusy]=React.useState(false);
   const [executing,setExecuting]=React.useState(false);
-  const [showHistory,setShowHistory]=React.useState(false);
+  const [historyRequest,setHistoryRequest]=React.useState<'loading'|'failed'>();
+  const historyId=React.useId();
+  const showHistory=snapshot?.history==='full';
+  const history:History=tab!=='Terminal'?'none':showHistory?'full':'recent';
   const [editingCommand,setEditingCommand]=React.useState(false);
   const [command,setCommand]=useComputerDraft('command');
   const [cwd,setCwd]=useComputerDraft('cwd');
@@ -41,6 +48,7 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
   const clearAccess=React.useCallback(()=>{
     version.current++;
     setSnapshot(undefined);
+    setHistoryRequest(undefined);
     setControlError('');
     setCommandError(undefined);
     setConnectionError('denied');
@@ -57,43 +65,68 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
     return true;
   },[clearAccess]);
 
-  const refresh=React.useCallback(async()=>{
-    if(polling.current===version.current || mutations.current)return;
+  const currentHistory=React.useRef(history);
+  React.useLayoutEffect(()=>{currentHistory.current=history;},[history]);
+  const refresh=React.useCallback(async(scope:History,expand=false)=>{
+    if((!expand && polling.current===version.current) || mutations.current)return;
     const request=++version.current;
     polling.current=request;
+    if(expand)setHistoryRequest('loading');
     try{
-      const next=await readComputer(clientId);
-      if(request===version.current){setSnapshot(next);setConnectionError(undefined);}
+      const next=await readComputer(clientId,'status',{history:scope});
+      if(request!==version.current)return;
+      // A refresh can finish after the user collapses the history. Keep its status and respect the current view.
+      const collapsed=scope==='full' && !expand && currentHistory.current==='recent';
+      setSnapshot(collapsed?recentCommands(next):{...next,history:scope});
+      setConnectionError(undefined);
+      if(expand)setHistoryRequest(undefined);
     }catch(error){
-      if(request===version.current && !handleDenied(error))setConnectionError('offline');
+      if(request!==version.current || handleDenied(error))return;
+      if(expand)setHistoryRequest('failed');
+      else setConnectionError('offline');
     }finally{if(polling.current===request)polling.current=undefined;}
   },[clientId,handleDenied]);
-  const commandActive=snapshot?.commands.some(item=>item.status==='running');
+  function toggleHistory(){
+    if(historyRequest==='loading' || busy || executing)return;
+    if(!showHistory){void refresh('full',true);return;}
+    setSnapshot(recentCommands(snapshot));
+  }
+  const commandActive=snapshot?.commandRunning ?? snapshot?.commands.some(item=>item.status==='running');
+  // A tab change supersedes reads, never a command that is still executing.
+  React.useLayoutEffect(()=>{
+    if(polling.current===version.current)version.current++;
+    setHistoryRequest(undefined);
+    if(tab!=='Terminal')setSnapshot(current=>current && current.history!=='none'
+      ? {...current,history:'none',commands:[],hasEarlierCommands:false,commandRunning:false}
+      : current);
+  },[tab]);
+  React.useEffect(()=>{
+    if(!denied)void refresh(currentHistory.current);
+  },[refresh,tab,executing,busy,denied]);
   React.useEffect(()=>{
     if(denied)return;
-    const poll=()=>{if(!document.hidden)void refresh();};
-    void refresh();
+    const poll=()=>{if(!document.hidden)void refresh(history);};
     document.addEventListener('visibilitychange',poll);
     const interval=(tab==='Desktop' && snapshot?.status==='running') || commandActive ?setInterval(poll,5000):undefined;
     return()=>{clearInterval(interval);document.removeEventListener('visibilitychange',poll);};
-  },[refresh,tab,executing,busy,snapshot?.status,commandActive,denied]);
+  },[refresh,tab,history,snapshot?.status,commandActive,denied]);
   React.useEffect(()=>()=>{version.current++;},[refresh]);
   React.useEffect(()=>{if(snapshot)onSnapshot(snapshot);},[snapshot,onSnapshot]);
 
   async function control(action:'start'|'stop'){
     if(busy)return;
-    setBusy(true);setControlError('');mutations.current++;
+    setBusy(true);setControlError('');setHistoryRequest(undefined);mutations.current++;
     const operation=++version.current;
     try{
-      const next=await changeComputer(clientId,action);
-      if(operation===version.current)setSnapshot(next);
+      const next=await changeComputer(clientId,action,{history});
+      if(operation===version.current)setSnapshot({...next,history});
     }catch(error){
       if(operation===version.current && !handleDenied(error))setControlError(message(error));
     }finally{setBusy(false);mutations.current--;}
   }
   async function run(){
-    if(!command.trim() || executing || busy || commandActive)return;
-    setExecuting(true);setCommandError(undefined);mutations.current++;
+    if(!command.trim() || executing || busy || commandActive || snapshot?.history==='none')return;
+    setExecuting(true);setCommandError(undefined);setHistoryRequest(undefined);mutations.current++;
     const operation=++version.current,submitted=draftVersion.current;
     try{
       const result=await changeComputer<ComputerCommand>(clientId,'run',{command,cwd,operationId:crypto.randomUUID()});
@@ -107,10 +140,12 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
     }finally{setExecuting(false);mutations.current--;}
   }
   const running=snapshot?.status==='running',commandRunning=executing || commandActive;
-  if(documents?.denied)return <ComputerDocuments {...documents} onRefresh={()=>{documents.onRefresh();void refresh();}}/>;
+  const editing=editingCommand || command.length!==0 || !snapshot?.commands.length;
+  const hasEarlier=snapshot?.hasEarlierCommands || (snapshot?.commands.length ?? 0)>5;
+  if(documents?.denied)return <ComputerDocuments {...documents} onRefresh={()=>{documents.onRefresh();setConnectionError(undefined);}}/>;
   if(denied)return <div className="flex flex-wrap items-center gap-2" data-testid="personal-computer-workspace">
     <p role="alert" className="text-sm text-danger">{t('personalComputerUnavailable')}</p>
-    <Button variant="light" onPress={()=>void refresh()}>{t('retry')}</Button>
+    <Button variant="light" onPress={()=>setConnectionError(undefined)}>{t('retry')}</Button>
   </div>;
   if(tab==='Files' && snapshot?.status==='unconfigured' && !snapshot.enabled && !controlError && !connectionError)return documents?<ComputerDocuments {...documents}/>:null;
   return <div className="space-y-4 [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg" data-testid="personal-computer-workspace">
@@ -123,15 +158,16 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
       </div>
       {snapshot?.enabled && <div className="flex flex-wrap gap-1">
         <Button color={running?'default':'secondary'} variant={running?'flat':'solid'} isLoading={busy} onPress={()=>void control(running?'stop':'start')}>{t(running?'personalComputerStop':'personalComputerStart')}</Button>
-        <Button isIconOnly className="min-w-11" variant="light" aria-label={t('refresh')} isDisabled={busy} onPress={()=>{void refresh();setControlError('');}}><RefreshCw size={16}/></Button>
+        <Button isIconOnly className="min-w-11" variant="light" aria-label={t('refresh')} isDisabled={busy} onPress={()=>{void refresh(history);setControlError('');}}><RefreshCw size={16}/></Button>
       </div>}
     </section>
     {controlError && <p role="alert" className="text-sm text-danger">{controlError}</p>}
     {connectionError && <p role="alert" className="text-sm text-danger">{t('personalComputerStatusFailed')}</p>}
-    {!snapshot?.enabled && connectionError && <Button onPress={()=>{void refresh();setControlError('');}}>{t('retry')}</Button>}
+    {!snapshot?.enabled && connectionError && <Button onPress={()=>{void refresh(history);setControlError('');}}>{t('retry')}</Button>}
     {snapshot?.enabled && <>
-      <div className={tab==='Terminal'?'space-y-4':'hidden'}>
-        {editingCommand || command.length!==0 || snapshot.commands.length===0 ?
+      {tab==='Terminal' && snapshot.history==='none' && !connectionError && <Spinner size="sm" label={t('personalAgentLoading')}/>}
+      {tab==='Terminal' && (snapshot.history!=='none' || editingCommand || command.length>0) && <div className="space-y-4">
+        {editing &&
         <div className="flex flex-col gap-3">
           <Input variant="bordered" labelPlacement="outside" label={t('personalComputerCwd')} value={cwd} onValueChange={value=>{editDraft();setCwd(value);}}
             isInvalid={commandError?.cwd} errorMessage={commandError?.cwd?t('personalComputerCwdInvalid'):undefined} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off"/>
@@ -139,14 +175,25 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
           {commandError && !commandError.cwd && <p role="alert" className="text-sm text-danger">{commandError.message}</p>}
           {/[‘’“”]/.test(command) && <Button size="sm" onPress={()=>{editDraft();setCommand(text=>text.replace(/[‘’]/g,"'").replace(/[“”]/g,'"'));}}>{t('personalComputerStraightQuotes')}</Button>}
           <div className="flex flex-wrap items-center gap-3">
-            <Button color="secondary" isLoading={Boolean(commandRunning)} isDisabled={!running || !command.trim() || busy} onPress={()=>void run()}>{t('personalComputerRun')}</Button>
+            <Button color="secondary" isLoading={Boolean(commandRunning)} isDisabled={!running || !command.trim() || busy || snapshot.history==='none'} onPress={()=>void run()}>{t('personalComputerRun')}</Button>
             <span className="text-xs text-default-600">{t(snapshot.network==='enabled'?'personalComputerInternetHint':'personalComputerNetworkOff')}</span>
           </div>
-        </div>:<Button color="secondary" isDisabled={!running || busy || commandRunning} onPress={()=>setEditingCommand(true)}>{t('personalComputerNewCommand')}</Button>}
+        </div>}
         {commandRunning && <p className="text-sm text-default-500">{t('personalComputerWorking')}</p>}
-        {[...snapshot.commands].sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).slice(0,showHistory?undefined:5).map(run=><CommandReceipt key={run.id} run={run}/>)}
-        {snapshot.commands.length>5 && <Button size="sm" onPress={()=>setShowHistory(!showHistory)}>{t(showHistory?'personalComputerRecent':'personalComputerEarlier')}</Button>}
-      </div>
+        {(!editing || hasEarlier) && <div className="flex flex-wrap items-center gap-2">
+          {!editing && <Button color="secondary" isDisabled={!running || busy || commandRunning} onPress={()=>setEditingCommand(true)}>{t('personalComputerNewCommand')}</Button>}
+          {hasEarlier && <button type="button" className="ml-auto flex items-center gap-2 px-2 text-sm hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary"
+            aria-expanded={showHistory} aria-controls={historyId} aria-busy={historyRequest==='loading'}
+            aria-disabled={busy || executing || historyRequest==='loading'} onClick={toggleHistory}>
+            {t(showHistory?'personalComputerRecent':'personalComputerEarlier')}
+            {historyRequest==='loading'?<Spinner size="sm" aria-hidden="true"/>:<ChevronDown size={16} aria-hidden="true" className={showHistory?'rotate-180':undefined}/>}
+          </button>}
+          {historyRequest==='failed' && <p role="alert" className="w-full text-end text-sm text-danger">{t('personalComputerHistoryFailed')}</p>}
+        </div>}
+        <div id={historyId} className="space-y-4">
+          {snapshot.commands.slice(0,showHistory?undefined:5).map(run=><CommandReceipt key={run.id} run={run}/>)}
+        </div>
+      </div>}
       {snapshot.provider==='e2b-desktop' && tab==='Desktop' && (running?<div className="space-y-3"><p className="text-xs text-default-600">{t('personalComputerDesktopHint')}</p><DesktopStream clientId={clientId} running onDenied={handleDenied}/></div>:<p className="text-sm text-default-600">{t('personalComputerDesktopOffHint')}</p>)}
     </>}
     {snapshot?.enabled

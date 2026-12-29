@@ -162,7 +162,7 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
           <div ref={panel} role="tabpanel" id={`${id}-panel-${shown}`} aria-labelledby={`${id}-tab-${shown}`} tabIndex={0}
             className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-6 pt-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-secondary sm:px-6 [&_button]:min-h-11 [&_button]:rounded-lg">
             <div hidden={shown==='Browser'} className="mb-3 empty:hidden">
-              {isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot}
+              {isOpen && <LinuxWorkspace clientId={clientId} tab={shown} onSnapshot={onSnapshot}
                 documents={active==='Files'?{
                   files:documents?.files ?? [],total:documents?.total ?? 0,loading,loadingMore,error,
                   retry:retryable?()=>void refresh(documents,failure==='more'):undefined,

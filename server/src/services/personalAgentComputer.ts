@@ -1,7 +1,7 @@
 // Personal computer API mapped to OpenMuse's ComputerService. The copied provider
 // implementation retains its MIT notice in personalComputer/computer.ts.
 import { z } from 'openmuse-zod';
-import {ComputerService,computerCommandSchema,computerPathSchema,computerWriteSchema} from './personalComputer/computer';
+import {ComputerService,computerCommandSchema,computerHistorySchema,computerPathSchema,computerWriteSchema} from './personalComputer/computer';
 import {PersonalAgentFileService} from './personalAgentFiles';
 import {AppError} from './personalComputer/errors';
 export const PERSONAL_COMPUTER_API_PATH='/api/code-agent/room-context/personal-computer';
@@ -10,7 +10,7 @@ export class PersonalAgentComputerService {
   constructor(readonly computer:ComputerService,private readonly files:PersonalAgentFileService){}
   async read(clientId:string,input:Record<string,unknown>){
     switch(input.operation ?? 'status'){
-      case 'status':return this.computer.snapshot(clientId);
+      case 'status':return this.computer.snapshot(clientId,computerHistorySchema.parse(input.history));
       case 'list':return this.computer.list(clientId,input.path===undefined?undefined:computerPathSchema.parse(input).path);
       case 'read':return this.computer.read(clientId,computerPathSchema.parse(input).path);
       case 'desktop-url':return this.computer.desktopUrl(clientId);
@@ -23,8 +23,8 @@ export class PersonalAgentComputerService {
   }
   async write(clientId:string,input:Record<string,unknown>,options:{scope?:string;signal?:AbortSignal;claim?:{roomId:string;turnId:string}}={}){
     switch(input.operation){
-      case 'start':return this.computer.start(clientId);
-      case 'stop':return this.computer.stop(clientId);
+      case 'start':return this.computer.start(clientId,computerHistorySchema.parse(input.history));
+      case 'stop':return this.computer.stop(clientId,computerHistorySchema.parse(input.history));
       case 'run':return this.computer.execute(clientId,computerCommandSchema.parse(input),{idempotencyKey:`${options.scope || 'user'}:${z.string().min(1).max(120).parse(input.operationId)}`,signal:options.signal});
       case 'write':{const value=computerWriteSchema.parse(input);return this.computer.write(clientId,value.path,value.text);}
       case 'mkdir':return this.computer.mkdir(clientId,computerPathSchema.parse(input).path);

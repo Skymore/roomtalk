@@ -25,23 +25,25 @@ export function DesktopToolCard({clientId,step,live,onOpen}:{clientId:string;ste
     return true;
   },[]);
   React.useEffect(()=>{
-    if(!live || starting || denied)return;let alive=true,pending=false;
+    if(!live || starting || denied)return;
+    let alive=true,pending=false,running=false;
     const refresh=async()=>{
       if(pending || document.hidden)return;pending=true;
       try{
-        const value=await readComputer(clientId);
-        if(alive){setSnapshot(value);setStatusFailed(false);}
+        const value=await readComputer(clientId,'status',{history:'none'});
+        if(alive){running=value.status==='running';setSnapshot(value);setStatusFailed(false);}
       }catch(error){
         if(alive && !handleDenied(error))setStatusFailed(true);
       }finally{pending=false;}
     };
-    void refresh();const interval=step.loading || snapshot?.status==='running'?setInterval(()=>void refresh(),5000):undefined;
+    void refresh();
+    const interval=setInterval(()=>{if(step.loading || running)void refresh();},5000);
     document.addEventListener('visibilitychange',refresh);
     return()=>{alive=false;clearInterval(interval);document.removeEventListener('visibilitychange',refresh);};
-  },[clientId,live,starting,step.loading,snapshot?.status,denied,handleDenied]);
+  },[clientId,live,starting,step.loading,denied,handleDenied]);
   async function start(){
     setStarting(true);setStartError('');
-    try{setSnapshot(await changeComputer(clientId,'start'));}
+    try{setSnapshot(await changeComputer(clientId,'start',{history:'none'}));}
     catch(error){if(!handleDenied(error))setStartError(error instanceof Error?error.message:String(error));}
     finally{setStarting(false);}
   }
