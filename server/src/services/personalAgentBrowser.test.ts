@@ -3,11 +3,12 @@ import { describe, it } from 'node:test';
 import { Readable } from 'node:stream';
 import { PersonalAgentBrowserService, parsePersonalBrowserAction } from './personalAgentBrowser';
 import { CodexAuthCipher } from './codexConnection';
+import type { RoomStore } from '../repositories/store';
 import type { PersonalAgentBrowserObservation, PersonalAgentBrowserSession } from '../types';
 
 const source = { clientId: 'owner', roomId: 'private', turnId: 'actual-turn' };
 const cipher = new CodexAuthCipher('test-only-browser-profile-key');
-function fixture() {
+function fixture(overrides: Partial<RoomStore> = {}) {
   const objects = new Map<string, Buffer>(), requests = new Map<string, string>(), visits: PersonalAgentBrowserObservation[] = [];
   let session: PersonalAgentBrowserSession | null = null, active = true, rejectSave = false, failSave = false;
   let savedLease = '', workerInput: any, command = '';
@@ -25,6 +26,7 @@ function fixture() {
     acquireCodeAgentRoomLease: async (_room: string, turn: string, owner: string) => active ? null : { turnId: turn, ownerId: owner, fence: 7 },
     renewCodeAgentRoomLease: async (_room: string, turn: string, _owner: string, _now: string, _ttl: number, fence: number) => !active && fence === 7 ? { turnId: turn, fence } : null,
     releaseCodeAgentRoomLease: async (_room: string, _turn: string, _owner: string, fence: number) => fence === 7,
+    ...overrides,
   } as any, {
     setSandboxTimeout: async () => {},
     writeSecretFile: async (_handle: any, file: any) => { requests.set(file.path, file.content); },
@@ -45,6 +47,26 @@ function fixture() {
     end() { active = false; }, reject() { rejectSave = true; }, fail() { failSave = true; } };
 }
 describe('personal shared browser', () => {
+  it('lists session summaries in store order with one owner read and no per-room lookups', async () => {
+    const reads: string[] = [];
+    const updatedAt = '2026-12-28T10:00:00Z';
+    const main = { id: 'main', roomId: 'private', title: 'Home', url: 'https://example.org', status: 'closed' as const, updatedAt };
+    const other = { id: 'independent', roomId: 'separate', title: 'Map', url: 'https://example.org/map', status: 'error' as const, updatedAt };
+    const { service } = fixture({
+      async readPersonalAgentBrowserSessions(clientId) {
+        reads.push(clientId);
+        return [{ ...main, clientId, encryptedState: 'private', previewObjectKey: 'hidden' }, { ...other, clientId }];
+      },
+      readPersonalAgentRooms: async () => assert.fail('Unexpected room list'),
+      getRoomById: async () => assert.fail('Unexpected room read'),
+      getPersonalAgentBrowserSession: async () => assert.fail('Unexpected session read'),
+    });
+    assert.deepEqual(await service.sessions('owner'), { sessions: [
+      { ...main, previewUrl: `/api/personal-agent/browser/private/preview?version=${encodeURIComponent(updatedAt)}` },
+      other,
+    ] });
+    assert.deepEqual(reads, ['owner']);
+  });
   it('saves immutable sourced screenshots and encrypted login state without exposing it to the agent', async () => {
     const test = fixture();
     const result = await test.service.agent(source, { action: 'open', url: 'https://example.org', clientId: 'forged', turnId: 'forged' });

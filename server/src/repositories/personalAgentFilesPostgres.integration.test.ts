@@ -33,6 +33,30 @@ describe('personal files PostgreSQL',{ skip: !url },()=>{
     await store.releaseCodeAgentRoomLease(room.id,turnId,'file-test',lease.fence);
     assert.equal(await store.savePersonalAgentFile(record(),{ roomId:room.id,turnId }),null);
   });
+  it('lists only owned browser summaries in room order and removes cleared sessions', async () => {
+    const { mainRoomId } = await store.ensurePersonalAgentProfile(other);
+    const archive = await store.createPersonalAgentThread(other, 'Archive');
+    const task = await store.createPersonalAgentThread(other, 'Rail map');
+    const browser = await store.createPersonalAgentThread(other, 'Timetable');
+    const foreign = await store.createPersonalAgentThread(owner, 'Unrelated');
+    await store.updatePersonalAgentThread(other, archive.id, { archived: true });
+    await pool.query("UPDATE rooms SET personal_agent_thread_kind='browser' WHERE id=$1", [browser.id]);
+    await pool.query(`UPDATE rooms SET last_activity_at=now()-r.idle * interval '1 day', created_at=now()-r.age * interval '1 day'
+      FROM (VALUES ($1,4,5), ($2,2,3), ($3,1,4), ($4,1,2)) AS r(room_id,idle,age)
+      WHERE id=r.room_id`, [mainRoomId, archive.id, task.id, browser.id]);
+    for (const [roomId, status] of [[mainRoomId,'active'], [archive.id,'closed'], [task.id,'active'], [browser.id,'error'], [foreign.id,'active']]) {
+      await pool.query(`INSERT INTO personal_agent_browser_sessions (id,room_id,client_id,url,title,encrypted_state,status,preview_object_key)
+        VALUES ($1,$2,$3,'https://example.org','Rail','private',$4,'preview')`, [randomUUID(), roomId, other, status]);
+    }
+    const sessions = await store.readPersonalAgentBrowserSessions(other);
+    assert.deepEqual(sessions.map(s => [s.roomId, s.status]), [
+      [mainRoomId,'active'], [browser.id,'error'], [task.id,'active'], [archive.id,'closed'],
+    ]);
+    assert.ok(sessions.every(s => !('encryptedState' in s) && s.previewObjectKey === 'preview'));
+    assert.equal((await store.readPersonalAgentBrowserSessions(owner)).some(s => s.roomId === foreign.id), false);
+    await store.clearRoomMessages(browser.id);
+    assert.deepEqual((await store.readPersonalAgentBrowserSessions(other)).map(s => s.roomId), [mainRoomId, task.id, archive.id]);
+  });
   it('hydrates actual task files and independent browser sessions after restart',async()=>{
     const source=await store.createPersonalAgentThread(owner,'Task with real artifacts'),browser=await store.createPersonalAgentThread(owner,'Independent browser'),turnId=randomUUID(),now=new Date().toISOString();
     await store.upsertRoomAgentTurn({id:turnId,roomId:source.id,backend:'codex-app-server',assistantName:'Agent',status:'running',startedAt:now,updatedAt:now});

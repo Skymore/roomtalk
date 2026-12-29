@@ -620,6 +620,11 @@ const mapRoom = (row: RoomRow): Room => {
   return room;
 };
 
+const mapPersonalAgentBrowserSummary = (row: Record<string, any>): PersonalAgentBrowserSession => ({
+  id: row.id, clientId: row.client_id, roomId: row.room_id, url: row.url, title: row.title,
+  status: row.status, previewObjectKey: row.preview_object_key || undefined, updatedAt: toIsoString(row.updated_at),
+});
+
 const mapPersonalAgentProfile = (row: Record<string, any>): PersonalAgentProfile => ({
   clientId: row.client_id,
   name: row.name,
@@ -1559,6 +1564,16 @@ export class PostgresStore implements DurableRoomStore {
       encryptedState: row.encrypted_state || undefined,status:row.status,previewObjectKey:row.preview_object_key || undefined, updatedAt: toIsoString(row.updated_at) } : null;
   }
 
+  async readPersonalAgentBrowserSessions(clientId: string): Promise<PersonalAgentBrowserSession[]> {
+    const result = await this.pool.query(`
+      SELECT s.id,s.client_id,s.room_id,s.url,s.title,s.status,s.preview_object_key,s.updated_at
+      FROM personal_agent_browser_sessions s
+      JOIN rooms room ON room.id=s.room_id
+      WHERE s.client_id=$1 AND room.personal_agent_owner_id=$1 AND room.creator_id=$1
+      ORDER BY room.personal_agent_thread_kind='main' DESC, room.last_activity_at DESC, room.created_at DESC`, [clientId]);
+    return result.rows.map(mapPersonalAgentBrowserSummary);
+  }
+
   async readPersonalAgentTaskBrowsers(clientId: string, roomId: string, turnId?: string): Promise<PersonalAgentBrowserSession[]> {
     const result = await this.pool.query(`
       SELECT s.id,s.client_id,s.room_id,s.url,s.title,s.status,s.preview_object_key,s.updated_at
@@ -1572,10 +1587,7 @@ export class PostgresStore implements DurableRoomStore {
       JOIN personal_agent_browser_sessions s ON s.id=latest.browser_session_id AND s.client_id=$1
       JOIN rooms target ON target.id=s.room_id AND target.personal_agent_owner_id=$1 AND target.creator_id=$1
       ORDER BY latest.created_at DESC,latest.id`, [clientId, roomId, turnId ?? null]);
-    return result.rows.map(row => ({
-      id: row.id, clientId: row.client_id, roomId: row.room_id, url: row.url, title: row.title,
-      status: row.status, previewObjectKey: row.preview_object_key || undefined, updatedAt: toIsoString(row.updated_at),
-    }));
+    return result.rows.map(mapPersonalAgentBrowserSummary);
   }
 
   async savePersonalAgentBrowser(session: PersonalAgentBrowserSession, leaseTurnId: string, observation?: PersonalAgentBrowserObservation): Promise<boolean> {

@@ -52,6 +52,7 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,onDocument}:{clientId:st
     }catch(error){setError(message(error));}finally{setExecuting(false);mutations.current--;void refresh();}
   }
   const running=snapshot?.status==='running',commandRunning=executing || commandActive;
+  if(tab==='Files' && snapshot?.status==='unconfigured' && !snapshot.enabled && !error && !connectionError)return null;
   return <div className="space-y-4 [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg" data-testid="personal-computer-workspace">
     <section className="flex flex-wrap items-center justify-between gap-2 border-b border-divider pb-3">
       <div className="min-w-0 flex-1 basis-48">
@@ -70,9 +71,9 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,onDocument}:{clientId:st
     {snapshot?.enabled && <>
       <div className={tab==='Terminal'?'space-y-4':'hidden'}>
         {editingCommand || command.length!==0 || snapshot.commands.length===0 ?
-        <div className="space-y-3">
-          <Input label={t('personalComputerCwd')} value={cwd} onValueChange={setCwd} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off"/>
-          <Textarea label={t('personalComputerCommand')} placeholder={t('personalComputerCommandExample')} value={command} onValueChange={setCommand} maxLength={16000} minRows={3} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off" spellCheck="false"/>
+        <div className="flex flex-col gap-3">
+          <Input variant="bordered" labelPlacement="outside" label={t('personalComputerCwd')} value={cwd} onValueChange={setCwd} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off"/>
+          <Textarea variant="bordered" labelPlacement="outside" label={t('personalComputerCommand')} placeholder={t('personalComputerCommandExample')} value={command} onValueChange={setCommand} maxLength={16000} minRows={3} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off" spellCheck="false"/>
           {/[‘’“”]/.test(command) && <Button size="sm" onPress={()=>setCommand(text=>text.replace(/[‘’]/g,"'").replace(/[“”]/g,'"'))}>{t('personalComputerStraightQuotes')}</Button>}
           <div className="flex flex-wrap items-center gap-3">
             <Button color="secondary" isLoading={Boolean(commandRunning)} isDisabled={!running || !command.trim() || busy} onPress={()=>void run()}>{t('personalComputerRun')}</Button>
@@ -124,12 +125,12 @@ function ComputerFiles({clientId,running,active,onDocument}:{clientId:string;run
   const openPdf=(path:string)=>act(async()=>{const {file}=await changeComputer<{file:PersonalAgentFile}>(clientId,'import-pdf',{path});if(mounted.current)onDocument(file);});
   const save=()=>act(async()=>{if(!editor)return;const sent=editor;await changeComputer(clientId,'write',{path:sent.path,text:sent.text});if(mounted.current){setEditor(current=>current?.path===sent.path?{...current,saved:sent.text,savedPath:sent.path}:current);setNotice(t('personalComputerSaved'));setRetry(value=>value+1);}});
   const mkdir=()=>act(async()=>{await changeComputer(clientId,'mkdir',{path:`${path}/${folder?.trim()}`});if(mounted.current){setFolder(undefined);setRetry(value=>value+1);}});
-  return <section className="space-y-3" data-testid="personal-computer-files">
+  return <section className="flex flex-col gap-3" data-testid="personal-computer-files">
     <div className="flex justify-between"><h3 className="font-semibold">{t('personalComputerWorkspaceFiles')}</h3>{(busy || loading) && <Spinner size="sm"/>}</div>{!editor && <p className="break-all font-mono text-xs text-default-600">{path}</p>}
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}{notice && <p role="status" className="text-xs text-success">{notice}</p>}{!running && <p className="text-sm text-default-500">{t('personalComputerStartFiles')}</p>}
     {editor?<>
-      <Input label={t('personalComputerFilePath')} value={editor.path} onValueChange={path=>setEditor({...editor,path})} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none"/>
-      <Textarea label={t('personalComputerFileContents')} value={editor.text} onValueChange={text=>setEditor({...editor,text})} minRows={10} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none" spellCheck="false"/>
+      <Input variant="bordered" labelPlacement="outside" label={t('personalComputerFilePath')} value={editor.path} onValueChange={path=>setEditor({...editor,path})} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none"/>
+      <Textarea variant="bordered" labelPlacement="outside" label={t('personalComputerFileContents')} value={editor.text} onValueChange={text=>setEditor({...editor,text})} minRows={10} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none" spellCheck="false"/>
       <div className="flex flex-wrap gap-2"><Button color="secondary" isLoading={busy} isDisabled={!running || !editor.path.trim()} onPress={()=>void save()}>{t('personalComputerSaveFile')}</Button><Button isDisabled={busy} onPress={()=>{setEditor(undefined);setNotice('');}}>{t(dirty?'personalComputerDiscard':'personalComputerBackFiles')}</Button></div>
     </>:<>
       <div className="flex flex-wrap gap-2">
@@ -138,7 +139,7 @@ function ComputerFiles({clientId,running,active,onDocument}:{clientId:string;run
         <Button size="sm" isDisabled={!running || busy} onPress={()=>setFolder('')}>{t('personalComputerNewFolder')}</Button><Button isIconOnly variant="light" className="min-w-11" aria-label={t('personalComputerRefreshFiles')} isDisabled={!running || busy} onPress={()=>setRetry(retry+1)}><RefreshCw size={16}/></Button><Button size="sm" isDisabled={!running || busy} onPress={()=>setImporting(!importing)}>{t(importing?'personalComputerHideDocuments':'personalComputerCopyDocument')}</Button>
       </div>
       {importing && <section className={panel}><h4 className="font-semibold">{t('personalComputerChoosePdf')}</h4><p className="text-xs text-default-500">{t('personalComputerReplaceHint')}</p>{files.map(file=><Button key={file.id} variant="light" className="h-auto w-full justify-start whitespace-normal py-2 text-left" isDisabled={busy} onPress={()=>void importDocument(file)}>{file.name}</Button>)}{!files.length && <p className="text-sm text-default-500">{t('personalComputerNoDocuments')}</p>}</section>}
-      {folder!==undefined && <section className={panel}><Input label={t('personalComputerFolderName')} value={folder} onValueChange={setFolder} autoCapitalize="none" autoCorrect="off"/><div className="flex flex-wrap gap-2"><Button color="secondary" isDisabled={!running || loading || !folder.trim()} isLoading={busy} onPress={()=>void mkdir()}>{t('personalComputerCreateFolder')}</Button><Button isDisabled={busy} onPress={()=>setFolder(undefined)}>{t('cancel')}</Button></div></section>}
+      {folder!==undefined && <section className={panel}><Input variant="bordered" labelPlacement="outside" label={t('personalComputerFolderName')} value={folder} onValueChange={setFolder} autoCapitalize="none" autoCorrect="off"/><div className="flex flex-wrap gap-2"><Button color="secondary" isDisabled={!running || loading || !folder.trim()} isLoading={busy} onPress={()=>void mkdir()}>{t('personalComputerCreateFolder')}</Button><Button isDisabled={busy} onPress={()=>setFolder(undefined)}>{t('cancel')}</Button></div></section>}
       {running && directory?.path===path && directory.entries.map(entry=><button key={entry.path} type="button" disabled={busy || loading} className="flex w-full items-center gap-3 border-b border-default-200 py-3 text-left" onClick={()=>{
         if(entry.type==='directory'){setNotice('');setPath(entry.path);}else if(/\.pdf$/i.test(entry.name))void openPdf(entry.path);else void read(entry.path);
       }}>{entry.type==='directory'?<Folder size={16} className="shrink-0"/>:<FileText size={16} className="shrink-0"/>}<span className="min-w-0 flex-1 break-all text-sm">{entry.name}</span><span className="text-xs text-default-500">{entry.type==='directory'?t('personalComputerFolder'):entry.type==='symlink'?t('personalComputerSymlink'):`${Math.max(1,Math.ceil(entry.size/1024))} KB`}</span></button>)}

@@ -540,3 +540,11 @@
 - 每条会话目前都在挂载时读取整张预览，任务越长，要等的图越多。按 PA-07 和[展开控件](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)把预览和实际接管分开。标题、地址、必要的状态和操作放在一起，默认不读大图。保留会话隔离提示。键盘展开才取该图，收起释放，换账号或失权时迟到的预览不得显示。预览暂时出错仍可重试，操作保留[可读名称](https://www.w3.org/WAI/ARIA/apg/patterns/button/)。手机和桌面核对真实页面、长标题、预览请求数和接管目标，只使用合成资料。
 - 助理电脑的 6 条模拟会话有 4 张可用预览。旧版打开即请求 4 次。让第一张延迟，刷新会话列表返回 403 之后再放行，仍能看到先前的网页标题、截图和接管。模拟账号切换后也能复现迟到的图。沿用 [React 的过期请求处理](https://react.dev/reference/react/useEffect#fetching-data-with-effects)，列表失权时移除会话和文件，旧列表不能恢复已移除的内容。收起或切换页面保留未提交的网址，不在刷新时触发接管。
 - 390 像素初版把 weekend/map 的最后一个字母和 north/monday 的最后一个字母挤到下一行。把展开箭头与标题对齐，地址用整行，借助 [HTML 换行机会](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/wbr)在路径分隔处换行。保留可复制的完整地址，核查同一组中英长标题和三种宽度。
+
+### PA-30 · 助手电脑的会话和文档
+
+- 在隔离 PostgreSQL 的 50 个本人房间中放 4 个会话。只调用列出会话的方法就执行 101 条查询，其中 50 条从会话表读取所有字段。按 [PostgreSQL 联表规则](https://www.postgresql.org/docs/17/queries-table-expressions.html)读取有会话的本人房间，只选摘要。以同一组数据和[查询计划](https://www.postgresql.org/docs/17/using-explain.html)核对一次查询、主房优先、按房间最后活动和创建时间倒序。保留独立、归档、关闭和待重连会话。检查房主、创建人、会话账号一致，清空后不再列出。继续走原有鉴权和预览接口，不更改数据库结构、执行器、凭据和访问历史分页。
+- 旧版刚打开浏览器就读文件，文件返回 503 时网页列表也空。反过来，浏览器出错或还没返回，文件页看不到已经收到的文档。根因是[两项读取合并等待](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all)。只读取正在看的栏目，终端和桌面不拉这两个列表。切换、关闭、进入接管后停止原栏轮询，页面隐藏或慢请求未完时跳过定时刷新。旧响应不得覆盖新内容。失败只在当前栏提示，临时失败保留已读内容并能重试。401、403 清除私人内容，换账号不复用草稿。
+- 合成 51 份 PDF 时第 51 份在助手电脑找不到。末尾的“导入 PDF”实际打开文件库。按 [WCAG 操作目的](https://www.w3.org/WAI/WCAG22/Understanding/link-purpose-in-context.html)把“全部文件”放在文档标题旁，保留现有文件入口。进入文件库可翻页到最早一份，仍可导入和打开文件。工作区未配置时不用在文档上方再显示终端设置说明，终端保留配置状态和指引。已配置工作区的文件、编辑器、控制和网络提示仍可用。
+- 依照 [WAI 标签页交互](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)保持栏目可见，支持方向键、首尾键、回车或空格选择。保留网址、命令与未保存的文件草稿，切换和刷新本身不打开网页、不执行命令。用 320、390、1280 像素和同一组合成数据检查触控、键盘、标题、权限、失败、恢复和长列表。
+- 在已配置的工作区打开 welcome.txt，首轮 320 和 390 像素截图里“文件路径”压在工作区标题上，“文件内容”压住路径框。检查本项目安装的 HeroUI 组件和[输入框标签位置](https://v2.heroui.com/docs/components/input#label-placements)，按 [WAI 表单标签](https://www.w3.org/WAI/tutorials/forms/labels/)把名称放到控件上方。检查路径、正文、终端命令与新建文件夹的标签不遮挡标题、控件或操作，保留键盘焦点和草稿。

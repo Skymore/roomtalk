@@ -839,6 +839,7 @@ export interface DurableRoomStore {
   dismissPersonalAgentIdea?(clientId: string, id: string, expectedUpdatedAt: string): Promise<PersonalAgentIdea | null>;
   acceptPersonalAgentIdea?(input: { clientId: string; id: string; expectedUpdatedAt: string; room: Room; message: Message }): Promise<{ idea: PersonalAgentIdea; room: Room } | null>;
   getPersonalAgentBrowserSession?(clientId: string, roomId: string): Promise<PersonalAgentBrowserSession | null>;
+  readPersonalAgentBrowserSessions?(clientId: string): Promise<PersonalAgentBrowserSession[]>;
   readPersonalAgentTaskBrowsers?(clientId: string, roomId: string, turnId?: string): Promise<PersonalAgentBrowserSession[]>;
   savePersonalAgentBrowser?(session: PersonalAgentBrowserSession, leaseTurnId: string, observation?: PersonalAgentBrowserObservation): Promise<boolean>;
   readPersonalAgentBrowserObservations?(clientId: string, options: { roomId?: string; turnId?: string; id?: string; limit?: number; offset?: number }): Promise<{ observations: PersonalAgentBrowserObservation[]; total: number }>;
@@ -1155,6 +1156,11 @@ export class CompositeRoomStore implements RoomStore {
   getPersonalAgentBrowserSession(clientId: string, roomId: string) {
     if (!this.durableStore.getPersonalAgentBrowserSession) throw new Error('Personal browsing requires PostgreSQL');
     return this.durableStore.getPersonalAgentBrowserSession(clientId, roomId);
+  }
+
+  readPersonalAgentBrowserSessions(clientId: string) {
+    if (!this.durableStore.readPersonalAgentBrowserSessions) throw new Error('Personal browsing requires PostgreSQL');
+    return this.durableStore.readPersonalAgentBrowserSessions(clientId);
   }
 
   readPersonalAgentTaskBrowsers(clientId: string, roomId: string, turnId?: string) {

@@ -64,10 +64,9 @@ export class PersonalAgentBrowserService {
     if (!room || room.personalAgentOwnerId !== clientId || room.creatorId !== clientId) throw new PersonalAgentBrowserError('Browser not found', 404);
     return room;
   }
-  async sessions(clientId:string){
-    const rooms=await this.store.readPersonalAgentRooms!(clientId);
-    const sessions=await Promise.all(rooms.map(room=>this.current(clientId,room.id)));
-    return {sessions:sessions.flatMap(value=>value.session?[value.session]:[])};
+  async sessions(clientId: string) {
+    const sessions = await this.store.readPersonalAgentBrowserSessions!(clientId);
+    return { sessions: sessions.map(personalBrowserMetadata) };
   }
   async preview(clientId:string,roomId:string){
     await this.ownedRoom(clientId,roomId);

@@ -1,6 +1,6 @@
 import React from 'react';
 import {Button,Input,Modal,ModalBody,ModalContent,ModalHeader} from '@heroui/react';
-import {ChevronDown,FileText,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
+import {ChevronDown,ChevronRight,FileText,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {requestPersonalAgent,readPersonalBrowserPreview,readPersonalAgentFiles,type PersonalAgentFile,type PersonalBrowserFrame} from '../utils/personalAgent';
 import type {ComputerSnapshot} from '../utils/personalComputer';
@@ -15,89 +15,148 @@ export function PersonalAgentComputer(props:{clientId:string;mainRoomId:string;a
 }
 function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{clientId:string;mainRoomId:string;available:boolean;initialTab?:'Desktop';isOpen:boolean;onClose:()=>void;onFiles:(file?:PersonalAgentFile)=>void}){
   const {t}=useTranslation();const [tab,setTab]=useComputerDraft('tab');
-  React.useEffect(()=>{if(isOpen && initialTab)setTab(initialTab);},[isOpen,initialTab,setTab]);
+  const [opened,setOpened]=React.useState(false);
+  React.useEffect(()=>{
+    if(isOpen && initialTab)setTab(initialTab);
+    setOpened(isOpen);
+  },[isOpen,initialTab,setTab]);
   const [desktop,setDesktop]=React.useState<boolean>();
   const [busy,setBusy]=React.useState(false);
   const [url,setUrl]=React.useState('');
-  const [error,setError]=React.useState('');
-  const [sessions,setSessions]=React.useState<PersonalBrowserFrame['session'][]>([]);
-  const [files,setFiles]=React.useState<PersonalAgentFile[]>([]);
   const [browser,setBrowser]=React.useState<{roomId:string;url?:string}>();
   const onSnapshot=React.useCallback((value:ComputerSnapshot)=>{if(value.status!=='error')setDesktop(value.provider==='e2b-desktop' && value.status==='running');},[]);
-  const revision=React.useRef(0);
-  const opening=React.useRef(false);
-  const unavailable=t('personalPendingUnavailable');
-  const fail=React.useCallback((error:unknown)=>{
-    const status=(error as {status?:number})?.status;
-    if(status===401 || status===403){
-      revision.current++;
-      opening.current=false;
-      setSessions([]);setFiles([]);setBrowser(undefined);setError(unavailable);
-      return;
-    }
-    setError(error instanceof Error?error.message:String(error));
-  },[unavailable]);
-  const refresh=React.useCallback(async()=>{
-    const request=revision.current+1;
-    revision.current=request;
-    try{
-      const [browsers,documents]=await Promise.all([
-        requestPersonalAgent<{sessions:PersonalBrowserFrame['session'][]}>(clientId,'/browsers'),
-        readPersonalAgentFiles(clientId),
-      ]);
-      if(request!==revision.current)return;
-      setSessions(browsers.sessions);setFiles(documents.files);setError('');
-    }catch(error){if(request===revision.current)fail(error);}
-  },[clientId,fail]);
-  React.useEffect(()=>{
-    if(!isOpen)return;
-    void refresh();
-    const timer=setInterval(()=>{if(!document.hidden)void refresh();},10000);
-    return()=>{revision.current++;opening.current=false;clearInterval(timer);};
-  },[isOpen,refresh]);
-  const shown=desktop===false && tab==='Desktop'?'Terminal':tab;
+  const selected=!opened && initialTab ? initialTab : tab;
+  const shown=!desktop && selected==='Desktop'?'Terminal':selected;
   const tabs=desktop?['Browser','Desktop','Terminal','Files'] as const:['Browser','Terminal','Files'] as const;
+  const active=isOpen && !browser && (shown==='Browser' || shown==='Files') ? shown : undefined;
+  const [list,setList]=React.useState<{sessions:PersonalBrowserFrame['session'][]} | {files:PersonalAgentFile[]}>();
+  const [failure,setFailure]=React.useState<'denied'|'retry'>();
+  const [openError,setOpenError]=React.useState('');
+  const pending=React.useRef<object>();
+  const opening=React.useRef(false);
+  const sessions=list && 'sessions' in list ? list.sessions : [];
+  const files=list && 'files' in list ? list.files : [];
+  const loading=Boolean(active && !list && !failure);
+  const retryable=failure==='retry';
+  const error=failure==='denied' ? t('personalPendingUnavailable') :
+    retryable ? t(active==='Browser'?'personalComputerSessionsLoadFailed':'personalFilesLoadFailed') : openError;
+
+  const denied=React.useCallback((error:unknown)=>{
+    const status=(error as {status?:number})?.status;
+    if(status!==401 && status!==403)return false;
+    pending.current=undefined;
+    opening.current=false;
+    setList(undefined);setOpenError('');setFailure('denied');
+    return true;
+  },[]);
+  const refresh=React.useCallback(async()=>{
+    if(!active)return;
+    const request={};
+    pending.current=request;
+    try{
+      const result=active==='Browser'
+        ? await requestPersonalAgent<{sessions:PersonalBrowserFrame['session'][]}>(clientId,'/browsers')
+        : await readPersonalAgentFiles(clientId);
+      if(pending.current!==request)return;
+      setList(result);setFailure(undefined);
+    }catch(error){
+      if(pending.current===request && !denied(error))setFailure('retry');
+    }finally{
+      if(pending.current===request)pending.current=undefined;
+    }
+  },[active,clientId,denied]);
+
+  React.useEffect(()=>{
+    setList(undefined);setFailure(undefined);setOpenError('');
+    if(!active)return;
+    void refresh();
+    const timer=setInterval(()=>{if(!document.hidden && !pending.current)void refresh();},10000);
+    return()=>{pending.current=undefined;opening.current=false;clearInterval(timer);};
+  },[active,refresh]);
+
   const openBrowser=async()=>{
     if(busy || !url.trim())return;
     opening.current=true;
-    setBusy(true);setError('');
+    setBusy(true);setOpenError('');
     try{
       const saved=await requestPersonalAgent<PersonalBrowserFrame>(clientId,'/browsers','POST',{url:/^https?:\/\//i.test(url)?url:`https://${url}`});
       if(opening.current)setBrowser({roomId:saved.session.roomId});
-    }catch(error){if(opening.current)fail(error);}finally{opening.current=false;setBusy(false);}
+    }catch(error){
+      if(opening.current && !denied(error))setOpenError(error instanceof Error?error.message:String(error));
+    }finally{opening.current=false;setBusy(false);}
   };
+  const id=React.useId();
+  const panel=React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(()=>{if(panel.current)panel.current.scrollTop=0;},[shown]);
+  function moveTab(event:React.KeyboardEvent<HTMLButtonElement>,index:number){
+    const count=tabs.length;
+    let next:number;
+    switch(event.key){
+      case 'ArrowLeft': next=(index+count-1)%count;break;
+      case 'ArrowRight': next=(index+1)%count;break;
+      case 'Home': next=0;break;
+      case 'End': next=count-1;break;
+      default:return;
+    }
+    event.preventDefault();
+    document.getElementById(`${id}-tab-${tabs[next]}`)?.focus();
+  }
   const refreshButton = <Button isIconOnly variant="light" className="min-w-11" aria-label={t('refresh')} onPress={()=>void refresh()}><RefreshCw size={16}/></Button>;
+  const listStatus=error ? <div className="flex flex-wrap items-center gap-2">
+    <p role="alert" className="text-sm text-danger">{error}</p>
+    {retryable && <Button size="sm" variant="light" onPress={()=>void refresh()}>{t('retry')}</Button>}
+  </div> : loading ?
+    <p role="status" className="text-sm text-default-600">{t('personalAgentLoading')}</p> : null;
   return <>
-    <Modal isOpen={isOpen && !browser} onClose={onClose} size="4xl" scrollBehavior="inside" classNames={{base:'max-h-[90dvh] bg-content1'}}>
+    <Modal isOpen={isOpen && !browser} onClose={onClose} size="4xl" scrollBehavior="inside"
+      classNames={{base:'max-h-[90dvh] bg-content1',closeButton:'flex size-11 items-center justify-center rounded-lg'}}>
       <ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere]">
-        <ModalHeader className="pr-12"><h2>{t('personalComputerTitle')}</h2></ModalHeader>
-        <ModalBody className="gap-4 pb-6 [&_button]:min-h-11 [&_button]:rounded-lg">
-          <div className="flex flex-wrap gap-1 border-b border-divider pb-1" role="tablist" aria-label={t('personalComputerTabs')}>
-            {tabs.map(item=>{
-              const TabIcon={Browser:Globe,Desktop:Monitor,Terminal,Files:Folder}[item];
-              return <Button key={item} size="sm" role="tab" aria-selected={shown===item} variant="light" className="min-w-11 gap-1 px-2 aria-selected:font-semibold aria-selected:text-secondary aria-selected:underline aria-selected:underline-offset-4"
-                onPress={()=>setTab(item)} startContent={<TabIcon size={16} aria-hidden="true"/>}>{t(`personalComputerTab_${item}`)}</Button>;
-            })}
+        <ModalHeader className="shrink-0 pb-1 pl-4 pr-14 sm:pl-6"><h2>{t('personalComputerTitle')}</h2></ModalHeader>
+        <div role="tablist" aria-label={t('personalComputerTabs')} className="flex shrink-0 border-b border-divider px-3 sm:gap-2 sm:px-6">
+          {tabs.map((item,index)=>{
+            const TabIcon={Browser:Globe,Desktop:Monitor,Terminal,Files:Folder}[item];
+            return <button key={item} type="button" role="tab" id={`${id}-tab-${item}`} aria-controls={`${id}-panel-${item}`}
+              aria-selected={shown===item} tabIndex={shown===item?0:-1} onKeyDown={event=>moveTab(event,index)} onClick={()=>setTab(item)}
+              className="flex min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 border-b-2 border-transparent text-xs text-default-600 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary aria-selected:border-secondary aria-selected:font-semibold aria-selected:text-secondary sm:flex-none sm:px-3 sm:text-sm">
+              <TabIcon size={16} aria-hidden="true" className="hidden sm:block"/>{t(`personalComputerTab_${item}`)}
+            </button>;
+          })}
+        </div>
+        <ModalBody className="min-h-0 gap-0 overflow-hidden p-0">
+          {tabs.map(item=>item!==shown && <div key={item} role="tabpanel" id={`${id}-panel-${item}`} aria-labelledby={`${id}-tab-${item}`} hidden/>)}
+          <div ref={panel} role="tabpanel" id={`${id}-panel-${shown}`} aria-labelledby={`${id}-tab-${shown}`} tabIndex={0}
+            className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-6 pt-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-secondary sm:px-6 [&_button]:min-h-11 [&_button]:rounded-lg">
+            <div hidden={shown==='Browser'} className="mb-3 empty:hidden">
+              {isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot} onDocument={file=>{onClose();onFiles(file);}}/>}
+            </div>
+            {shown==='Browser'?<>
+              <form className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();void openBrowser();}}>
+                <Input className="min-w-0 basis-full sm:basis-48 sm:flex-1" variant="bordered" labelPlacement="outside" label={t('personalComputerWebsiteAddress')} value={url} onValueChange={setUrl} placeholder="https://example.com" autoCapitalize="none" type="url"/>
+                <Button type="submit" color="secondary" isLoading={busy} isDisabled={!available || !url.trim()}>{t('personalComputerOpenBrowser')}</Button>
+                {!retryable && refreshButton}
+              </form>
+              <p className="my-3 text-xs text-default-600">{t(available?'personalComputerBrowserSessionsHint':'personalComputerBrowserOfflineHint')}</p>
+              {listStatus}
+              {[...sessions].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(session=><PersonalAgentBrowserSessionCard key={session.id} clientId={clientId} session={session} onOpen={()=>setBrowser({roomId:session.roomId})}/>)}
+            </>:shown==='Files'?<section>
+              <div className="flex flex-wrap items-center gap-1">
+                <h3 className="mr-auto font-semibold">{t('personalComputerDocuments')}</h3>
+                <Button size="sm" variant="light" color="secondary" className="gap-1 px-2" onPress={()=>{onClose();onFiles();}}
+                  endContent={<ChevronRight size={16} aria-hidden="true"/>}>{t('personalComputerAllFiles')}</Button>
+                {!retryable && refreshButton}
+              </div>
+              {listStatus}
+              {!loading && !error && !files.length && <p className="text-sm text-default-600">{t('personalFilesEmpty')}</p>}
+              {files.map(file=><Button key={file.id} variant="light" className="h-auto w-full justify-start whitespace-normal px-1 py-2 text-left"
+                onPress={()=>{onClose();onFiles(file);}} startContent={<FileText size={16} aria-hidden="true" className="shrink-0"/>}>
+                <span className="min-w-0">{file.name}</span>
+              </Button>)}
+            </section>:null}
           </div>
-          <div className={shown==='Browser'?'hidden':''}>{isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot} onDocument={file=>{onClose();onFiles(file);}}/>}</div>
-          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-          {shown==='Browser'?<>
-            <form className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();void openBrowser();}}>
-              <Input className="min-w-0 basis-full sm:basis-48 sm:flex-1" variant="bordered" labelPlacement="outside" label={t('personalComputerWebsiteAddress')} value={url} onValueChange={setUrl} placeholder="https://example.com" autoCapitalize="none" type="url"/>
-              <Button type="submit" color="secondary" isLoading={busy} isDisabled={!available || !url.trim()}>{t('personalComputerOpenBrowser')}</Button>
-              {refreshButton}
-            </form>
-            <p className="text-xs text-default-600">{t(available?'personalComputerBrowserSessionsHint':'personalComputerBrowserOfflineHint')}</p>
-            {[...sessions].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(session=><PersonalAgentBrowserSessionCard key={session.id} clientId={clientId} session={session} onOpen={()=>setBrowser({roomId:session.roomId})}/>)}
-          </>:shown==='Files'?<section className="border-t border-divider pt-2">
-            <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">{t('personalComputerDocuments')}</h3>{refreshButton}</div>
-            {files.map(file=><Button key={file.id} variant="light" className="h-auto w-full justify-start whitespace-normal py-2 text-left" onPress={()=>{onClose();onFiles(file);}} startContent={<FileText size={16} className="shrink-0"/>}>{file.name}</Button>)}
-            <Button variant="flat" onPress={()=>{onClose();onFiles();}}>{t('personalFilesImport')}</Button>
-          </section>:null}
         </ModalBody>
       </ModalContent>
     </Modal>
-    {browser && <PersonalAgentBrowserControl clientId={clientId} roomId={browser.roomId} initialUrl={browser.url} isOpen={isOpen} onClose={()=>{setBrowser(undefined);onClose();void refresh();}}/>}
+    {browser && <PersonalAgentBrowserControl clientId={clientId} roomId={browser.roomId} initialUrl={browser.url} isOpen={isOpen} onClose={()=>{setBrowser(undefined);onClose();}}/>}
   </>;
 }
 
