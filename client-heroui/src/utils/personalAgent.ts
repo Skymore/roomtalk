@@ -210,14 +210,8 @@ export const readPersonalBrowserPreview=async(clientId:string,url:string):Promis
   if(!response.ok)throw new Error('Preview unavailable. Open the browser to reconnect.');
   return response.blob();
 };
-export const readPersonalBrowserImage = async (clientId: string, id: string): Promise<Blob> => {
-  const token = localStorage.getItem('clientAuthToken')?.trim();
-  const response = await fetch(apiPath(`/api/personal-agent/browser-observations/${encodeURIComponent(id)}/image`), {
-    cache: 'no-store', headers: { 'X-Client-Id': clientId, ...(token ? { 'X-Client-Auth-Token': token } : {}) },
-  });
-  if (!response.ok) { const payload = await response.json(); throw new Error(payload?.error || 'Browser image unavailable'); }
-  return response.blob();
-};
+export const readPersonalBrowserImage = (clientId: string, id: string) =>
+  readPersonalAgentBlob(clientId, `/browser-observations/${encodeURIComponent(id)}/image`, 'Browser image unavailable');
 
 export const refreshPersonalAgentIdeas = (clientId: string) => request<{ ideas: PersonalAgentIdea[]; total: number }>(clientId, '/ideas/refresh', 'POST');
 export const acceptPersonalAgentIdea = (clientId: string, idea: PersonalAgentIdea, prompt: string) =>

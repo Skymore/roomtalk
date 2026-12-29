@@ -525,3 +525,10 @@
 - 从助理电脑打开一份 PDF 并关闭，返回应用再选文件库，390 与 1280 像素下又读了一次原件并自动弹出。退出后清掉该次打开目标。按 [React 的状态保留规则](https://react.dev/learn/preserving-and-resetting-state)检查父页面仍在时的返回路径。再次打开库停在列表，只有点文件才读内容。
 - 分页补验用合成数据交错两个设备的写入。行和总数分别查询，若行已重叠但总数变化没有反映出来，或补读首屏时又多了一份，不能卡在同一页或隐藏未到达的旧文件。
 - WebKit 回归中刷新后第一次点“文件”停在应用页，未发列表请求。延迟连接状态查询，按下时文件入口可见，返回状态后才松开。320、390、1280 三宽均下移 139 像素，点击落空。按[布局稳定性指引](https://web.dev/articles/optimize-cls#avoid_inserting_new_content_without_a_user_interaction)，把固定工具放在异步连接列表前，保留加载、连接权限、失败和管理入口。不延迟或自动重试点击。验证[按下与松开](https://www.w3.org/WAI/WCAG22/Understanding/pointer-cancellation.html)之间内容更新仍只打开一次文件库，文件与记忆位置不动。
+
+### PA-28 · 读完一次任务的网页来源
+
+- 320、390、1280 像素下展开 11 个合成来源并翻页，下一次刷新都丢了末条，结束后又折叠并重读同一截图。翻页时插入新来源会重复上一页末条。按 [React 状态保留规则](https://react.dev/learn/preserving-and-resetting-state)，同一账号、房间、回合保留展开和已读页，结束时更新一次后停止轮询。新来源按服务端顺序补入，按记录 ID 去重，同一网址的不同访问分别保留。
+- 依照 [MDN 轮询说明](https://developer.mozilla.org/en-US/docs/Web/API/Window/setInterval#ensure_that_execution_duration_is_shorter_than_interval_frequency)和[页面可见性](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API)，页面隐藏或上一次读取未完时跳过定时刷新。[隔离迟到的响应](https://react.dev/reference/react/useEffect#fetching-data-with-effects)，旧请求不能覆盖新结果。
+- 模拟轮询返回 401 或 403 后仍能看到原图、标题与接管入口。图片单独返回 403 后也留着标题。列表、翻页或图片被拒时清除该组内容，退出接管，停止轮询并[释放图片地址](https://developer.mozilla.org/en-US/docs/Web/API/URL/revokeObjectURL_static)。换账号后迟到的图不能显示。临时失败保留已读内容，可重试读取。沿用现有授权、接管和存储接口。
+- 按 PA-07 用标题、[时间](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/time)与完整地址排列来源，去掉解释性的句子和重复标题。长地址不撑宽消息，键盘和读屏可识别[历史展开状态](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)。同一份数据在手机和桌面核对截图、末条、时间、接管状态和失权表现。

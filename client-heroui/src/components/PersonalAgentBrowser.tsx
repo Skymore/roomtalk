@@ -1,11 +1,29 @@
 import React from 'react';
 import { Button, Input, Modal, ModalBody, ModalContent, ModalHeader } from '@heroui/react';
-import { ArrowDown, ArrowUp, Globe, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Globe, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { formatTime } from '../utils/formatters';
 import { actInPersonalBrowser, takePersonalBrowserControl, releasePersonalBrowserControl,
   readPersonalBrowserObservations, readPersonalBrowserImage,
   type PersonalBrowserControl, type PersonalBrowserFrame, type PersonalBrowserObservation } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
+
+function VisitInfo({ visit }: { visit: PersonalBrowserObservation }) {
+  const { i18n } = useTranslation();
+  const timestamp = new Date(visit.createdAt).toLocaleString(i18n?.language);
+  const title = visit.title.trim();
+  const showTitle = title && title !== visit.url;
+  const address = <p className="select-text text-xs text-default-500">{visit.url}</p>;
+  return <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+    <div className={showTitle ? 'flex items-baseline justify-between gap-2' : 'space-y-1'}>
+      {showTitle ? <span className="min-w-0 text-sm font-medium">{title}</span> : address}
+      <time dateTime={visit.createdAt} title={timestamp} aria-label={timestamp} className="block shrink-0 text-xs tabular-nums text-default-600">
+        {formatTime(visit.createdAt, i18n?.language)}
+      </time>
+    </div>
+    {showTitle && address}
+  </div>;
+}
 
 interface BrowserControlProps { clientId: string; roomId: string; initialUrl?: string; isOpen: boolean; onClose: () => void }
 
@@ -172,57 +190,148 @@ function BrowserControl({ clientId, roomId, initialUrl, onClose }: BrowserContro
   </Modal>;
 }
 
-export const PersonalAgentBrowserVisits: React.FC<{ clientId: string; turn: RoomAgentTurn; canInteract: boolean }> = ({ clientId, turn, canInteract }) => {
+interface VisitsProps { clientId: string; turn: RoomAgentTurn; canInteract: boolean }
+
+export function PersonalAgentBrowserVisits({ clientId, turn, canInteract }: VisitsProps) {
+  if (!canInteract) return null;
+  return <BrowserVisits key={JSON.stringify([clientId, turn.roomId, turn.id])} clientId={clientId} turn={turn} />;
+}
+
+function BrowserVisits({ clientId, turn }: Pick<VisitsProps, 'clientId' | 'turn'>) {
   const { t } = useTranslation();
-  const [visits, setVisits] = React.useState<PersonalBrowserObservation[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [error, setError] = React.useState('');
-  const [image, setImage] = React.useState('');
+  const historyId = React.useId();
+  const [history, setHistory] = React.useState<{observations: PersonalBrowserObservation[]; total: number}>({observations: [], total: 0});
+  const snapshot = React.useRef(history);
+  const pending = React.useRef<{more: boolean; refreshAfter: boolean}>();
+  const [denied, setDenied] = React.useState(false);
+  const [failed, setFailed] = React.useState<'more' | 'refresh'>();
+  const [preview, setPreview] = React.useState<{id: string; url?: string}>();
+  const [attempt, setAttempt] = React.useState(0);
   const [open, setOpen] = React.useState(false);
   const [expanded, setExpanded] = React.useState(false);
   const [loadingMore, setLoadingMore] = React.useState(false);
-  React.useEffect(() => {
-    let active = true;
-    setVisits([]); setError(''); setTotal(0); setOpen(false); setExpanded(false);
-    const refresh = async () => {
-      try { const found = await readPersonalBrowserObservations(clientId, turn.roomId, turn.id); if (active) { setVisits(found.observations); setTotal(found.total); setError(''); } }
-      catch (failure) { if (active) setError(failure instanceof Error ? failure.message : String(failure)); }
-    };
-    if (!canInteract) return () => { active = false; };
-    void refresh();
-    const timer = turn.status === 'running' ? window.setInterval(() => { if (!document.hidden) void refresh(); }, 5000) : undefined;
-    return () => { active = false; if (timer) window.clearInterval(timer); };
-  }, [clientId, turn.roomId, turn.id, turn.status, canInteract]);
+  const {observations: visits, total} = history;
   const latest = visits[0];
   const latestId = latest?.id;
+
+  const lostAccess = React.useCallback((failure: unknown) => {
+    const status = (failure as {status?: number})?.status;
+    if (status !== 401 && status !== 403) return false;
+    pending.current = undefined;
+    snapshot.current = {observations: [], total: 0};
+    setHistory(snapshot.current);
+    setDenied(true);
+    return true;
+  }, []);
+
+  const load = React.useCallback(async function read(more = false) {
+    // Finish an explicit page request before the final refresh. A slow poll can be superseded.
+    if (pending.current?.more) {
+      if (!more) pending.current.refreshAfter = true;
+      return;
+    }
+    const request = {more, refreshAfter: false};
+    pending.current = request;
+    const previous = snapshot.current;
+    if (more) setLoadingMore(true);
+    try {
+      const page = more
+        ? await readPersonalBrowserObservations(clientId, turn.roomId, turn.id, previous.observations.length)
+        : await readPersonalBrowserObservations(clientId, turn.roomId, turn.id);
+      if (pending.current !== request) return;
+      let next = page;
+      if (previous.observations.length && page.total >= previous.total) {
+        // Visits are newest first. A new visit shifts the offset while the reader is paging.
+        const pageIds = new Set(page.observations.map(item => item.id));
+        const overlap = more ? previous.observations.filter(item => pageIds.has(item.id)).length : 0;
+        const prefix = more ? [] : [...page.observations];
+        let available = page.total;
+        while (prefix.length < Math.max(overlap, available - previous.total)) {
+          const head = prefix.length
+            ? await readPersonalBrowserObservations(clientId, turn.roomId, turn.id, prefix.length)
+            : await readPersonalBrowserObservations(clientId, turn.roomId, turn.id);
+          if (pending.current !== request) return;
+          if (!head.observations.length) break;
+          available = head.total;
+          prefix.push(...head.observations);
+        }
+        const unique = new Map(prefix.map(item => [item.id, item]));
+        for (const item of previous.observations) if (!unique.has(item.id)) unique.set(item.id, item);
+        if (more) for (const item of page.observations) unique.set(item.id, item);
+        next = {observations: [...unique.values()], total: available};
+      }
+      snapshot.current = next;
+      setHistory(next);
+      setFailed(prior => !more && prior === 'more' && next.total > next.observations.length ? prior : undefined);
+    } catch (failure) {
+      if (pending.current === request && !lostAccess(failure)) setFailed(prior => more ? 'more' : prior || 'refresh');
+    } finally {
+      if (pending.current === request) {
+        pending.current = undefined;
+        if (more) setLoadingMore(false);
+        if (request.refreshAfter) void read();
+      }
+    }
+  }, [clientId, turn.roomId, turn.id, lostAccess]);
+
+  React.useEffect(() => () => { pending.current = undefined; }, []);
   React.useEffect(() => {
+    if (denied) return;
+    void load();
+    if (turn.status !== 'running') return;
+    const timer = window.setInterval(() => { if (!document.hidden && !pending.current) void load(); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [load, turn.status, denied]);
+
+  React.useEffect(() => {
+    if (!latestId) return;
     let active = true, objectUrl = '';
-    setImage('');
-    if (latestId && canInteract) void readPersonalBrowserImage(clientId, latestId).then(blob => {
+    void readPersonalBrowserImage(clientId, latestId).then(blob => {
       if (!active) return;
-      objectUrl = URL.createObjectURL(blob); setImage(objectUrl);
-    }).catch(failure => { if (active) setError(failure instanceof Error ? failure.message : String(failure)); });
+      objectUrl = URL.createObjectURL(blob);
+      setPreview({id: latestId, url: objectUrl});
+    }).catch(failure => {
+      if (active && !lostAccess(failure)) setPreview({id: latestId});
+    });
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [clientId, latestId, canInteract]);
-  if (!canInteract || (!latest && !error)) return null;
-  return <div className="mx-auto w-full max-w-3xl border-t border-divider py-3 [&_button]:min-h-11 [&_button]:rounded-lg" data-testid="personal-browser-visit">
+  }, [clientId, latestId, attempt, lostAccess]);
+
+  const image = preview?.id === latestId ? preview?.url : undefined;
+  const imageFailed = preview && preview.id === latestId && !image;
+  const error = failed ? t('personalBrowserHistoryFailed') : imageFailed ? t('imageLoadFailed') : '';
+  const loadMore = () => void load(true);
+  const retry = () => {
+    if (failed) void load(failed === 'more');
+    else { setPreview(undefined); setAttempt(value => value + 1); }
+  };
+  if (denied || (!latest && !error)) return null;
+  return <div className="mx-auto w-full min-w-0 max-w-3xl border-t border-divider py-3 [&_button]:min-h-11 [&_button]:rounded-lg" data-testid="personal-browser-visit">
     {latest && <>
-      <div className="flex min-w-0 items-center gap-2"><Globe size={16} aria-hidden="true" className="shrink-0"/><span className="min-w-0 truncate text-sm font-medium">{latest.title || t('personalBrowser')}</span></div>
-      <p className="mt-1 break-all text-xs text-default-500">{latest.url}</p>
-      <p className="mt-1 text-xs text-default-600">{t('personalBrowserVisited', { time: new Date(latest.createdAt).toLocaleString() })}</p>
-      {image && <img src={image} alt={latest.title || latest.url} className="mt-3 w-full rounded-xl" />}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <VisitInfo visit={latest} />
+      {image && <img src={image} alt={latest.title || latest.url} className="mt-3 w-full rounded-lg" />}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="flat" isDisabled={turn.status === 'running'} onPress={() => setOpen(true)}>{t('personalBrowserTakeControl')}</Button>
-        {(visits.length > 1 || total > visits.length) && <Button size="sm" variant="light" aria-expanded={expanded} onPress={() => setExpanded(value => !value)}>{t('personalBrowserHistory')}</Button>}
+        {(visits.length > 1 || total > visits.length) && <Button size="sm" variant="light"
+          aria-expanded={expanded} aria-controls={historyId} onPress={() => setExpanded(value => !value)}
+          endContent={<ChevronDown size={16} aria-hidden="true" className={expanded ? 'rotate-180' : undefined}/>}>
+          {t('personalBrowserHistory')}
+        </Button>}
       </div>
-      {expanded && <div className="mt-3 space-y-2 text-xs">{visits.slice(1).map(visit => <p key={visit.id} className="break-all text-default-500">{visit.title} · {visit.url} · {new Date(visit.createdAt).toLocaleString()}</p>)}
-        {total > visits.length && <Button size="sm" variant="light" isLoading={loadingMore} onPress={() => {
-          if (loadingMore) return; setLoadingMore(true);
-          void readPersonalBrowserObservations(clientId, turn.roomId, turn.id, visits.length).then(found => { setVisits(previous => [...previous, ...found.observations]); setTotal(found.total); }).catch(failure => setError(failure.message)).finally(() => setLoadingMore(false));
-        }}>{t('personalResultMore')}</Button>}
-      </div>}
+      <div id={historyId} hidden={!expanded}>
+        {expanded && <>
+          <ol className="divide-y divide-divider">
+            {visits.slice(1).map(visit => <li key={visit.id} className="py-2.5"><VisitInfo visit={visit}/></li>)}
+          </ol>
+          {failed !== 'more' && total > visits.length && <Button size="sm" variant="light" isLoading={loadingMore} onPress={loadMore}>
+            {t('personalResultMore')}
+          </Button>}
+        </>}
+      </div>
     </>}
-    {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
+    {error && <div className="mt-2 flex flex-wrap items-center gap-2">
+      <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{error}</p>
+      <Button size="sm" variant="light" isDisabled={loadingMore} onPress={retry}>{t('retry')}</Button>
+    </div>}
     <PersonalAgentBrowserControl clientId={clientId} roomId={latest?.browserRoomId || turn.roomId} isOpen={open} onClose={() => setOpen(false)} />
   </div>;
-};
+}

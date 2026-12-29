@@ -6,7 +6,7 @@ import type { RoomAgentTurn } from '../utils/types';
 const api = vi.hoisted(() => ({ actInPersonalBrowser: vi.fn(), takePersonalBrowserControl: vi.fn(), releasePersonalBrowserControl: vi.fn(),
   readPersonalBrowserObservations: vi.fn(), readPersonalBrowserImage: vi.fn(), translate: (key: string) => key }));
 vi.mock('../utils/personalAgent', () => api);
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: api.translate }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: api.translate, i18n: { language: 'en' } }) }));
 vi.mock('@iconify/react', () => ({ Icon: ({ icon }: { icon: string }) => <span data-icon={icon} /> }));
 Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:private-screenshot') });
 Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
@@ -16,6 +16,120 @@ const visit = { id: 'visit', roomId: 'room', turnId: 'turn', url: 'https://examp
 const frame = { session: { id: 'session', roomId: 'room', url: 'https://example.org/current', title: 'Current page', updatedAt: turn.updatedAt }, screenshot: 'actual-jpeg-bytes', viewport: { width: 1280, height: 800 }, closed: false };
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 const setupControl = () => { api.takePersonalBrowserControl.mockResolvedValue({ control: held }); api.releasePersonalBrowserControl.mockResolvedValue({ released: true }); api.actInPersonalBrowser.mockResolvedValue(frame); };
+
+describe('personal browser visit history', () => {
+  const source = (n: number) => ({
+    ...visit, id: String(n), title: `Stop (${n})`, createdAt: new Date(Date.parse(turn.startedAt) + n * 1000).toISOString(),
+  });
+  const visits = (status: RoomAgentTurn['status']) =>
+    <PersonalAgentBrowserVisits clientId="owner" turn={{ ...turn, status }} canInteract />;
+  const click = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  const titles = () => screen.getByTestId('personal-browser-visit').textContent?.match(/Stop \(\d+\)/g);
+  const start = async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const rows = Array.from({ length: 11 }, (_, i) => source(11 - i));
+    api.readPersonalBrowserObservations.mockImplementation(async (_owner, _room, _turn, offset = 0) =>
+      ({ observations: rows.slice(offset, offset + 10), total: rows.length }));
+    api.readPersonalBrowserImage.mockResolvedValue(new Blob(['image']));
+    const view = render(visits('running'));
+    await screen.findByAltText(rows[0].title);
+    await click('personalBrowserHistory');
+    return { view, rows };
+  };
+
+  it('keeps older visits expanded across a poll and completion without rereading the same image', async () => {
+    const { view, rows } = await start();
+    await click('personalResultMore');
+    const expected = rows.map(row => row.title);
+    expect(titles()).toEqual(expected);
+    await tick();
+    expect(titles()).toEqual(expected);
+    await act(async () => view.rerender(visits('complete')));
+    expect(screen.getByRole('button', { name: 'personalBrowserHistory' }).getAttribute('aria-expanded')).toBe('true');
+    expect(titles()).toEqual(expected);
+    expect(api.readPersonalBrowserImage).toHaveBeenCalledOnce();
+  });
+
+  it('repairs overlapping pages while keeping distinct visits to the same URL', async () => {
+    const { rows } = await start();
+    rows.unshift(source(12));
+    await click('personalResultMore');
+    expect(titles()).toEqual(rows.map(row => row.title));
+    expect(screen.queryByText('personalResultMore')).toBeNull();
+  });
+
+  it('shows a bare address once with the full visit time and a labelled history toggle', async () => {
+    const { rows } = await start();
+    rows.unshift({ ...source(12), title: 'https://rail.example.org/map', url: 'https://rail.example.org/map' });
+    await tick();
+    const address = screen.getByText(rows[0].url);
+    expect(address.closest('a')).toBeNull();
+    const time = screen.getByTestId('personal-browser-visit').querySelector('time');
+    expect(time?.dateTime).toBe(rows[0].createdAt);
+    expect(time?.getAttribute('aria-label')).toContain('2026');
+    const control = screen.getByRole('button', { name: 'personalBrowserHistory' });
+    const history = document.getElementById(control.getAttribute('aria-controls') || '');
+    expect(history?.contains(screen.getByText(rows[1].title))).toBe(true);
+  });
+
+  it.each([['poll', 401], ['page', 403], ['image', 403]] as const)(
+    'clears private sources and stops polling after a denied %s (%i)', async (request, status) => {
+      const { rows } = await start();
+      const denial = Object.assign(new Error('Denied'), { status });
+      if (request === 'image') {
+        rows.unshift(source(12));
+        api.readPersonalBrowserImage.mockRejectedValueOnce(denial);
+      } else api.readPersonalBrowserObservations.mockRejectedValueOnce(denial);
+      if (request === 'page') await click('personalResultMore');
+      else await tick();
+      expect(screen.queryByText(visit.url)).toBeNull();
+      expect(screen.queryByText(/Stop \(/)).toBeNull();
+      expect(screen.queryByRole('img')).toBeNull();
+      expect(screen.queryByText('personalBrowserTakeControl')).toBeNull();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:private-screenshot');
+      api.readPersonalBrowserObservations.mockClear();
+      await tick();
+      expect(api.readPersonalBrowserObservations).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves the last page and preview through a temporary failure and recovers on the next poll', async () => {
+    const { rows } = await start();
+    await click('personalResultMore');
+    api.readPersonalBrowserObservations.mockRejectedValueOnce(Object.assign(new Error('Offline'), { status: 503 }));
+    await tick();
+    expect(titles()).toEqual(rows.map(row => row.title));
+    expect(screen.getByAltText(rows[0].title)).toBeTruthy();
+    rows.unshift(source(12));
+    await tick();
+    expect(titles()).toEqual(rows.map(row => row.title));
+  });
+
+  it('skips hidden and overlapping polls and ignores the stale reply after the final refresh', async () => {
+    const { view, rows } = await start();
+    api.readPersonalBrowserObservations.mockClear();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    await tick();
+    expect(api.readPersonalBrowserObservations).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    let finish!: () => void;
+    api.readPersonalBrowserObservations.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ observations: [visit], total: 1 });
+    }));
+    await tick();
+    await tick();
+    expect(api.readPersonalBrowserObservations).toHaveBeenCalledOnce();
+    rows.unshift(source(12));
+    await act(async () => view.rerender(visits('complete')));
+    await act(async () => finish());
+    expect(screen.getByAltText(rows[0].title)).toBeTruthy();
+    api.readPersonalBrowserObservations.mockClear();
+    await tick();
+    expect(api.readPersonalBrowserObservations).not.toHaveBeenCalled();
+  });
+});
+
 describe('personal browser view', () => {
   it('hydrates the original source image on replay and labels live takeover with the current page', async () => {
     setupControl(); api.readPersonalBrowserObservations.mockResolvedValue({ observations: [visit], total: 1 }); api.readPersonalBrowserImage.mockResolvedValue(new Blob(['image']));
