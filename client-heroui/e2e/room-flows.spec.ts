@@ -122,3 +122,25 @@ test('joins a room by ID from a separate client', async ({ page, context, reques
 
   await expectChatRoom(page, room.name);
 });
+
+test('corrects a room ID and confirms a pasted share link on mobile', async ({ page, context, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await seedClient(context);
+  const room = await createRoomViaApi(request, uniqueName('owner'), shortName('shared'));
+  await openRoomsPage(page);
+  const input = page.getByRole('textbox', { name: 'Enter Room ID' });
+  const typo = uniqueName('missing');
+  await input.fill(typo);
+  await input.press('Enter');
+  await expect(page.getByText(typo, { exact: false }).first()).toBeVisible();
+  await expect(input).toHaveValue(typo);
+  const link = new URL(page.url());
+  link.search = new URLSearchParams({ room: room.id }).toString();
+  await input.fill(link.href);
+  await input.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Join Room?' });
+  await expect(dialog).toContainText(room.name);
+  await expect(page.getByTestId('chat-room-title')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Join', exact: true }).click();
+  await expectChatRoom(page, room.name);
+});

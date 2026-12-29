@@ -68,6 +68,20 @@ export const buildRoomShareUrl = (origin: string, pathname: string, roomId: stri
   return url.toString();
 };
 
+export const parseRoomJoinInput = (value: string, page: Pick<Location, "origin" | "pathname">) => {
+  const input = value.trim();
+  if (/^[\w-]+$/.test(input)) return { roomId: input, shared: false };
+  try {
+    const link = new URL(input);
+    if (link.origin !== page.origin || link.pathname !== page.pathname || link.username || link.password) return null;
+    const rooms = link.searchParams.getAll("room");
+    const roomId = rooms[0]?.trim();
+    return rooms.length === 1 && roomId ? { roomId, shared: true } : null;
+  } catch {
+    return null;
+  }
+};
+
 export type RoomNameValidationResult =
   | { ok: true; name: string }
   | { ok: false; errorKey: "errorEmptyRoomName" | "errorRoomNameTooLong" };

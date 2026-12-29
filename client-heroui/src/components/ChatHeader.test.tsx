@@ -108,6 +108,16 @@ describe('ChatHeader room notification indicator', () => {
     expect(copy).toHaveBeenCalledWith(room.id);
   });
 
+  it('leaves clipboard feedback to the page instead of immediately marking a room ID as copied', async () => {
+    const copy = vi.fn(() => new Promise<void>(() => {}));
+    render(React.cloneElement(header(), { handleCopyToClipboard: copy }));
+    const button = screen.getByRole('button', { name: 'clickToCopyRoomId' });
+    await act(async () => { fireEvent.click(button); });
+    expect(copy).toHaveBeenCalledExactlyOnceWith(room.id);
+    expect(screen.queryByText('copied')).toBeNull();
+    expect(button.querySelector('[data-icon="lucide:check"]')).toBeNull();
+  });
+
   it('shows a muted icon before the room name when room notifications are disabled', async () => {
     notificationMocks.getRoomNotificationsMuted.mockResolvedValueOnce(true);
     render(header());

@@ -134,20 +134,20 @@ function ActionReceipt({action, onReview, checkAccount}: {
   onReview?: (action: PersonalGoogleAction) => void;
   checkAccount: boolean;
 }) {
-  const {t} = useTranslation();
+  const {t,i18n} = useTranslation();
   const status = receiptStatus(action);
   const reviewable = status === 'awaiting_review' && onReview;
   const check = status === 'outcome_unknown' || (checkAccount && status === 'succeeded');
-  return <article data-testid="personal-action-receipt" className={`space-y-2 rounded-2xl p-4 text-sm ${reviewable ? 'bg-warning/10' : 'bg-content2'}`}>
+  return <article data-testid="personal-action-receipt" className="space-y-1 py-3 text-sm">
     <h4 className="font-semibold">{action.title}</h4>
-    <p className="text-xs text-default-500">{action.account} · <time dateTime={action.updatedAt}>{new Date(action.updatedAt).toLocaleString()}</time></p>
-    <p>{t(`personalGoogleAction_${status}`)}</p>
+    <p className="text-xs text-default-500">{action.account} · <time dateTime={action.updatedAt}>{new Date(action.updatedAt).toLocaleString(i18n.language)}</time></p>
+    <p>{t(status==='outcome_unknown'?'personalTaskOutcomeUnknown':`personalGoogleAction_${status}`)}</p>
     {action.result && <p className="whitespace-pre-wrap">{action.result}</p>}
     {action.error && <p className="whitespace-pre-wrap text-danger">{action.error}</p>}
     {check && <p className="font-medium">{t(action.kind==='email.send'?'personalTaskCheckSent':'personalTaskCheckCalendar')}</p>}
     {reviewable && <>
       <p className="text-default-500">{t('personalTaskReviewHint')}</p>
-      <Button color="secondary" size="sm" onPress={()=>onReview(action)}>{t('personalTaskReviewAction')}</Button>
+      <Button color="secondary" size="sm" className="min-h-11 rounded-lg" onPress={()=>onReview(action)}>{t('personalTaskReviewAction')}</Button>
     </>}
   </article>;
 }
@@ -160,6 +160,7 @@ interface TaskDetailProps {
   onClose: () => void;
   onLoaded?: () => void;
   onUnavailable?: () => void;
+  onSnapshot?: (task:PersonalAgentTaskDetail) => void;
   onSubmit: SubmitInput;
 }
 
@@ -177,14 +178,15 @@ function refreshHistory(current: PersonalAgentTaskDetail | undefined, latest: Pe
   return {...latest, messages:[...current.messages.slice(0,start), ...latest.messages], hasMore:current.hasMore};
 }
 
-function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable }: TaskDetailProps) {
+function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable, onSnapshot }: TaskDetailProps) {
   const {t,i18n}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
   const [before,setBefore]=React.useState<string>();
   const readVersion = React.useRef(0);
   const reading = React.useRef(false);
-  const [readError, setReadError] = React.useState('');
+  const controlling = React.useRef(false);
+  const [readError, setReadError] = React.useState<{key:string;message?:string}>();
   const [checking, setChecking] = React.useState(false);
   const [draftRequests, setDraftRequests] = React.useState<PersonalAgentInputRequest[]>([]);
   const dialog = React.useRef<HTMLElement>(null);
@@ -196,6 +198,9 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     }
   }, []);
   const reported = React.useRef(false);
+  React.useEffect(() => {
+    if (detail) onSnapshot?.(detail);
+  }, [detail,onSnapshot]);
   React.useEffect(() => {
     if (!onLoaded || reported.current || review || checking || readError || document.hidden || detail?.room.id !== roomId ||
       (detail.room.personalAgentOwnerId && detail.room.personalAgentOwnerId !== clientId)) return;
@@ -214,11 +219,12 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     setBefore(undefined);
     if (status !== 404) setDraftRequests([]);
     setError('');
-    setReadError('personalPendingUnavailable');
+    setReadError({key:'personalPendingUnavailable'});
     onUnavailable?.();
     return true;
   }, [onUnavailable]);
   const load = React.useCallback(async () => {
+    if (controlling.current) return;
     const version = ++readVersion.current;
     reading.current = true;
     try {
@@ -227,10 +233,10 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
       setDetail(current => refreshHistory(current, value));
       // A decision read can lag the task failure. Retire the old confirmation immediately.
       if (value.room.personalAgentTaskStatus === 'error' || value.turns.at(-1)?.status === 'error') setReview(undefined);
-      setReadError('');
+      setReadError(undefined);
     } catch (failure) {
       if (version !== readVersion.current || clearUnavailable(failure)) return;
-      setReadError(requestId ? 'personalPendingLoadFailed' : 'personalAgentLoadFailed');
+      setReadError(previous => previous ?? {key:requestId ? 'personalPendingLoadFailed' : 'personalAgentLoadFailed'});
     } finally {
       if (version === readVersion.current) {
         reading.current = false;
@@ -244,7 +250,8 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     const refresh = () => {
       if (!document.hidden && !reading.current) void load();
     };
-    const resume = () => {
+    const resume = async () => {
+      if (controlling.current) return;
       // Revalidation temporarily disables the submit button, even before a
       // remote answer arrives. Leave text fields and other dialogs alone.
       const active = document.activeElement;
@@ -290,7 +297,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
   const actions = detail?.actions.filter(action => action.sourceRoomId === roomId) ?? [];
   const currentActions = actions.filter(action => action.sourceTurnId === latestTurn?.id);
   const previousActions = actions.filter(action => action.sourceTurnId !== latestTurn?.id && action.status !== 'awaiting_review');
-  const finalMessage=messages.find(message=>message.id===latestTurn?.finalMessageId);
+  const finalMessage=messages.find(message=>message.id===latestTurn?.finalMessageId && message.turnId===latestTurn?.id);
   const selected = requestId ? detail?.requests.find(item => item.id === requestId) : undefined;
   const showArtifacts = !requestId || (selected && detail?.turns.some(turn => turn.id === selected.turnId));
   const sourceMessages = !showArtifacts ? [] : selected ? messages.filter(message => message.turnId === selected.turnId) : messages;
@@ -312,30 +319,40 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
   const pausing = status === 'paused' && latestTurn?.status === 'running';
   const taskStatusKey = pausing ? 'personalTaskPausing' : detail ? personalTaskStatusKey(detail.room, executing) : '';
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
+  const failureMessage=latestTurn?.status==='error' && finalMessage?.content.trim()?finalMessage:undefined;
   const timeline = new Map<string, PersonalAgentTaskDetail['messages']>();
   for (const message of messages) {
-    if (!message.turnId || message.id === outcome?.id || message.messageType !== 'ai' || !message.content.trim()) continue;
+    if (!message.turnId || message.id === outcome?.id || message.id === failureMessage?.id || message.messageType !== 'ai' || !message.content.trim()) continue;
     const entries = timeline.get(message.turnId);
     if (entries) entries.push(message);
     else timeline.set(message.turnId, [message]);
   }
-  const onlyWaitingStatus = detail?.turns.length === 1 && !detail.hasMore && !timeline.size &&
-    (status === 'waiting_input' || ((status === 'waiting_review' || status === 'running') && latestTurn?.startedAt === latestTurn?.updatedAt));
+  const multipleRuns = detail && (detail.turns.length > 1 || detail.hasMore);
   const cancelled=status==='cancelled',paused=status==='paused';
+  const locked = busy || checking || !!readError;
   const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
-    if (busy || (action === 'retry' && !detail?.canRetry)) return;
-    // A poll started before the action must not undo the control response.
-    readVersion.current += 1;
+    if (locked || controlling.current || (action === 'retry' && !detail?.canRetry)) return;
+    // The control can disappear or become disabled as soon as we act.
+    title.current?.focus({preventScroll:true});
+    // Ignore older reads. The control response confirms only the room,
+    // not the worker's exit, outstanding questions or reviewed actions.
+    const version = ++readVersion.current;
+    controlling.current = true;
     reading.current = true;
     setBusy(true);
     setError('');
     try {
-      await controlPersonalAgentTask(clientId, roomId, action);
+      const {room} = await controlPersonalAgentTask(clientId, roomId, action);
+      if (version !== readVersion.current) return;
+      setDetail(current => current && {...current, room});
+      controlling.current = false;
       await load();
     } catch (failure) {
-      setError((failure as Error).message);
+      if (version !== readVersion.current || clearUnavailable(failure)) return;
+      setReadError({key:'personalTaskControlUnconfirmed',message:failure instanceof Error ? failure.message.trim() : undefined});
       reading.current = false;
     } finally {
+      controlling.current = false;
       setBusy(false);
     }
   };
@@ -372,35 +389,46 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     }
     await load();
   };
-  const controls = detail && status && !requestId && <div className="flex flex-wrap gap-2 [&_button]:min-h-11 [&_button]:rounded-lg">
-    {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={busy} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
-    {paused && <Button size="sm" variant="flat" isDisabled={busy || pausing} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
-    {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={busy || !!readError} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
-    {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
+  const controls = detail && status && !requestId && <div className="flex flex-wrap gap-2 empty:hidden [&_button]:min-h-11 [&_button]:rounded-lg">
+    {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={locked} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
+    {paused && <Button size="sm" variant="flat" isDisabled={locked || pausing} onPress={()=>act('resume')}>{t('personalAgentResume')}</Button>}
+    {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={locked} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
+    {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={locked} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
   </div>;
-  return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] bg-content1',closeButton:'flex size-11 items-center justify-center'}}><ModalContent className="personal-agent-theme"><ModalHeader ref={title} tabIndex={-1} className="pe-14 [overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-5 pb-6 [overflow-wrap:anywhere]">
+  const roomTime = detail?.room.updatedAt || detail?.room.createdAt;
+  const updatedAt = latestTurn && (!roomTime || Date.parse(latestTurn.updatedAt)>Date.parse(roomTime)) ? latestTurn.updatedAt : roomTime;
+  return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] rounded-xl bg-content1 shadow-none',closeButton:'flex size-11 items-center justify-center'}}><ModalContent className="personal-agent-theme"><ModalHeader ref={title} tabIndex={-1} className="pe-14 pb-1 [overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-4 pb-6 [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-    {readError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger">{t(readError)}</p><Button size="sm" onPress={()=>void load()}>{t('retry')}</Button></div>}
+    {readError && <div className="flex flex-wrap items-center gap-x-2">
+      <p role="alert" className="text-sm text-danger">{readError.message || t(detail && !requestId && readError.key==='personalAgentLoadFailed' ? 'personalTaskRefreshFailed' : readError.key)}</p>
+      <Button size="sm" variant="flat" className="min-h-11 rounded-lg" isDisabled={checking} onPress={()=>{
+        if (reading.current) return;
+        title.current?.focus({preventScroll:true});
+        setChecking(true);
+        void load();
+      }}>{t(detail?'refresh':'retry')}</Button>
+    </div>}
     {!detail && !readError && <Spinner size="sm" label={t('personalAgentLoading')}/>}
     {requestId && detail && !requests.length && <p role="status" className="text-sm">{t('personalPendingUnavailable')}</p>}
-    {requests.map(request=><InputRequest key={request.id} request={request} disabled={checking || !!readError} available={active.has(request.id)}
+    {requests.map(request=><InputRequest key={request.id} request={request} disabled={locked} available={active.has(request.id)}
       onDraft={()=>setDraftRequests(previous=>[...previous,request])} onSubmit={answer}/>)}
     {detail && !status && <p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p>}
     {detail && status && <>
-      <p className="text-xs text-default-500"><span>{t(taskStatusKey)}</span> · <time>{new Date(latestTurn?.updatedAt || detail.room.updatedAt || detail.room.createdAt).toLocaleString(i18n.language)}</time></p>
+      <p className="text-xs text-default-600"><span role="status">{t(taskStatusKey)}</span>{updatedAt && <> · <time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString(i18n.language)}</time></>}</p>
       {detail.watch ? <section className="space-y-1">
         <h3 className="text-sm font-semibold">{t('personalAgentTracking')}</h3>
         <PersonalWatchSummary watch={detail.watch}/>
         {detail.watch.lastExcerpt && <p className="select-text whitespace-pre-wrap pt-2 text-sm">{detail.watch.lastExcerpt}</p>}
         {detail.watch.error && <p role="alert" className="text-sm text-danger">{detail.watch.error}</p>}
       </section> : prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
+      {failureMessage && <p role="alert" className="select-text whitespace-pre-wrap text-sm text-danger">{failureMessage.content}</p>}
       {!reviewFirst && controls}
-      {currentActions.length>0 && <section className="space-y-2" aria-label={t('personalTaskReviewsReceipts')}>
+      {currentActions.length>0 && <section aria-label={t('personalTaskReviewsReceipts')}>
         <h3 className="text-sm font-semibold">{t('personalTaskReviewsReceipts')}</h3>
-        {status==='error' && !detail.canRetry && <p role="alert" className="text-sm">{t('personalTaskCheckBeforeRestart')}</p>}
+        {status==='error' && !detail.canRetry && <p role="alert" className="mt-1 text-sm">{t('personalTaskCheckBeforeRestart')}</p>}
         {paused && currentActions.some(action=>action.status==='awaiting_review') && <p className="text-sm">{t('personalTaskResumeReview')}</p>}
-        {currentActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={status==='error' || cancelled}
-          onReview={canContinue && !readError && !requestId ? setReview : undefined}/>)}
+        <div className="divide-y divide-default-200">{currentActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={status==='error' || cancelled}
+          onReview={canContinue && !locked && !requestId ? setReview : undefined}/>)}</div>
       </section>}
       {reviewFirst && controls}
       {savedAnswers.length>0 && <details className="space-y-2 [overflow-wrap:anywhere]">
@@ -411,9 +439,14 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
         <summary className="cursor-pointer py-2 text-sm text-default-500">{t('personalTaskPreviousReceipts')} ({previousActions.length})</summary>
         {previousActions.map(action=><ActionReceipt key={action.id} action={action} checkAccount={false}/>)}
       </details>}
-      {Boolean(latestPlan?.length) && <section className="space-y-[15px] rounded-[22px] bg-content2 p-[18px]"><h3 className="text-sm font-semibold">{t('personalTaskSteps')}</h3>{latestPlan!.map((step,index)=><div key={index} className="flex items-start gap-2.5 text-sm"><span className={step.status==='completed'?'text-secondary':'text-default-500'}>{step.status==='completed' ? '✓' : `${index+1}.`}</span><div><p>{step.step}</p><p className="mt-1 text-xs text-default-500">{t(step.status==='completed'?'personalTaskSucceeded':step.status==='in_progress'?'personalAgentWorking':'personalTaskQueued')}</p></div></div>)}</section>}
-      {outcome?.content.trim() && <section className="rounded-[22px] bg-success/10 p-[18px]" data-testid="personal-task-outcome"><MarkdownContent content={outcome.content}/></section>}
-      {latestTurn?.status==='error' && <p role="alert" className="text-sm text-danger">{finalMessage?.content || t('personalAgentTaskFailed')}</p>}
+      {latestPlan && latestPlan.length>0 && <section className="space-y-2">
+        <h3 className="text-sm font-semibold">{t('personalTaskSteps')}</h3>
+        {latestPlan.map((step,index)=><div key={index} className="flex items-start gap-2.5 text-sm">
+          <span aria-hidden className={step.status==='completed'?'text-secondary':'text-default-500'}>{step.status==='completed' ? '✓' : `${index+1}.`}</span>
+          <p>{step.step} <span className={step.status==='completed'?'sr-only':'text-xs text-default-500'}>{t(step.status==='completed'?'personalTaskSucceeded':step.status==='in_progress'?'personalAgentWorking':'personalTaskQueued')}</span></p>
+        </div>)}
+      </section>}
+      {outcome?.content.trim() && <section className="border-l-2 border-success/60 pl-3" data-testid="personal-task-outcome"><MarkdownContent content={outcome.content}/></section>}
     </>}
     {/* In a long main chat, only load the results for the turn that asked this question. */}
     {detail && showArtifacts &&
@@ -426,12 +459,14 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
           {source.excerpt && <p className="select-text whitespace-pre-wrap text-xs text-default-500">{source.excerpt}</p>}
         </div>)}
       </section>}
-      {!detail.watch && !onlyWaitingStatus && <section className="space-y-4" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
-        {oldest && <Button size="sm" variant="light" isLoading={!!before} onPress={()=>setBefore(oldest)}>{t('personalTaskMoreHistory')}</Button>}
-        {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3.5"><div className="text-xs text-default-500"><time>{new Date(turn.startedAt).toLocaleString()}</time> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</div>
+      {!detail.watch && (multipleRuns || timeline.size>0) && <section className="space-y-2" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
+        {oldest && <Button size="sm" className="min-h-11 rounded-lg" variant="light" isLoading={!!before} onPress={()=>setBefore(oldest)}>{t('personalTaskMoreHistory')}</Button>}
+        {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3">
+          <div className="text-xs text-default-500"><time dateTime={turn.startedAt}>{new Date(turn.startedAt).toLocaleString(i18n.language)}</time>
+            {multipleRuns && <> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</>}
+          </div>
           {timeline.get(turn.id)?.map(message=><p key={message.id} className="whitespace-pre-wrap break-words text-sm text-default-500">{message.content}</p>)}
         </article>)}
-        {!detail.turns.length && <p className="text-sm text-default-500">{t('personalTaskTimelineEmpty')}</p>}
       </section>}</>}
   </div></ModalBody></ModalContent></Modal>{review && <PersonalAgentGoogleReview clientId={clientId} actionId={review.id} onClose={()=>setReview(undefined)} onDone={()=>void load()}/>}</>;
 };

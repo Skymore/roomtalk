@@ -244,13 +244,14 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const sharedInput = { shared: true, isCurrent: vi.fn(() => true), clear: vi.fn(), reportError: vi.fn() };
 vi.mock('../components/RoomList', async () => {
   const React = await vi.importActual<typeof import('react')>('react');
   return {
     RoomList: ({ rooms, onRoomSelect, onRoomSelectById, onModalTaskStart }: {
       rooms: Room[];
       onRoomSelect: (room: Room) => void;
-      onRoomSelectById: (roomId: string) => void;
+      onRoomSelectById: (roomId: string, input?: typeof sharedInput) => void;
       onModalTaskStart?: () => void;
     }) => React.createElement(
       'div',
@@ -286,6 +287,10 @@ vi.mock('../components/RoomList', async () => {
       React.createElement('button', {
         'data-testid': 'lookup-room-b',
         onClick: () => onRoomSelectById('lookup-room-b'),
+      }),
+      React.createElement('button', {
+        'data-testid': 'paste-room-link',
+        onClick: () => onRoomSelectById('lookup-room-a', sharedInput),
       }),
       React.createElement('button', {
         'data-testid': 'open-room-task',
@@ -415,7 +420,7 @@ vi.mock('../components/WelcomeView', async () => {
 vi.mock('../components/ChatRoomView', async () => {
   const React = await vi.importActual<typeof import('react')>('react');
   return {
-    ChatRoomView: ({ currentRoom, memberCount, isRestoringRoom, showRoomSessionSpinner, isRoomSessionReady, canUseRetainedRoomAccess, ensureRoomSessionReady, messageSyncRequestId, roomPermissions, handleShareRoom, handleToggleSave, handleDeleteRoom, onRetryRoomSession, setView, onRoomUpdated }: {
+    ChatRoomView: ({ currentRoom, memberCount, isRestoringRoom, showRoomSessionSpinner, isRoomSessionReady, canUseRetainedRoomAccess, ensureRoomSessionReady, messageSyncRequestId, roomPermissions, handleShareRoom, handleCopyToClipboard, handleToggleSave, handleDeleteRoom, onRetryRoomSession, setView, onRoomUpdated }: {
       currentRoom: Room;
       memberCount: number | null;
       isRestoringRoom: boolean;
@@ -426,6 +431,7 @@ vi.mock('../components/ChatRoomView', async () => {
       messageSyncRequestId?: number;
       roomPermissions?: RoomPermissions | null;
       handleShareRoom?: () => void;
+      handleCopyToClipboard: (text: string) => void;
       handleToggleSave?: () => void;
       handleDeleteRoom?: (roomId: string) => void;
       onRetryRoomSession?: () => void;
@@ -452,6 +458,10 @@ vi.mock('../components/ChatRoomView', async () => {
         'data-testid': 'share-room',
         disabled: !canUseRetainedRoomAccess,
         onClick: handleShareRoom,
+      }),
+      React.createElement('button', {
+        'data-testid': 'copy-room-id',
+        onClick: () => handleCopyToClipboard(currentRoom.id),
       }),
       React.createElement('button', {
         'data-testid': 'ensure-room-operation',
@@ -938,6 +948,49 @@ describe('MessagePage room session restore', () => {
     expect(socketApiMock.joinRoom).toHaveBeenCalledWith(target.id,undefined);
     expect(screen.queryByTestId('room-join-modal')).toBeNull();
     expect(JSON.parse(localStorage.getItem('roomtalk_current_room')!).hasPassword).toBe(true);
+  });
+
+  it.each(['client-1', 'guest-host'])('confirms a pasted link to a protected room by %s before joining', async creatorId => {
+    const target=room({id:'lookup-room-a',creatorId,hasPassword:true});
+    socketApiMock.getRoomById.mockResolvedValueOnce(target);
+    socketApiMock.joinRoom.mockResolvedValueOnce({room:target,permissions:permissions({roomId:target.id})});
+    renderPage();
+    fireEvent.click(await screen.findByTestId('paste-room-link'));
+    const prompt=await screen.findByTestId('room-join-modal');
+    expect(prompt.getAttribute('data-password')).toBe(String(creatorId!=='client-1'));
+    expect(socketApiMock.joinRoom).not.toHaveBeenCalled();
+    expect(sharedInput.clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('confirm-join'));
+    await screen.findByTestId('chat-room-view');
+    expect(socketApiMock.joinRoom).toHaveBeenCalledExactlyOnceWith(target.id,creatorId==='client-1'?undefined:'secret');
+    expect(sharedInput.clear).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a pasted link response after editing the join input', async () => {
+    let finish!: (value: Room) => void;
+    socketApiMock.getRoomById.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    renderPage();
+    fireEvent.click(await screen.findByTestId('paste-room-link'));
+    sharedInput.isCurrent.mockReturnValueOnce(false);
+    await act(async()=>finish(room({id:'lookup-room-a'})));
+    expect(screen.queryByTestId('room-join-modal')).toBeNull();
+    expect(socketApiMock.joinRoom).not.toHaveBeenCalled();
+    expect(sharedInput.clear).not.toHaveBeenCalled();
+  });
+
+  it('keeps the room input after a failed lookup and after cancelling a retry', async () => {
+    socketApiMock.getRoomById.mockResolvedValueOnce(null).mockResolvedValueOnce(room({id:'lookup-room-a'}));
+    renderPage();
+    const submit = await screen.findByTestId('paste-room-link');
+    fireEvent.click(submit);
+    await waitFor(() => expect(sharedInput.reportError).toHaveBeenCalledWith('errorRoomNotFound'));
+    expect(screen.queryByText('errorRoomNotFound')).toBeNull();
+    expect(sharedInput.clear).not.toHaveBeenCalled();
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByTestId('cancel-join'));
+    expect(screen.queryByText('errorRoomNotFound')).toBeNull();
+    expect(socketApiMock.joinRoom).not.toHaveBeenCalled();
+    expect(sharedInput.clear).not.toHaveBeenCalled();
   });
 
   it('still confirms a shared link for its creator and honors a server password challenge',async()=>{
@@ -1957,7 +2010,7 @@ describe('MessagePage room session restore', () => {
 
     renderPage();
 
-    await screen.findByTestId('chat-room-view');
+    await waitFor(() => expect(screen.getByTestId('share-room')).toHaveProperty('disabled', false));
     fireEvent.click(screen.getByTestId('share-room'));
 
     await waitFor(() => {
@@ -1966,14 +2019,75 @@ describe('MessagePage room session restore', () => {
     expect(await screen.findByText('shareSuccess')).toBeTruthy();
   });
 
+  it.each([
+    ['share-room', 'shareFailed', 'shareSuccess'],
+    ['copy-room-id', 'copyFailed', 'copyRoomIdSuccess'],
+  ])('reports only the confirmed outcome for %s and handles a missing clipboard', async (button, failure, success) => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    const write = vi.mocked(navigator.clipboard.writeText);
+    let reject!: (error: Error) => void;
+    write.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId(button)).toHaveProperty('disabled', false));
+    const control = screen.getByTestId(button);
+    fireEvent.click(control);
+    expect(write).toHaveBeenCalledExactlyOnceWith(button === 'share-room'
+      ? window.location.origin + window.location.pathname + '?room=room-1' : room().id);
+    expect(screen.queryByText(success)).toBeNull();
+    await act(async () => reject(new Error('Clipboard blocked')));
+    expect(screen.getByRole('alert').textContent).toContain(failure);
+    fireEvent.click(control);
+    await screen.findByText(success);
+    expect(screen.queryByText(failure)).toBeNull();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    await act(async () => { fireEvent.click(control); });
+    expect(screen.getByRole('alert').textContent).toContain(failure);
+    expect(screen.queryByText(success)).toBeNull();
+  });
+
+  it('ignores stale clipboard completion and keeps unrelated errors visible', async () => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    let finish!: () => void;
+    vi.mocked(navigator.clipboard.writeText).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    socketApiMock.saveRoomToServer.mockRejectedValueOnce(new Error('Could not save this room'));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('toggle-save-room')).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByTestId('share-room'));
+    fireEvent.click(screen.getByTestId('toggle-save-room'));
+    await screen.findByText('Could not save this room');
+    expect(socketApiMock.saveRoomToServer).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId('copy-room-id'));
+    await screen.findByText('copyRoomIdSuccess');
+    await act(async () => finish());
+    expect(screen.queryByText('shareSuccess')).toBeNull();
+    expect(screen.getByText('copyRoomIdSuccess')).toBeTruthy();
+    expect(screen.getByText('Could not save this room')).toBeTruthy();
+  });
+
+  it('does not bring a late clipboard failure into another view', async () => {
+    localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
+    localStorage.setItem('roomtalk_current_view', 'chat');
+    let reject!: (error: Error) => void;
+    vi.mocked(navigator.clipboard.writeText).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    renderPage();
+    fireEvent.click(await screen.findByTestId('copy-room-id'));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(room().id);
+    fireEvent.click(screen.getByTestId('navigate-settings'));
+    await screen.findByTestId('settings-view');
+    await act(async () => reject(new Error('Clipboard blocked')));
+    expect(screen.queryByText('copyFailed')).toBeNull();
+  });
+
   it('keeps member count stable and hides the header spinner during a foreground message synchronization', async () => {
     localStorage.setItem('roomtalk_current_room', JSON.stringify(room()));
     localStorage.setItem('roomtalk_current_view', 'chat');
 
     renderPage();
 
-    await waitFor(() => expect(socketApiMock.joinRoom).toHaveBeenCalledTimes(1));
-    expect(screen.getByTestId('chat-room-view').getAttribute('data-member-count')).toBe('5');
+    await waitFor(() => expect(screen.getByTestId('chat-room-view').getAttribute('data-member-count')).toBe('5'));
+    expect(socketApiMock.joinRoom).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('chat-room-view').getAttribute('data-restoring')).toBe('false');
 
     socketApiMock.joinRoom.mockClear();

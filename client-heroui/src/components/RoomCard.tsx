@@ -6,7 +6,7 @@ import {
   DropdownMenu,
   DropdownTrigger,
 } from '@heroui/react';
-import { Check, Copy, Ellipsis, Hash, Lock, MessageCircle, Pencil, Share2, Terminal, Trash2 } from 'lucide-react';
+import { Copy, Ellipsis, Hash, Lock, MessageCircle, Pencil, Share2, Terminal, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CodeAgentBackend, Room } from '../utils/types';
 import { formatDate } from '../utils/formatters';
@@ -16,8 +16,6 @@ import { getCodeAgentBackend } from '../utils/codeAgent';
 interface RoomCardProps {
   room: Room;
   clientId: string;
-  copiedRoomId: string | null;
-  copiedLinkId: string | null;
   onSelect: (room: Room) => void;
   onCopyRoomId: (roomId: string) => void;
   onCopyRoomLink: (roomId: string) => void;
@@ -29,8 +27,6 @@ interface RoomCardProps {
 export const RoomCard: React.FC<RoomCardProps> = ({
   room,
   clientId,
-  copiedRoomId,
-  copiedLinkId,
   onSelect,
   onCopyRoomId,
   onCopyRoomLink,
@@ -43,8 +39,6 @@ export const RoomCard: React.FC<RoomCardProps> = ({
   const codeAgentBackend = getCodeAgentBackend(room, codeAgentDefaultBackend);
   const isCodeAgent = codeAgentBackend !== null;
   const RoomIcon = isCodeAgent ? Terminal : MessageCircle;
-  const CopyIcon = copiedRoomId === room.id ? Check : Copy;
-  const ShareIcon = copiedLinkId === room.id ? Check : Share2;
 
   return (
     <li
@@ -119,15 +113,15 @@ export const RoomCard: React.FC<RoomCardProps> = ({
             >
               <DropdownItem
                 key="copy"
-                startContent={<CopyIcon size={16} aria-hidden="true" />}
+                startContent={<Copy size={16} aria-hidden="true" />}
               >
-                {copiedRoomId === room.id ? t('copyRoomIdSuccess') : t('copyRoomId')}
+                {t('copyRoomId')}
               </DropdownItem>
               <DropdownItem
                 key="share"
-                startContent={<ShareIcon size={16} aria-hidden="true" />}
+                startContent={<Share2 size={16} aria-hidden="true" />}
               >
-                {copiedLinkId === room.id ? t('shareSuccess') : t('share')}
+                {t('share')}
               </DropdownItem>
               {room.creatorId === clientId ? (
                 <DropdownItem key="rename" startContent={<Pencil size={16} aria-hidden="true" />}>

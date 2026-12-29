@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  addToast,
   Button,
   useDisclosure,
 } from '@heroui/react';
@@ -11,7 +10,7 @@ import { createRoom } from '../utils/socket';
 import { buildRoomShareUrl, validateRoomName } from '../utils/roomState';
 import { RoomCard } from './RoomCard';
 import { RoomCreateModal, RoomCreateOptions } from './RoomCreateModal';
-import { RoomJoinControl } from './RoomJoinControl';
+import { RoomJoinControl, type RoomJoinHandler } from './RoomJoinControl';
 import { RoomRenameModal } from './RoomRenameModal';
 import { AppConfirmDialog } from './AppActionDialog';
 
@@ -19,9 +18,10 @@ interface RoomListProps {
   rooms: Room[];
   isLoading?: boolean;
   onRoomSelect: (room: Room) => void;
-  onRoomSelectById: (roomId: string) => void;
+  onRoomSelectById: RoomJoinHandler;
   handleDeleteRoom: (roomId: string) => void;
   handleRenameRoom: RoomRenameHandler;
+  handleCopyToClipboard: (text: string, kind: 'roomId' | 'share') => void;
   clientId: string;
   username: string;
   isCodeAgentEnabled: boolean;
@@ -29,52 +29,18 @@ interface RoomListProps {
   onModalTaskStart?: () => void;
 }
 
-export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, onRoomSelect, onRoomSelectById, handleDeleteRoom, handleRenameRoom, clientId, username, isCodeAgentEnabled, codeAgentDefaultBackend = 'code-agent', onModalTaskStart }) => {
+export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, onRoomSelect, onRoomSelectById, handleDeleteRoom, handleRenameRoom, handleCopyToClipboard, clientId, username, isCodeAgentEnabled, codeAgentDefaultBackend = 'code-agent', onModalTaskStart }) => {
   const { t } = useTranslation();
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomDescription, setNewRoomDescription] = useState('');
   const [newRoomType, setNewRoomType] = useState<RoomType>('chat');
   const [isCreating, setIsCreating] = useState(false);
-  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
-  const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
   const [joinRoomId, setJoinRoomId] = useState('');
   const [roomToDelete, setRoomToDelete] = useState<Room | null>(null);
   const [roomToRename, setRoomToRename] = useState<Room | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
-  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearCopyFeedbackTimer = () => {
-    if (copyFeedbackTimerRef.current) {
-      clearTimeout(copyFeedbackTimerRef.current);
-      copyFeedbackTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return clearCopyFeedbackTimer;
-  }, []);
-
-  const showCopiedLink = (roomId: string) => {
-    clearCopyFeedbackTimer();
-    setCopiedLinkId(roomId);
-    setCopiedRoomId(null);
-    copyFeedbackTimerRef.current = setTimeout(() => {
-      setCopiedLinkId(current => current === roomId ? null : current);
-      copyFeedbackTimerRef.current = null;
-    }, 2000);
-  };
-
-  const showCopiedRoomId = (roomId: string) => {
-    clearCopyFeedbackTimer();
-    setCopiedRoomId(roomId);
-    setCopiedLinkId(null);
-    copyFeedbackTimerRef.current = setTimeout(() => {
-      setCopiedRoomId(current => current === roomId ? null : current);
-      copyFeedbackTimerRef.current = null;
-    }, 2000);
-  };
 
   const handleCreateRoom = async (options: RoomCreateOptions) => {
     const validation = validateRoomName(newRoomName);
@@ -109,13 +75,6 @@ export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, on
     }
   };
 
-  const handleJoinRoom = () => {
-    const trimmedId = joinRoomId.trim();
-    if (!trimmedId) return;
-    onRoomSelectById(trimmedId);
-    setJoinRoomId('');
-  };
-
   const handleOpenCreateModal = () => {
     onModalTaskStart?.();
     setNewRoomName(`${username}'s Room`);
@@ -145,23 +104,10 @@ export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, on
 
   const handleCopyRoomLink = (roomId: string) => {
     const roomUrl = buildRoomShareUrl(window.location.origin, window.location.pathname, roomId);
-
-    navigator.clipboard.writeText(roomUrl)
-      .then(() => showCopiedLink(roomId))
-      .catch(err => {
-        console.error('Could not copy URL:', err);
-        addToast({ title: t('shareFailed'), severity: 'danger', timeout: 4500 });
-      });
+    handleCopyToClipboard(roomUrl, 'share');
   };
 
-  const handleCopyRoomId = (roomId: string) => {
-    navigator.clipboard.writeText(roomId)
-      .then(() => showCopiedRoomId(roomId))
-      .catch(err => {
-        console.error('Could not copy Room ID:', err);
-        addToast({ title: t('copyFailed'), severity: 'danger', timeout: 4500 });
-      });
-  };
+  const handleCopyRoomId = (roomId: string) => handleCopyToClipboard(roomId, 'roomId');
 
   const handleRoomNameChange = (value: string) => {
     setNewRoomName(value);
@@ -209,7 +155,7 @@ export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, on
           <RoomJoinControl
             value={joinRoomId}
             onValueChange={setJoinRoomId}
-            onJoin={handleJoinRoom}
+            onJoin={onRoomSelectById}
             containerClassName="flex min-w-0 flex-1"
             inputHeightClassName="h-12"
             buttonClassName="h-12 min-w-[88px]"
@@ -236,7 +182,7 @@ export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, on
           <RoomJoinControl
             value={joinRoomId}
             onValueChange={setJoinRoomId}
-            onJoin={handleJoinRoom}
+            onJoin={onRoomSelectById}
             containerClassName="flex min-w-0 flex-1 md:flex-none"
             buttonClassName="h-10 min-w-[88px]"
           />
@@ -256,8 +202,6 @@ export const RoomList: React.FC<RoomListProps> = ({ rooms, isLoading = false, on
             key={room.id}
             room={room}
             clientId={clientId}
-            copiedRoomId={copiedRoomId}
-            copiedLinkId={copiedLinkId}
             onSelect={onRoomSelect}
             onCopyRoomId={handleCopyRoomId}
             onCopyRoomLink={handleCopyRoomLink}

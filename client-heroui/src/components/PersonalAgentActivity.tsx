@@ -42,7 +42,7 @@ export const personalTaskStatusKey=(room:Room, executing=room.personalAgentActio
   }
 };
 const active=(room:Room)=>!['complete','error','cancelled'].includes(room.personalAgentTaskStatus || 'queued');
-export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;onOpen:()=>void}>=({room,compact,onOpen})=>{
+export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;pausing?:boolean;onOpen:()=>void}>=({room,compact,pausing,onOpen})=>{
   const {t}=useTranslation();
   const statusId=React.useId();
   const plan=room.personalAgentTaskPlan || [],done=plan.filter(step=>step.status==='completed').length;
@@ -59,7 +59,7 @@ export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;onOpen:(
     <span className="min-w-0 flex-1">
       <span className="block font-medium">{room.name}</span>
       <span id={statusId} className={`mt-1 block text-xs ${statusClass}`}>
-        {t(personalTaskStatusKey(room))}{plan.length>0 && ` · ${t('personalTaskStepProgress',{done,total:plan.length})}`}
+        {t(pausing?'personalTaskPausing':personalTaskStatusKey(room))}{plan.length>0 && ` · ${t('personalTaskStepProgress',{done,total:plan.length})}`}
       </span>
       {plan.length>0 && <span className="mt-2 block h-1 overflow-hidden rounded-full bg-default-200" aria-hidden="true">
         <span className="block h-full bg-secondary" style={{width:`${Math.round(done/plan.length*100)}%`}}/>

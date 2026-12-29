@@ -1942,7 +1942,23 @@ test('uses source task sheets and activity filters to pause, resume and cancel d
   await page.getByRole('button',{name:'Chat',exact:true}).click();
   const cancelled=await delegate('Prepare a second saved plan');
   await sheet.getByRole('button',{name:'Pause',exact:true}).click();await expect(sheet.getByText('Paused',{exact:true}).first()).toBeVisible();
+  const taskPath=`**/api/personal-agent/tasks/${cancelled.id}`;
+  let cancellations=0,offline=true;
+  await page.route(taskPath+'/control',async route=>{
+    if(route.request().postDataJSON().action==='cancel') cancellations++;
+    await route.continue();
+  });
+  await page.route(taskPath,route=>cancellations && offline
+    ? route.fulfill({status:503,json:{error:'Task details temporarily unavailable'}})
+    : route.continue());
   await sheet.getByRole('button',{name:'Cancel task',exact:true}).click();await expect(sheet.getByText('Stopped',{exact:true}).first()).toBeVisible();
+  const stale=sheet.getByText('Couldn’t refresh the task.',{exact:true});
+  await expect(stale).toBeVisible();
+  await expect(sheet.getByRole('button',{name:'Cancel task',exact:true})).toHaveCount(0);
+  offline=false;
+  await sheet.getByRole('button',{name:'Refresh',exact:true}).press('Enter');
+  await expect(stale).toHaveCount(0);
+  expect(cancellations).toBe(1);
   await expect(sheet.getByRole('button',{name:'Resume',exact:true})).toHaveCount(0);
   await sheet.getByRole('button',{name:'Close',exact:true}).click();await page.reload();await page.getByRole('button',{name:'Activity',exact:true}).click();
   const stopped=page.getByRole('button',{name:`Open task: ${cancelled.name}`,exact:true});await expect(stopped).toContainText('Stopped');

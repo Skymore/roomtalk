@@ -110,7 +110,7 @@ function SavedTask({clientId,roomId}:{clientId:string;roomId:string}) {
   const message=error!==undefined ? error || t('personalToolFailed') : unavailable && t('personalPendingUnavailable');
   return <div className="mx-auto w-full max-w-3xl space-y-2" data-testid="personal-task-receipt">
     {detail ? <>
-      <PersonalAgentTaskCard room={detail.room} compact onOpen={()=>{
+      <PersonalAgentTaskCard room={detail.room} compact pausing={detail.room.personalAgentTaskStatus==='paused' && detail.turns.at(-1)?.status==='running'} onOpen={()=>{
         current.current=null;
         setReading(false);
         setOpen(true);
@@ -122,7 +122,7 @@ function SavedTask({clientId,roomId}:{clientId:string;roomId:string}) {
       <Button size="sm" variant="light" className="h-auto min-h-11 max-w-full whitespace-normal" isDisabled={reading}
         onPress={()=>void refresh()}>{t('personalTaskReloadResults')}</Button>
     </div>}
-    {open && <PersonalAgentTaskDetailView clientId={clientId} roomId={roomId} isOpen onUnavailable={loseAccess}
+    {open && <PersonalAgentTaskDetailView clientId={clientId} roomId={roomId} isOpen onUnavailable={loseAccess} onSnapshot={setDetail}
       onClose={()=>{setOpen(false);void refresh();}}
       onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,roomId,request.id,answer);}}/>}
   </div>;

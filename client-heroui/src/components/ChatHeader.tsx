@@ -16,7 +16,7 @@ import {
   Tooltip,
 } from '@heroui/react';
 import { Icon } from "@iconify/react";
-import { BellOff, ChevronLeft, Ellipsis, LoaderCircle, RefreshCw } from 'lucide-react';
+import { BellOff, ChevronLeft, Copy, Ellipsis, Hash, LoaderCircle, RefreshCw, Share2 } from 'lucide-react';
 import { useTranslation } from "react-i18next";
 import { CodeAgentBackend, CodeAgentMode, Room, RoomOnlineMember, RoomPermissions, RoomRenameHandler } from "../utils/types";
 import { getRoomMembers } from "../utils/socket";
@@ -102,19 +102,13 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
   const [onlineMembers, setOnlineMembers] = useState<RoomOnlineMember[]>([]);
   const [isLoadingMembers, setIsLoadingMembers] = useState(false);
-  const [copiedRoomId, setCopiedRoomId] = useState(false);
   const [roomNotificationsMuted, setRoomNotificationsMutedState] = useState<boolean | null>(null);
   const [isUpdatingRoomNotifications, setIsUpdatingRoomNotifications] = useState(false);
-  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const membersRequestGenerationRef = useRef(0);
   const notificationSessionRef = useRef(0);
   const hasPostingSchedule = Boolean(currentRoom.postingSchedule?.enabled);
   const codeAgentBackend = getCodeAgentBackend(currentRoom, codeAgentDefaultBackend);
   const isCodeAgent = codeAgentBackend !== null;
-
-  useEffect(() => () => {
-    if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-  }, []);
 
   useEffect(() => {
     membersRequestGenerationRef.current += 1;
@@ -147,12 +141,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     }
   }, [isRoomSessionReady]);
 
-  const handleCopyRoomId = () => {
-    handleCopyToClipboard(currentRoom.id);
-    setCopiedRoomId(true);
-    if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-    copyTimeoutRef.current = setTimeout(() => setCopiedRoomId(false), 2000);
-  };
+  const handleCopyRoomId = () => handleCopyToClipboard(currentRoom.id);
 
   const handleMembersOpenChange = async (isOpen: boolean) => {
     if (!isOpen) {
@@ -312,26 +301,18 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
               )}
             </PopoverContent>
           </Popover>
-          <Tooltip
-            content={copiedRoomId ? t('copied') : t('clickToCopyRoomId')}
-            isOpen={copiedRoomId ? true : undefined}
-            isDisabled={isTouchDevice && !copiedRoomId}
-          >
+          <Tooltip content={t('clickToCopyRoomId')} isDisabled={isTouchDevice}>
             <button
               type="button"
               aria-label={t('clickToCopyRoomId')}
-              className="hidden min-h-8 min-w-0 cursor-pointer items-center rounded-md px-1.5 text-xs text-[#5e5d59] transition-colors hover:bg-[#e8e6dc] dark:text-[#b0aea5] dark:hover:bg-[#30302e] md:flex"
+              className="hidden min-h-11 min-w-0 cursor-pointer items-center rounded-md px-1.5 text-xs text-[#5e5d59] transition-colors hover:bg-[#e8e6dc] dark:text-[#b0aea5] dark:hover:bg-[#30302e] md:flex"
               onClick={handleCopyRoomId}
             >
-              <Icon icon="lucide:hash" className="mr-1 flex-shrink-0" width={14} />
+              <Hash size={14} className="mr-1 shrink-0" aria-hidden="true" />
               <span className="truncate">
                 {currentRoom.id.length > 10 ? `${currentRoom.id.substring(0, 8)}...` : currentRoom.id}
               </span>
-              <Icon
-                icon={copiedRoomId ? 'lucide:check' : 'lucide:copy'}
-                className={`ml-1 flex-shrink-0 transition-colors ${copiedRoomId ? 'text-[#3aa76d]' : 'text-[#5e5d59] dark:text-[#b0aea5]'}`}
-                width={12}
-              />
+              <Copy size={12} className="ml-1 shrink-0" aria-hidden="true" />
             </button>
           </Tooltip>
       </div>
@@ -367,10 +348,10 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             <DropdownItem key="export" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:download" />} onPress={onExport}>
               {t('exportChat')}
             </DropdownItem>
-            <DropdownItem key="copy" description={currentRoom.id} startContent={<Icon icon="lucide:copy" />} onPress={() => handleCopyToClipboard(currentRoom.id)}>
+            <DropdownItem key="copy" description={currentRoom.id} startContent={<Copy size={16} aria-hidden="true" />} onPress={handleCopyRoomId}>
               {t('copyRoomId')}
             </DropdownItem>
-            <DropdownItem key="share" isDisabled={!canUseRetainedRoomAccess} startContent={<Icon icon="lucide:share-2" />} onPress={handleShareRoom}>
+            <DropdownItem key="share" isDisabled={!canUseRetainedRoomAccess} startContent={<Share2 size={16} aria-hidden="true" />} onPress={handleShareRoom}>
               {t('share')}
             </DropdownItem>
             {hasPostingSchedule ? (

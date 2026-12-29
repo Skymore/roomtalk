@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RoomList } from './RoomList';
 import { SavedRoomList } from './SavedRoomList';
 import { WelcomeView } from './WelcomeView';
+import { buildRoomShareUrl } from '../utils/roomState';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -28,7 +29,7 @@ it('opens the room list directly from the welcome view', () => {
 
 it('keeps keyboard join and creation available from the empty room list', () => {
   const props = {
-    rooms: [], clientId: 'local', username: 'Ada', isCodeAgentEnabled: false,
+    rooms: [], clientId: 'local', username: 'Ada', isCodeAgentEnabled: false, handleCopyToClipboard: vi.fn(),
     handleRenameRoom: vi.fn(), handleDeleteRoom: vi.fn(), onRoomSelect: vi.fn(), onRoomSelectById: vi.fn(),
   };
   const { rerender } = render(<RoomList {...props} isLoading />);
@@ -39,16 +40,68 @@ it('keeps keyboard join and creation available from the empty room list', () => 
   const input = screen.getByRole('textbox', { name: 'enterRoomId' });
   fireEvent.change(input, { target: { value: '  room-1  ' } });
   fireEvent.keyDown(input, { key: 'Enter' });
-  expect(props.onRoomSelectById).toHaveBeenCalledWith('room-1');
+  expect(props.onRoomSelectById).toHaveBeenCalledWith('room-1', expect.objectContaining({shared:false}));
+  expect((input as HTMLInputElement).value).toBe('  room-1  ');
+  act(() => { props.onRoomSelectById.mock.calls[0][1].reportError('Room not found'); });
+  expect(screen.getByText('Room not found')).toBeTruthy();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(screen.queryByText('Room not found')).toBeNull();
+  act(() => { props.onRoomSelectById.mock.calls[1][1].reportError('Try again'); });
+  fireEvent.change(input, { target: { value: 'room-2' } });
+  expect(screen.queryByText('Try again')).toBeNull();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  act(() => { props.onRoomSelectById.mock.calls[2][1].clear(); });
   expect((input as HTMLInputElement).value).toBe('');
   fireEvent.click(screen.getByRole('button', { name: 'create' }));
   expect(screen.getByRole('dialog', { name: 'createNewRoom' })).toBeTruthy();
 });
 
+it('rejects foreign URLs and preserves an edit after a delayed share lookup', () => {
+  const onRoomSelectById = vi.fn();
+  render(<RoomList rooms={[]} clientId="local" username="Ada" isCodeAgentEnabled={false}
+    onRoomSelectById={onRoomSelectById} handleCopyToClipboard={vi.fn()} handleRenameRoom={vi.fn()}
+    handleDeleteRoom={vi.fn()} onRoomSelect={vi.fn()} />);
+  const input = screen.getByRole('textbox', { name: 'enterRoomId' });
+  const join = screen.getByRole('button', { name: 'joinButton' });
+  fireEvent.change(input, { target: { value: 'https://other.test/?room=test' } });
+  fireEvent.click(join);
+  expect(screen.getByText('invalidRoomIdOrLink')).toBeTruthy();
+  expect(onRoomSelectById).not.toHaveBeenCalled();
+  const url = buildRoomShareUrl(location.origin, location.pathname, 'room-2');
+  fireEvent.change(input, { target: { value: url } });
+  expect(screen.queryByText('invalidRoomIdOrLink')).toBeNull();
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  expect(onRoomSelectById).not.toHaveBeenCalled();
+  fireEvent.click(join);
+  expect(onRoomSelectById).toHaveBeenCalledExactlyOnceWith('room-2', expect.objectContaining({shared:true}));
+  const submission = onRoomSelectById.mock.calls[0][1];
+  fireEvent.change(input, { target: { value: 'room-3' } });
+  expect(submission.isCurrent()).toBe(false);
+  act(() => { submission.clear(); });
+  expect(screen.getByDisplayValue('room-3')).toBe(input);
+});
+
+it.each(['copyRoomId','share'])('copies the selected room from %s without entering it', async action => {
+  const room = { id:'room-1',name:'Trip planning',creatorId:'local',createdAt:'2026-01-01T00:00:00Z' };
+  const handleCopyToClipboard = vi.fn();
+  const onRoomSelect = vi.fn();
+  render(<RoomList rooms={[room]} clientId="local" username="Ada" isCodeAgentEnabled={false}
+    handleCopyToClipboard={handleCopyToClipboard} handleRenameRoom={vi.fn()} handleDeleteRoom={vi.fn()}
+    onRoomSelectById={vi.fn()} onRoomSelect={onRoomSelect} />);
+  fireEvent.click(screen.getByRole('button', { name: 'moreActions Trip planning' }));
+  fireEvent.click(await screen.findByText(action));
+  if (action === 'share') {
+    expect(handleCopyToClipboard).toHaveBeenCalledExactlyOnceWith(buildRoomShareUrl(location.origin,location.pathname,room.id),'share');
+  } else {
+    expect(handleCopyToClipboard).toHaveBeenCalledExactlyOnceWith(room.id,'roomId');
+  }
+  expect(onRoomSelect).not.toHaveBeenCalled();
+});
+
 it('names the room in the warning and does not delete or enter it on cancellation', async () => {
   const room = { id: 'room-1', name: 'Trip planning', creatorId: 'local', createdAt: '2026-01-01T00:00:00Z' };
   const props = {
-    rooms: [room], clientId: 'local', username: 'Ada', isCodeAgentEnabled: false,
+    rooms: [room], clientId: 'local', username: 'Ada', isCodeAgentEnabled: false, handleCopyToClipboard: vi.fn(),
     handleRenameRoom: vi.fn(), handleDeleteRoom: vi.fn(), onRoomSelect: vi.fn(), onRoomSelectById: vi.fn(),
   };
   render(<RoomList {...props} />);

@@ -6,8 +6,10 @@ vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
 vi.mock('./PersonalAgentGoogleActivity',()=>({PersonalAgentGoogleActivity:()=>null}));
 vi.mock('./PersonalAgentTaskArtifacts',()=>({PersonalAgentTaskArtifacts:()=> <input aria-label="Draft"/>}));
 vi.mock('./PersonalAgentTaskDetail',()=>({
-  PersonalAgentTaskDetailView:({onClose,onUnavailable}:{onClose:()=>void;onUnavailable:()=>void})=>
-    <div role="dialog"><button onClick={onClose}>Close</button><button onClick={onUnavailable}>Access lost</button></div>,
+  PersonalAgentTaskDetailView:({onClose,onUnavailable,onSnapshot}:{onClose:()=>void;onUnavailable:()=>void;onSnapshot:(task:unknown)=>void})=>
+    <div role="dialog"><button onClick={onClose}>Close</button><button onClick={onUnavailable}>Access lost</button>
+      <button onClick={()=>onSnapshot({room:{id:'child',name:'Rail times',personalAgentTaskStatus:'cancelled'},turns:[]})}>Cancel task</button>
+    </div>,
 }));
 
 const receipt=<PersonalAgentTaskReceipt clientId="owner" step={{id:'call',roomId:'child',loading:false}}/>;
@@ -101,6 +103,19 @@ describe('inline task receipts',()=>{
     expect(fetch).toHaveBeenCalledTimes(3);
     await act(async()=>finish(task('Old')));
     expect(screen.getByText('Changed')).toBeTruthy();
+  });
+
+  it('retains a confirmed cancellation and the draft if closing details cannot refresh the receipt',async()=>{
+    render(receipt);
+    fireEvent.click(await screen.findByText('Rail times'));
+    fireEvent.change(screen.getByLabelText('Draft'),{target:{value:'Tokyo'}});
+    fireEvent.click(screen.getByText('Cancel task'));
+    vi.mocked(fetch).mockResolvedValueOnce(failure(503));
+    fireEvent.click(screen.getByText('Close'));
+    await screen.findByRole('alert');
+    expect(screen.getByText('personalAgentStopped')).toBeTruthy();
+    expect(screen.getByDisplayValue('Tokyo')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('closes inaccessible details and discards an older in-flight read',async()=>{

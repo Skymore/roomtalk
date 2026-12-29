@@ -612,3 +612,18 @@
 - 复制周六计划时切到周日，周六的成功提示出现在周日。[剪贴板写入](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/writeText)结束前不显示已复制，拒绝或接口缺失时提示手动复制。按[预览实例](https://react.dev/learn/preserving-and-resetting-state)隔开反馈，关闭或切换后迟到的结果不修改新预览。键盘可继续操作。
 - 限前端与测试，不改任务执行、存储或下载格式。用隔离库中相同的合成回合，在手机和桌面复核已停止、重复、换页、失权、弱网、复制和下载。保留真实来源、文件格式、时间、访问限制和已有结果。
 - 从回执打开详情时，模拟详情首读 403。旧卡片仍在弹窗后，5 秒后发起了第三次读取。由明确失权的详情通知所属回执清除内容，停止自动重读。展开时只让详情刷新，关闭后回执重新读取。其他入口仍使用原来的详情行为。
+
+### PA-38 · 任务控制与失败回执
+
+- 周六列车查询的模拟回执里，邮件已发，日历结果未知。[服务端禁止重试](../server/src/repositories/postgresStore.ts)，但卡片、详情和时间线均建议重试。普通失败的最后一条错误还在正文和时间线各出现一次。用简短的状态，只有服务端允许才提供重试任务的按钮。保留账号、各项结果、核对提示、时间、不同回合和过程消息。仅按实际显示的末条消息编号去重，无信息的单回合不额外展示一条时间线。
+- [控制接口](../server/src/services/personalAgentTasks.ts)已返回取消，紧接的详情读取失败，界面仍显示工作中，第二次点击又发出一次取消。暂停也可复现。按返回的房间状态更新，保留未完成的暂停过程，不推测审批或后台结果。详情过期、动作没有确认时先重新读取，继续禁止旧操作。按 [HTTP 重试语义](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)，重查不得重发控制请求。
+- 模拟控制返回 403、404 后仍可操作旧任务。与读取失权一致，失去访问权后清除内容和关联卡片，防止[迟到的异步响应](https://react.dev/reference/react/useEffect)恢复旧状态。保留已有的补答、草稿和审批约束。按[状态消息规范](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)说明需要复查的操作，回车和触控均可恢复。只改客户端。
+- 在同一组隔离回合里核对普通失败、混合结果、成功、暂停中、控制成功后刷新失败、控制请求失败、历史请求迟到及失权。记录实际控制和读取次数。邮箱、日历及控制响应均使用模拟数据。
+- 首轮实测取消后按钮消失，焦点落到页面主体，按 Escape 无法关闭。用关闭按钮返回后，弱网下对话卡片仍显示工作中。按[弹窗键盘约定](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)在操作撤下时保留焦点。回执同步使用已确认的任务状态，继续保留文件草稿和原件，直到下一次成功读取或失去访问权限。
+
+### PA-39 · 复制分享与加入房间
+
+- 在三个宽度下，复制“周末读书会”的房间 ID，桌面在浏览器写入前显示成功，拒绝后也一样，成功时有两处提示。手机拒绝后没有反馈，接口缺失时抛异常。按[剪贴板写入结果](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/writeText)给出一次可见反馈，复制编号和分享链接都要覆盖。菜单关闭后也能看见结果，不保留旧勾选或重复标签。
+- 把应用[生成的分享链接](../client-heroui/src/utils/roomState.ts)粘贴到加入框，[房间查询](../server/src/socket/roomHandlers.ts)收到整条网址，输入消失，也没出现密码框。手机与桌面支持编号和当前站点生成的链接，核对[来源](https://developer.mozilla.org/en-US/docs/Web/API/URL/origin)和[房间参数](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams/get)。不打开任意网址，不从其他站点取编号。保持现有分享确认、密码验证、创建者直达与服务端权限。
+- 输错编号后保留内容以便[纠正](https://www.w3.org/WAI/WCAG22/Understanding/error-identification.html)。用户改过的输入不能被上一次请求清空。[输入法选字](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/isComposing)回车不提交。核查触控与键盘、权限拒绝、延迟、无剪贴板、同源分享链接和错误输入。测试只用隔离房间和模拟剪贴板，不对外分享。
+- 首轮手机实测先输不存在的编号，再粘贴外站链接，页面底部和输入框下各有一条不同的错误。按[表单反馈约定](https://www.w3.org/WAI/tutorials/forms/notifications/)把查询错误放回触发它的输入框，修改或重试后撤下旧提示。独立的自动加入和其他房间错误保留原路径。

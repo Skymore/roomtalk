@@ -26,8 +26,6 @@ const renderRoomCard = (roomOverride: Room = room) => {
   const props = {
     room: roomOverride,
     clientId: 'client-1',
-    copiedRoomId: null,
-    copiedLinkId: null,
     onSelect: vi.fn(),
     onCopyRoomId: vi.fn(),
     onCopyRoomLink: vi.fn(),

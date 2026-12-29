@@ -167,6 +167,7 @@ describe('task history refresh', () => {
     expect(screen.getAllByText(/^Answer t/)).toHaveLength(200);
     await refresh();
     const timeline = screen.getByTestId('personal-task-timeline');
+    expect(within(timeline).getAllByText(/personalTaskSucceeded/)).toHaveLength(201);
     expect([...timeline.querySelectorAll('article p')].map(item=>item.textContent))
       .toEqual(Array.from({length:200}, (_,i) => i === 101 ? 'Updated t102' : 'Answer t'+(i+1)));
     expect(screen.getByTestId('personal-task-outcome').textContent).toBe('Answer t201');
@@ -227,6 +228,99 @@ describe('task history refresh', () => {
     expect(screen.getByText('personalTaskMoreHistory')).toBeTruthy();
     expect(screen.queryByText('Resort opening dates')).toBeNull();
     expect(screen.queryByText('Answer t1')).toBeNull();
+  });
+});
+
+describe('task controls and confirmation reads',()=>{
+  function running(){
+    const data=detail();
+    data.room.personalAgentTaskStatus='running';
+    data.turns[0].status='running';
+    delete data.turns[0].finalMessageId;
+    return data;
+  }
+  const failure=(status:number)=>Object.assign(new Error('Request interrupted'),{status});
+  const click=(name:string)=>act(async()=>{fireEvent.click(screen.getByRole('button',{name}));});
+
+  it.each([
+    ['pause','personalAgentPause','paused','personalTaskPausing'],
+    ['cancel','personalTaskCancel','cancelled','personalAgentStopped'],
+  ] as const)('keeps an acknowledged %s when the follow-up read fails',async(action,button,status,label)=>{
+    const data=running();
+    const room={...data.room,personalAgentTaskStatus:status,personalAgentTaskControl:status};
+    api.readPersonalAgentTask.mockResolvedValueOnce(data).mockRejectedValueOnce(failure(503))
+      .mockResolvedValue({...data,room,turns:[{...data.turns[0],status:'cancelled'}]});
+    api.controlPersonalAgentTask.mockResolvedValueOnce({room});
+    await act(async()=>{open();});
+    await click(button);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText('personalTaskRefreshFailed')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'personalAgentPause'})).toBeNull();
+    if(action==='pause') expect(screen.getByRole('button',{name:'personalAgentResume'})).toHaveProperty('disabled',true);
+    const cancel=screen.queryByRole('button',{name:'personalTaskCancel'});
+    if(cancel) expect(cancel).toHaveProperty('disabled',true);
+    await click('refresh');
+    expect(api.controlPersonalAgentTask.mock.calls).toEqual([['owner','task',action]]);
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('personalTaskRefreshFailed')).toBeNull();
+    if(action==='pause') expect(screen.getByRole('button',{name:'personalAgentResume'})).toHaveProperty('disabled',false);
+    else expect(screen.getByText('personalAgentStopped')).toBeTruthy();
+  });
+
+  it('checks the task without replaying a control whose outcome was not received',async()=>{
+    api.readPersonalAgentTask.mockResolvedValueOnce(running()).mockRejectedValue(failure(503));
+    api.controlPersonalAgentTask.mockRejectedValueOnce(failure(503));
+    await act(async()=>{open();});
+    await click('personalTaskCancel');
+    expect(screen.getByText('Request interrupted')).toBeTruthy();
+    for(const old of screen.queryAllByRole('button',{name:/personalTaskCancel|personalAgentPause/})) {
+      expect(old).toHaveProperty('disabled',true);
+    }
+    const reads=api.readPersonalAgentTask.mock.calls.length;
+    api.readPersonalAgentTask.mockResolvedValueOnce(detail());
+    await click('refresh');
+    expect(api.controlPersonalAgentTask.mock.calls).toEqual([['owner','task','cancel']]);
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(reads+1);
+    expect(screen.getByTestId('personal-task-outcome')).toBeTruthy();
+    expect(screen.queryByText('Request interrupted')).toBeNull();
+  });
+
+  it.each([401,403,404])('drops old content and a pending history page on control %i',async status=>{
+    const onUnavailable=vi.fn();
+    let finish!:(value:PersonalAgentTaskDetail)=>void;
+    api.readPersonalAgentTask.mockResolvedValueOnce({...running(),hasMore:true})
+      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    api.controlPersonalAgentTask.mockRejectedValueOnce(failure(status));
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onUnavailable={onUnavailable} onClose={vi.fn()} onSubmit={vi.fn()}/>);
+    await screen.findByTestId('saved-result');
+    await click('personalTaskMoreHistory');
+    await click('personalAgentPause');
+    const earlier={...detail().messages.at(-1)!,id:'old',content:'Old page'};
+    await act(async()=>finish({...detail(),messages:[earlier]}));
+    expect(onUnavailable).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('personalPendingUnavailable')).toBeTruthy();
+    expect(screen.queryByText('December ski trip')).toBeNull();
+    expect(screen.queryByText('Old page')).toBeNull();
+    expect(screen.queryByTestId('saved-result')).toBeNull();
+    expect(screen.queryByRole('button',{name:/personalAgentPause|personalTaskCancel/})).toBeNull();
+  });
+
+  it('ignores a late control response after a history read lost access',async()=>{
+    let deny!:()=>void, finish!:()=>void;
+    const data={...running(),hasMore:true};
+    api.readPersonalAgentTask.mockResolvedValueOnce(data)
+      .mockReturnValueOnce(new Promise((_,reject)=>{deny=()=>reject(failure(403));}));
+    api.controlPersonalAgentTask.mockReturnValueOnce(new Promise(resolve=>{
+      finish=()=>resolve({room:{...data.room,personalAgentTaskStatus:'paused',personalAgentTaskControl:'paused'}});
+    }));
+    await act(async()=>{open();});
+    await click('personalTaskMoreHistory');
+    await click('personalAgentPause');
+    await act(async()=>deny());
+    await act(async()=>finish());
+    expect(screen.getByText('personalPendingUnavailable')).toBeTruthy();
+    expect(screen.queryByTestId('saved-result')).toBeNull();
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -477,19 +571,30 @@ describe('OpenMuse task detail layout',()=>{
   });
   it('keeps running commentary in the timeline and retains the pause action',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='running';data.turns[0].status='running';delete data.turns[0].finalMessageId;
-    api.readPersonalAgentTask.mockResolvedValue(data);api.controlPersonalAgentTask.mockResolvedValue({});
+    const room={...data.room,personalAgentTaskStatus:'paused',personalAgentTaskControl:'paused'};
+    api.readPersonalAgentTask.mockResolvedValueOnce(data).mockResolvedValue({...data,room});
+    api.controlPersonalAgentTask.mockResolvedValueOnce({room});
     open();await screen.findByText('Compare resorts');
     expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
     expect(within(screen.getByTestId('personal-task-timeline')).getByText('Three confirmed ski trip options')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));});
     expect(api.controlPersonalAgentTask).toHaveBeenCalledWith('owner','task','pause');
   });
   it('shows failed execution as an error instead of a completed result, while retaining retry',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='error';data.canRetry=true;data.turns[0].status='error';data.messages.at(-1)!.content='Could not save the result';
-    api.readPersonalAgentTask.mockResolvedValue(data);open();
+    data.turns[0].startedAt='2026-10-07T11:55:00Z';
+    const room={...data.room,personalAgentTaskStatus:'queued'};
+    api.readPersonalAgentTask.mockResolvedValueOnce(data).mockResolvedValue({...data,room,canRetry:false});
+    api.controlPersonalAgentTask.mockResolvedValueOnce({room});
+    open();
     const failure=await screen.findByRole('alert');expect(failure.textContent).toBe('Could not save the result');
+    expect(screen.getAllByText('Could not save the result')).toHaveLength(1);
+    expect(screen.getAllByText(/personalAgentTaskFailed/)).toHaveLength(1);
+    const timeline=screen.getByTestId('personal-task-timeline');
+    expect(timeline.querySelector('time')?.dateTime).toBe(data.turns[0].startedAt);
+    expect(within(timeline).getByText('Checking resort dates')).toBeTruthy();
     expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'personalTaskRetry'}));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalTaskRetry'}));});
     expect(api.controlPersonalAgentTask).toHaveBeenCalledWith('owner','task','retry');
   });
   it('shows each external result with the correct account and never replays a mixed outcome',async()=>{
@@ -500,21 +605,41 @@ describe('OpenMuse task detail layout',()=>{
       {...receipt('succeeded'),result:'Sent message 123'},
       {...receipt('denied')},
       {...receipt('failed'),error:'Account permission expired'},
-      {...receipt('outcome_unknown'),kind:'calendar.create',title:'Calendar invitation',error:'Disconnected during update'},
+      {...receipt('outcome_unknown'),kind:'calendar.create',account:'calendar@example.com',title:'Calendar invitation',error:'Disconnected during update'},
     ];
     api.readPersonalAgentTask.mockResolvedValue(data);
     open();
     await screen.findByText('personalTaskCheckBeforeRestart');
     expect(screen.getAllByTestId('personal-action-receipt')).toHaveLength(4);
-    expect(screen.getAllByText(/owner@example.com/)).toHaveLength(4);
-    for(const text of ['Sent message 123','personalGoogleAction_denied','Account permission expired','Disconnected during update','personalTaskCheckSent','personalTaskCheckCalendar']){
+    expect(screen.getAllByText(/owner@example.com/)).toHaveLength(3);
+    const calendar=within(screen.getByText('Calendar invitation').closest('article')!);
+    expect(calendar.getByText(/calendar@example.com/)).toBeTruthy();
+    expect(calendar.getByText(new Date(now).toLocaleString('zh')).getAttribute('datetime')).toBe(now);
+    expect(calendar.getByText('Disconnected during update')).toBeTruthy();
+    expect(calendar.getByText('personalTaskCheckCalendar')).toBeTruthy();
+    for(const text of ['Sent message 123','personalGoogleAction_denied','Account permission expired','personalTaskCheckSent']){
       expect(screen.getByText(text)).toBeTruthy();
     }
     expect(screen.queryByRole('button',{name:'personalTaskRetry'})).toBeNull();
     expect(screen.queryByRole('button',{name:'personalTaskReviewAction'})).toBeNull();
     expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
-    expect(within(screen.getByTestId('personal-task-timeline')).getByText(/personalAgentTaskFailed/)).toBeTruthy();
+    expect(screen.getAllByText(/personalAgentTaskFailed/)).toHaveLength(1);
+    const timeline=screen.getByTestId('personal-task-timeline');
+    expect(within(timeline).getByText('Three confirmed ski trip options')).toBeTruthy();
+    expect(timeline.querySelector('time')?.dateTime).toBe(now);
     expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+  });
+  it.each(['complete','error'] as const)('omits an otherwise empty single-turn timeline for %s',async status=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus=status;
+    data.turns[0].status=status;
+    data.messages=[data.messages.at(-1)!];
+    if(status==='error') data.messages[0].content='Could not save the result';
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    await screen.findByText(data.messages[0].content);
+    expect(screen.queryByTestId('personal-task-timeline')).toBeNull();
+    expect(document.querySelector('time')?.dateTime).toBe(now);
   });
   it('keeps earlier receipts read-only and does not block retry for a separate later failure',async()=>{
     const data=detail();

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Icon } from "@iconify/react";
 import { useTheme } from "@heroui/use-theme";
 import { RoomList } from "../components/RoomList";
+import type { RoomJoinInput } from "../components/RoomJoinControl";
 import { SavedRoomList } from "../components/SavedRoomList";
 import type { PersonalRoomDelivery } from "../components/PersonalAgentConversation";
 import {
@@ -80,7 +81,7 @@ const isDesktopLayout = () => (
 );
 
 type RoomRestoreSource = RoomSessionSource;
-type RoomLookup = { roomId: string };
+type RoomLookup = { roomId: string; input?: RoomJoinInput };
 const needsRoomPassword = (room: Room) => Boolean(room.hasPassword && room.creatorId !== clientId);
 const VISIBLE_RESTORE_SOURCES = new Set<RoomRestoreSource>(["storage", "manual", "url"]);
 // 后台 rejoin 超过这个时长仍未完成才显示"重连中"转圈:
@@ -1214,7 +1215,7 @@ export const MessagePage: React.FC = () => {
       setView('personal');
     }
     // Keep the lookup through confirmation and password retries. A later navigation supersedes it.
-    const lookup = roomLookupRef.current?.roomId === room.id ? roomLookupRef.current : { roomId: room.id };
+    const lookup: RoomLookup = roomLookupRef.current?.roomId === room.id ? roomLookupRef.current : { roomId: room.id };
     roomLookupRef.current = lookup;
     setIsLoadingRoom(false);
     setJoinPrompt(null);
@@ -1229,6 +1230,7 @@ export const MessagePage: React.FC = () => {
       });
       if (joinedRoom && isCurrentLookup(lookup)) {
         roomLookupRef.current = null;
+        lookup.input?.clear();
         if(joinedRoom.personalAgentOwnerId){setPersonalChatId(joinedRoom.id);localStorage.setItem('roomtalk.personalAgent.activeChat',joinedRoom.id);}
         setView(joinedRoom.personalAgentOwnerId ? 'personal' : 'chat');
         clearRoomUrlParam();
@@ -1239,8 +1241,10 @@ export const MessagePage: React.FC = () => {
     }
   };
 
-  const handleRoomSelectById = async (roomId: string) => {
-    const lookup = { roomId };
+  const handleRoomSelectById = async (roomId: string, input?: RoomJoinInput) => {
+    const lookup = { roomId, input };
+    const current = () => isCurrentLookup(lookup) && (!input || input.isCurrent());
+    const reportError = input?.reportError ?? setError;
     roomLookupRef.current = lookup;
     setIsLoadingRoom(false);
     setJoinPrompt(null);
@@ -1248,24 +1252,25 @@ export const MessagePage: React.FC = () => {
 
     try {
       const roomInfo = await getRoomById(roomId);
-      if (!isCurrentLookup(lookup)) return;
+      if (!current()) return;
       if (!roomInfo) {
         roomLookupRef.current = null;
-        setError(t("errorRoomNotFound", { roomId }));
+        reportError(t("errorRoomNotFound", { roomId }));
         return;
       }
 
-      if (needsRoomPassword(roomInfo)) {
-        setJoinPrompt({ roomToJoin: roomInfo, requiresPassword: true });
+      const requiresPassword = needsRoomPassword(roomInfo);
+      if (input?.shared || requiresPassword) {
+        setJoinPrompt({ roomToJoin: roomInfo, requiresPassword });
         return;
       }
 
       void handleRoomSelect(roomInfo);
     } catch (error) {
-      if (!isCurrentLookup(lookup)) return;
+      if (!current()) return;
       roomLookupRef.current = null;
       console.error("Error loading room by ID:", error);
-      setError(t("errorLoading"));
+      reportError(t("errorLoading"));
     }
   };
 
@@ -1308,17 +1313,40 @@ export const MessagePage: React.FC = () => {
     }
   }, []);
 
-  // 分享当前房间链接
+  // Keep clipboard feedback separate from room errors and discard superseded writes.
+  const [copyResult, setCopyResult] = useState<{ success: string | null; error: string | null }>();
+  const copyVersion = useRef(0);
+  React.useLayoutEffect(() => {
+    copyVersion.current += 1;
+    setCopyResult(undefined);
+  }, [currentRoomId, view]);
+  useEffect(() => {
+    if (!copyResult) return;
+    const timer = window.setTimeout(() => setCopyResult(undefined), copyResult.error ? 4500 : 2000);
+    return () => window.clearTimeout(timer);
+  }, [copyResult]);
+
+  const handleCopyToClipboard = async (text: string, kind: 'roomId' | 'share' | 'copy' = 'copy') => {
+    const version = ++copyVersion.current;
+    setCopyResult(undefined);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (version === copyVersion.current) {
+        setCopyResult({ error: t(kind === 'share' ? 'shareFailed' : 'copyFailed'), success: null });
+      }
+      return;
+    }
+    if (version === copyVersion.current) {
+      const key = kind === 'share' ? 'shareSuccess' : kind === 'roomId' ? 'copyRoomIdSuccess' : 'copySuccess';
+      setCopyResult({ success: t(key), error: null });
+    }
+  };
+  const handleCopyRoomId = (roomId: string) => handleCopyToClipboard(roomId, 'roomId');
   const handleShareRoom = () => {
     if (!currentRoom) return;
     const url = buildRoomShareUrl(window.location.origin, window.location.pathname, currentRoom.id);
-    navigator.clipboard
-      .writeText(url)
-      .then(() => {
-        setError(null);
-        showSuccess(t("shareSuccess"));
-      })
-      .catch((err) => console.error("Could not copy URL:", err));
+    void handleCopyToClipboard(url, 'share');
   };
 
   const isRoomSavedById = useCallback((roomId: string) => {
@@ -1354,16 +1382,6 @@ export const MessagePage: React.FC = () => {
       setError(message);
     }
   }, [removeSavedRoom]);
-
-  const handleCopyToClipboard = (text: string) => {
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setError(null);
-        showSuccess(t("copySuccess"));
-      })
-      .catch((err) => console.error("Could not copy text:", err));
-  };
 
   const handleSaveUsername = (name: string) => {
     if (name === username || localStorage.getItem('clientId') !== clientId) return;
@@ -1491,6 +1509,7 @@ export const MessagePage: React.FC = () => {
           <div className="h-full w-full overflow-y-auto"> {/* 占据全部可用空间 */}
             <RoomList
               rooms={rooms.filter(room => !room.personalAgentOwnerId)}
+              handleCopyToClipboard={handleCopyToClipboard}
               isLoading={isLoadingRooms}
               onRoomSelect={handleRoomSelect}
               onRoomSelectById={handleRoomSelectById}
@@ -1557,7 +1576,7 @@ export const MessagePage: React.FC = () => {
               availableBackends={getCodeAgentAvailableBackends(featureFlags)}
               availableModes={getCodeAgentAvailableModes(featureFlags)}
               defaultMode={getCodeAgentDefaultMode(featureFlags)}
-              handleCopyToClipboard={handleCopyToClipboard}
+              handleCopyToClipboard={handleCopyRoomId}
               handleShareRoom={handleShareRoom}
               handleToggleSave={handleToggleSave}
               handleLeaveRoom={handleLeaveRoom}
@@ -1591,7 +1610,7 @@ export const MessagePage: React.FC = () => {
             onRoomUpdated={applyServerRoom}
             username={username}
             clientId={clientId}
-            handleCopyToClipboard={handleCopyToClipboard}
+            handleCopyToClipboard={handleCopyRoomId}
             handleShareRoom={handleShareRoom}
             handleToggleSave={handleToggleSave}
             handleLeaveRoom={handleLeaveRoom}
@@ -1651,6 +1670,7 @@ export const MessagePage: React.FC = () => {
       </div>
 
       <StatusMessage error={error} success={success} setError={setError} />
+      {copyResult && <StatusMessage {...copyResult} setError={() => setCopyResult(undefined)} />}
 
       {notificationId && <React.Suspense fallback={null}>
         <PersonalAgentNotificationTarget clientId={clientId} notificationId={notificationId}

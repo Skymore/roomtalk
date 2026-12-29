@@ -6,7 +6,6 @@ import {
   DropdownItem,
   DropdownMenu,
   DropdownTrigger,
-  Input,
   Modal,
   ModalBody,
   ModalContent,
@@ -28,6 +27,7 @@ import { createRoom } from '../utils/socket';
 import { CodeAgentBackend, Room, RoomRenameHandler, RoomType } from '../utils/types';
 import { getAvatarColor, getAvatarText } from '../utils/userProfile';
 import { RoomCreateModal, RoomCreateOptions } from './RoomCreateModal';
+import { RoomJoinControl, type RoomJoinHandler } from './RoomJoinControl';
 import { RoomRenameModal } from './RoomRenameModal';
 import { beginHorizontalResize } from '../utils/horizontalResize';
 import {
@@ -56,7 +56,7 @@ interface DesktopSidebarProps {
   isDark: boolean;
   handleCopyToClipboard: (text: string) => void;
   onRoomSelect: (room: Room) => void;
-  onRoomSelectById: (roomId: string) => void;
+  onRoomSelectById: RoomJoinHandler;
   onDeleteRoom: (roomId: string) => void;
   onUnsaveRoom: (roomId: string) => void;
   onRenameRoom: RoomRenameHandler;
@@ -570,13 +570,6 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
     });
   }, [isCollapsed, persistSidebarWidth, reserveCodeAgentLayoutForSidebar]);
 
-  const handleJoinRoom = () => {
-    const trimmedRoomId = joinRoomId.trim();
-    if (!trimmedRoomId) return;
-    onRoomSelectById(trimmedRoomId);
-    setJoinRoomId('');
-  };
-
   const openCreateModal = () => {
     onModalTaskStart?.();
     setNewRoomName(`${username}'s Room`);
@@ -761,31 +754,14 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
               >
                 {t('create')}
               </Button>
-              <div className="flex w-full">
-                <Input
-                  placeholder={t('enterRoomId')}
-                  value={joinRoomId}
-                  onChange={(event) => setJoinRoomId(event.target.value)}
-                  aria-label={t('enterRoomIdInSidebar')}
-                  className="min-w-0 flex-1"
-                  classNames={{
-                    input: 'h-10',
-                    inputWrapper: 'h-10 rounded-r-none border border-[#dedbd0] bg-[#faf9f5] dark:border-[#30302e] dark:bg-[#1d1d1b]',
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') handleJoinRoom();
-                  }}
-                />
-                <Button
-                  color="secondary"
-                  aria-label={t('joinRoomFromSidebar')}
-                  onPress={handleJoinRoom}
-                  isDisabled={!joinRoomId.trim()}
-                  className="h-10 min-w-[88px] rounded-l-none bg-[#30302e] px-3 text-sm text-[#faf9f5] dark:bg-[#faf9f5] dark:text-[#141413]"
-                >
-                  {t('joinButton')}
-                </Button>
-              </div>
+              <RoomJoinControl
+                sidebar
+                value={joinRoomId}
+                onValueChange={setJoinRoomId}
+                onJoin={onRoomSelectById}
+                containerClassName="flex w-full"
+                buttonClassName="h-10 min-w-[88px]"
+              />
             </>
           ))}
         </div>

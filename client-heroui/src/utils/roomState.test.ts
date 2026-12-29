@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildRoomShareUrl,
+  parseRoomJoinInput,
   isNewerRoom,
   pickNewerRoom,
   getRoomActivityAt,
@@ -70,6 +71,23 @@ describe("roomState", () => {
   it("builds a share URL with the room query param", () => {
     expect(buildRoomShareUrl("https://example.com", "/chat", "room-1")).toBe("https://example.com/chat?room=room-1");
     expect(buildRoomShareUrl("https://example.com", "/chat?ignored=1", "room 1")).toBe("https://example.com/chat?ignored=1&room=room+1");
+  });
+
+  it("accepts a room ID or this app's share URL without navigating to it", () => {
+    const page = new URL("https://example.com/chat");
+    const link = buildRoomShareUrl(page.origin, page.pathname, "room 1");
+    expect(parseRoomJoinInput("  weekend-1  ", page)).toEqual({ roomId: "weekend-1", shared: false });
+    expect(parseRoomJoinInput("  " + link + "  ", page)).toEqual({ roomId: "room 1", shared: true });
+  });
+
+  it.each([
+    "", "  ", "https://other.example/chat?room=one", "https://example.com.other/chat?room=one",
+    "http://example.com/chat?room=one", "https://example.com:8080/chat?room=one",
+    "https://example.com/else?room=one", "https://example.com/chat?room=+",
+    "https://example.com/chat?room=one&room=two", "https://example.com/chat?other=one",
+    "https://user@example.com/chat?room=one", "//example.com/chat?room=one", "javascript:alert(1)",
+  ])("rejects ambiguous or foreign input %s", value => {
+    expect(parseRoomJoinInput(value, new URL("https://example.com/chat"))).toBeNull();
   });
 
   it("validates room names", () => {

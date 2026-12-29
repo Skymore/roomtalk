@@ -28,12 +28,12 @@ vi.mock('@heroui/react', () => ({
   DropdownItem: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Input: ({
-    onChange,
-    value,
-    ...props
-  }: React.InputHTMLAttributes<HTMLInputElement>) => (
-    <input value={value} onChange={onChange} {...props} />
+  Input: (props: React.InputHTMLAttributes<HTMLInputElement> & { isInvalid?: boolean; errorMessage?: string }) => (
+    <>
+      <input aria-label={props['aria-label']} value={props.value} onChange={props.onChange} onKeyDown={props.onKeyDown}
+        onCompositionStart={props.onCompositionStart} onCompositionEnd={props.onCompositionEnd}/>
+      {props.isInvalid && <span role="alert">{props.errorMessage}</span>}
+    </>
   ),
   Modal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   ModalBody: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -245,7 +245,37 @@ describe('DesktopSidebar', () => {
     fireEvent.click(screen.getByLabelText('collapseSidebar'));
     fireEvent.click(screen.getByLabelText('expandSidebarToJoinRoom'));
     fireEvent.keyDown(screen.getByLabelText('enterRoomIdInSidebar'), { key: 'Enter' });
-    expect(onRoomSelectById).toHaveBeenCalledExactlyOnceWith('weekend');
+    expect(onRoomSelectById).toHaveBeenCalledExactlyOnceWith('weekend', expect.objectContaining({ shared: false }));
+    expect((screen.getByLabelText('enterRoomIdInSidebar') as HTMLInputElement).value).toBe('  weekend  ');
+  });
+
+  it('recognizes local share URLs without submitting an IME confirmation', () => {
+    const onRoomSelectById = vi.fn();
+    renderSidebar(null, undefined, { onRoomSelectById });
+    const input = screen.getByLabelText('enterRoomIdInSidebar');
+    fireEvent.change(input, { target: { value: location.origin + location.pathname + '?room=weekend' } });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(onRoomSelectById).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('joinRoomFromSidebar'));
+    expect(onRoomSelectById).toHaveBeenCalledExactlyOnceWith('weekend', expect.objectContaining({ shared: true }));
+  });
+
+  it('cannot clear a correction made after collapsing the sidebar during lookup', () => {
+    const onRoomSelectById = vi.fn();
+    renderSidebar(null, undefined, { onRoomSelectById });
+    const input = screen.getByLabelText('enterRoomIdInSidebar');
+    fireEvent.change(input, { target: { value: 'weekend' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const submission = onRoomSelectById.mock.calls[0][1];
+    fireEvent.click(screen.getByLabelText('collapseSidebar'));
+    fireEvent.click(screen.getByLabelText('expandSidebarToJoinRoom'));
+    fireEvent.change(screen.getByLabelText('enterRoomIdInSidebar'), { target: { value: 'weekdays' } });
+    expect(submission.isCurrent()).toBe(false);
+    submission.clear();
+    expect(screen.getByDisplayValue('weekdays')).toBeTruthy();
   });
 
   it('announces a modal task before opening room creation', () => {
