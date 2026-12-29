@@ -548,3 +548,7 @@
 - 合成 51 份 PDF 时第 51 份在助手电脑找不到。末尾的“导入 PDF”实际打开文件库。按 [WCAG 操作目的](https://www.w3.org/WAI/WCAG22/Understanding/link-purpose-in-context.html)把“全部文件”放在文档标题旁，保留现有文件入口。进入文件库可翻页到最早一份，仍可导入和打开文件。工作区未配置时不用在文档上方再显示终端设置说明，终端保留配置状态和指引。已配置工作区的文件、编辑器、控制和网络提示仍可用。
 - 依照 [WAI 标签页交互](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)保持栏目可见，支持方向键、首尾键、回车或空格选择。保留网址、命令与未保存的文件草稿，切换和刷新本身不打开网页、不执行命令。用 320、390、1280 像素和同一组合成数据检查触控、键盘、标题、权限、失败、恢复和长列表。
 - 在已配置的工作区打开 welcome.txt，首轮 320 和 390 像素截图里“文件路径”压在工作区标题上，“文件内容”压住路径框。检查本项目安装的 HeroUI 组件和[输入框标签位置](https://v2.heroui.com/docs/components/input#label-placements)，按 [WAI 表单标签](https://www.w3.org/WAI/tutorials/forms/labels/)把名称放到控件上方。检查路径、正文、终端命令与新建文件夹的标签不遮挡标题、控件或操作，保留键盘焦点和草稿。
+
+### PA-30 · 移动端触控尺寸回归
+
+- “查看任务”的实际页面在 320 × 568 下，弹窗滑入过程中按钮的纵坐标会变化，最终是 407，样式高度一直是 44 像素。隔离 Chromium 把同高度按钮向下移 77.1 像素，测得 43.999969482421875，与 [CI 日志](https://github.com/Skymore/roomtalk/actions/runs/52441136164/job/162224208236) 一致，位置复原后测得 44。[元素可见时仍可移动](https://playwright.dev/docs/actionability#stable)，[渲染尺寸包含变换](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Object_Model/Determining_the_dimensions_of_elements)。通知入口、窄屏提交、附件和来源链接用 [Playwright 的轮询断言](https://playwright.dev/docs/test-assertions#expectpoll)检查实际高度。仍须达到 44 像素，持续不足的对照按钮必须被拒绝。保留键盘操作与单次已读检查，不调整生产样式、全局超时或工作流重试。

@@ -20,6 +20,11 @@ test.beforeEach(async ({ request, page }) => {
   writeFileSync(path.join(stateDir, 'device-auth-attempts.txt'), '1\n');
 });
 
+// A sliding dialog can briefly report 43.99997px for a 44px button.
+const expectTouchHeight = async (target: Locator) => {
+  await expect.poll(async () => (await target.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+};
+
 const openPersonalAgent = async (page: Page) => {
   await page.getByRole('button', { name: 'Personal Agent', exact: true }).first().click();
   await expect(page.getByTestId('personal-agent-view')).toBeVisible();
@@ -1558,7 +1563,7 @@ test('opens the exact mail attachment outside the first 50 files and returns to 
   await page.getByRole('button').filter({hasText:mail.subject}).click();
   const attachment=page.getByRole('button',{name:file.name,exact:true});
   await expect(attachment).toBeVisible();
-  expect((await attachment.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expectTouchHeight(attachment);
   await attachment.press('Enter');
   await expect(page.getByRole('alert')).toContainText('Attachment temporarily unavailable');
   await page.getByRole('button',{name:'Retry',exact:true}).click();
@@ -2005,7 +2010,7 @@ test('opens source mail and memory cards from the personal chat with explicit to
       const trains = group.getByRole('link',{name:'Timetable',exact:true});
       await expect(trains).toHaveAttribute('href','https://rail.example/trains');
       await expect(group.getByRole('link',{name:'https://rail.example/map',exact:true})).toBeVisible();
-      expect((await trains.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await expectTouchHeight(trains);
     };
     await checkSources(page.getByTestId('personal-search-tool-card'));
     await expect(page.getByText('Results saved for 2 searches',{exact:true})).toHaveCount(1);
@@ -2644,7 +2649,7 @@ test.describe('personal updates across devices', () => {
     expect(await card.evaluate(row => row.scrollWidth <= row.clientWidth)).toBe(true);
     const view = card.getByRole('button',{name:'View task',exact:true});
     await expect(view).toBeVisible();
-    expect((await view.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectTouchHeight(view);
     await view.press('Enter');
     const task = page.getByRole('dialog',{name:title,exact:true});
     await expect(task.getByRole('heading',{name:question})).toBeVisible();
@@ -2687,7 +2692,7 @@ test.describe('personal updates across devices', () => {
     await draft.fill('Union Station');
     await time.getByRole('textbox').fill('8:00 am');
     const submit = time.getByRole('button', {name:'Continue task',exact:true});
-    expect((await submit.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectTouchHeight(submit);
     expect(await dialog.evaluate(node=>node.scrollWidth <= node.clientWidth)).toBe(true);
     // press() skips actionability checks. Revalidation can disable the button as the sheet opens.
     await submit.click({trial:true});
