@@ -116,6 +116,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const [tab, setTab] = React.useState<AgentTab>(() => new URLSearchParams(window.location.search).get('tab') === 'activity' ? 'activity' : 'chats');
   const profileDirty = React.useRef(false);
   React.useEffect(()=>{
+    if (tab !== 'files') setFileId(undefined);
     if (tab !== 'memory') {
       setMemoryId(undefined);
       profileDirty.current = false;
@@ -257,12 +258,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           <PersonalAgentInbox clientId={clientId} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
         </header>
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
-        {tab!=='chats' && tab!=='ideas' && <div className="mb-4 flex min-h-11 items-center gap-2">
-          {(['files','memory','tracking','mail','calendar'] as AgentTab[]).includes(tab) &&
+        {tab!=='chats' && tab!=='ideas' && tab!=='files' && <div className="mb-4 flex min-h-11 items-center gap-2">
+          {(['memory','tracking','mail','calendar'] as AgentTab[]).includes(tab) &&
             <Button isIconOnly variant="light" className="-ml-2 size-11" aria-label={t('personalAgentBackToApps')} onPress={()=>setTab('apps')}>
               <ArrowLeft size={20} aria-hidden="true"/>
             </Button>}
-          <h2 className="text-[23px] font-semibold leading-tight [overflow-wrap:anywhere]">{t(tab==='activity'?'personalAgentActivity':tab==='goals'?'personalAgentGoals':tab==='apps'?'personalAgentApps':tab==='mail'?'personalGoogleMail':tab==='calendar'?'personalGoogleCalendar':tab==='files'?'personalAgentFiles':tab==='tracking'?'personalAgentTracking':'personalAgentPersonalityMemory')}</h2>
+          <h2 className="text-[23px] font-semibold leading-tight [overflow-wrap:anywhere]">{t(tab==='activity'?'personalAgentActivity':tab==='goals'?'personalAgentGoals':tab==='apps'?'personalAgentApps':tab==='mail'?'personalGoogleMail':tab==='calendar'?'personalGoogleCalendar':tab==='tracking'?'personalAgentTracking':'personalAgentPersonalityMemory')}</h2>
         </div>}
         {conversation && <div key={selectedRoomId} hidden={tab!=='chats'} className="h-full min-h-0">{conversation(()=>setThreadsOpen(true),tab=>{setComputerTab(tab);setComputerOpen(true);},(target,detail)=>{
           setInitialMail(target==='mail' && typeof detail!=='string' ? detail : undefined);
@@ -283,7 +284,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
 
         {tab === 'mail' && <PersonalAgentMail initialMail={initialMail} onMailOpened={()=>setInitialMail(undefined)} clientId={clientId} showError={showError} />}
         {tab === 'calendar' && <PersonalAgentCalendar clientId={clientId} />}
-        {tab === 'files' && <PersonalAgentFiles key={clientId} clientId={clientId} initialFileId={fileId} showError={showError} />}
+        {tab === 'files' && <PersonalAgentFiles key={clientId} clientId={clientId} initialFileId={fileId} onBack={()=>setTab('apps')} showError={showError} />}
         {tab === 'tracking' && <PersonalAgentTracking key={clientId} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} />}
 
         {tab === 'chats' && <div className="flex min-h-48 items-center justify-center"><Spinner label={t('personalAgentLoading')}/></div>}

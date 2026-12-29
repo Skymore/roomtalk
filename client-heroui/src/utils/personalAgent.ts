@@ -267,11 +267,15 @@ export const readPersonalAgentTaskFiles = (clientId: string, roomId: string, off
 export const fillPersonalAgentFile = (clientId: string,id: string,fields: Record<string,string | boolean>) =>
   request<{ file: PersonalAgentFile }>(clientId, `/files/${encodeURIComponent(id)}/fill`,'POST',{ fields });
 export const importPersonalAgentFile = async (clientId: string,file: File): Promise<{ file: PersonalAgentFile }> => {
+  const checkAccount = checkRequestAccount(clientId);
   const response = await fetch(apiPath(`/api/personal-agent/files?name=${encodeURIComponent(file.name)}`), {
     method: 'POST',headers: { 'Content-Type': 'application/pdf','X-Client-Id': clientId,'X-Client-Auth-Token': localStorage.getItem('clientAuthToken') || '' },body: file,
   });
-  const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || 'Unable to import PDF');
+  const payload = response.ok ? await response.json() : await response.json().catch(() => null);
+  checkAccount();
+  if (!response.ok) throw Object.assign(new Error(typeof payload?.error === 'string' ? payload.error : 'Unable to import PDF'), {
+    status: response.status,
+  });
   return payload;
 };
 export const readPersonalAgentFile = (clientId: string, id: string) =>

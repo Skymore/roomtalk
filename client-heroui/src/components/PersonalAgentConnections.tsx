@@ -142,17 +142,13 @@ export const PersonalAgentConnections: React.FC<{
     {id:'browser',name:t('personalComputerTitle'),group:'browser',icon:Monitor,connected:computerAvailable,page:undefined},
     {id:'openbot',name:'OpenBot',group:'openbot',icon:Bot,connected:openbot?.state==='authenticated',page:undefined},
   ].filter(row=>`${row.name} ${row.group}`.toLowerCase().includes(search));
+  // Keep local tools in place while the provider rows load or change groups.
   const sections = [
+    {id:'tools',title:'personalAgentTools',rows:tools.map(item=>({id:item.page,name:t(item.title),group:'tools',icon:item.icon,connected:true,page:item.page}))},
     {id:'connected',title:'personalGoogleConnected',rows:loading?[]:rows.filter(row=>row.connected)},
     {id:'available',title:'personalGoogleAvailable',rows:loading?[]:rows.filter(row=>!row.connected)},
-    {id:'tools',title:'personalAgentTools',rows:tools.map(item=>({id:item.page,name:t(item.title),group:'tools',icon:item.icon,connected:true,page:item.page}))},
   ];
   return <div className="space-y-5">
-    {loading && !selected && <Spinner label={t('personalAgentLoading')} />}
-    {!selected && (notice || readFailed) && <div className="flex flex-wrap items-center gap-2">
-      <p role="alert" className="text-sm text-danger">{t(notice || 'personalGoogleCheckConnection')}</p>
-      <Button size="sm" variant="light" {...actionProps('refresh')}>{t('refresh')}</Button>
-    </div>}
     {sections.map(section=>section.rows.length>0 && <section key={section.id}>
       <h3 className="mb-1 text-sm font-semibold">{t(section.title)}</h3>
       <div className="divide-y divide-divider">
@@ -175,6 +171,11 @@ export const PersonalAgentConnections: React.FC<{
         </div>)}
       </div>
     </section>)}
+    {loading && !selected && <Spinner label={t('personalAgentLoading')} />}
+    {!selected && (notice || readFailed) && <div className="flex flex-wrap items-center gap-2">
+      <p role="alert" className="text-sm text-danger">{t(notice || 'personalGoogleCheckConnection')}</p>
+      <Button size="sm" variant="light" {...actionProps('refresh')}>{t('refresh')}</Button>
+    </div>}
     {!loading && !rows.length && !tools.length && <p className="text-sm text-default-500">{t('personalAppsNoApps')}</p>}
     {selected && <Modal ref={dialog} isOpen onClose={close} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
       <ModalHeader className="pr-10 text-base">{selected !== 'openbot' ? t('personalGoogleConnections') : 'OpenBot'}</ModalHeader>

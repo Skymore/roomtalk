@@ -1078,7 +1078,18 @@ test('imports a real fillable PDF and downloads a distinct saved copy on mobile'
   const headers = accountHeaders(clientId, token);
   await openPersonalAgent(page);
   await page.setViewportSize({ width: 390, height: 844 });
+  // Hold the empty snapshot until both the original and its filled copy are visible.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const empty = await request.get(`${serverURL}/api/personal-agent/files?limit=50&offset=0`, { headers });
+  expect((await empty.json()).total).toBe(0);
+  await page.route('**/api/personal-agent/files?limit=50&offset=0', async route => {
+    await gate;
+    await route.fulfill({ response: empty });
+  }, { times: 1 });
   await openFiles(page);
+  const status = page.getByTestId('personal-files-view').getByRole('status');
+  await expect(status).toBeVisible();
   await page.getByLabel('Import PDF', { exact: true }).setInputFiles({ name: 'real-form.pdf', mimeType: 'application/pdf', buffer: original });
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('Full name', { exact: true })).toBeVisible();
@@ -1094,12 +1105,42 @@ test('imports a real fillable PDF and downloads a distinct saved copy on mobile'
   expect(filled.getForm().getTextField('Full name').getText()).toBe('Actual PDF User');
   expect(filled.getForm().getCheckBox('Confirmed').isChecked()).toBe(true);
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
-  await expect(page.getByTestId('personal-file-card')).toHaveCount(2);
+  const names = page.getByTestId('personal-file-card').locator('h3');
+  await expect(names).toHaveText(['real-form — filled.pdf', 'real-form.pdf']);
+  release();
+  await expect(status).toHaveCount(0);
+  await expect(names).toHaveText(['real-form — filled.pdf', 'real-form.pdf']);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: '/tmp/roomtalk-personal-files-mobile.png', fullPage: true, animations: 'disabled' });
   await page.reload();
-  await openFiles(page);
+  // A specific document selected on the computer should open just once.
+  await page.getByRole('button', { name: 'Agent computer', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Files', exact: true }).click();
+  await dialog.getByRole('button', { name: /real-form\.pdf/ }).click();
+  await expect(dialog.getByLabel('Full name', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+  // The local tools stay under the pointer while connected apps load.
+  let finishStatus!: () => void;
+  const statusGate = new Promise<void>(resolve => { finishStatus = resolve; });
+  await page.route('**/api/personal-agent/google', async route => {
+    await statusGate;
+    await route.fulfill({ json: { configured: true, connected: false } });
+  }, { times: 1 });
+  await page.getByRole('button', { name: 'Back to Apps', exact: true }).click();
+  const reopened: string[] = [];
+  page.on('request', req => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/personal-agent/files' && url.searchParams.has('id')) reopened.push(url.search);
+  });
+  const filesButton = page.getByRole('button', { name: 'Files', exact: true });
+  await filesButton.hover();
+  await page.mouse.down();
+  finishStatus();
+  await expect(page.getByRole('button', { name: 'Gmail Connect', exact: true })).toBeVisible();
+  await page.mouse.up();
   await expect(page.getByTestId('personal-file-card')).toHaveCount(2);
+  expect(reopened).toEqual([]);
+  await expect(dialog).toHaveCount(0);
   const list = await (await request.get(`${serverURL}/api/personal-agent/files`, { headers })).json();
   const source = list.files.find((file: { parentId?: string }) => !file.parentId);
   const originalRead = await request.get(`${serverURL}/api/personal-agent/files/${source.id}/content`, { headers });

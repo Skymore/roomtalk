@@ -3,13 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PersonalAgentFiles } from './PersonalAgentFiles';
 
-const api = vi.hoisted(() => ({ readPersonalAgentFiles: vi.fn(), readPersonalAgentFile: vi.fn(), fillPersonalAgentFile: vi.fn() }));
+const api = vi.hoisted(() => ({
+  readPersonalAgentFiles: vi.fn(), readPersonalAgentFile: vi.fn(),
+  importPersonalAgentFile: vi.fn(), fillPersonalAgentFile: vi.fn(),
+}));
 vi.mock('../utils/personalAgent', () => api);
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.stubGlobal('URL', class extends URL {
     static createObjectURL = vi.fn(() => 'blob:preview');
     static revokeObjectURL = vi.fn();
@@ -32,6 +35,138 @@ const pdf = {
 const taskFile = () => ({
   clientId: 'owner', initialFileId: 'form', detailOnly: true,
   onFileClose: vi.fn(), onUnavailable: vi.fn(), showError: vi.fn(),
+});
+
+const fileNames = () => screen.queryAllByTestId('personal-file-card').map(card => card.querySelector('h3')?.textContent);
+const importPdf = () => fireEvent.change(screen.getByLabelText('personalFilesImport'), {
+  target: { files: [new File(['%PDF'], pdf.name, { type: 'application/pdf' })] },
+});
+
+it('keeps an import and its filled copy when an older empty library response arrives', async () => {
+  let finish!: (page: unknown) => void;
+  api.readPersonalAgentFiles.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const copy = { ...pdf, id: 'copy', parentId: pdf.id, name: 'Copy.pdf', fields: [] };
+  api.importPersonalAgentFile.mockResolvedValueOnce({ file: pdf });
+  api.fillPersonalAgentFile.mockResolvedValueOnce({ file: copy });
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  importPdf();
+  fireEvent.change(await screen.findByDisplayValue('My draft'), { target: { value: 'Kyoto' } });
+  fireEvent.click(screen.getByText('personalFilesSaveCopy'));
+  await screen.findByTitle(copy.name);
+  fireEvent.click(screen.getByText('close'));
+  await act(async () => finish({ files: [], total: 0 }));
+  expect(fileNames()).toEqual([copy.name, pdf.name]);
+  expect(api.fillPersonalAgentFile).toHaveBeenCalledWith('owner', pdf.id, { City: 'Kyoto' });
+});
+
+it('keeps the saved copy in the library without reopening a closed preview', async () => {
+  let finish!: (result: unknown) => void;
+  const copy = { ...pdf, id: 'copy', parentId: pdf.id, name: 'Copy.pdf', fields: [] };
+  api.readPersonalAgentFiles.mockResolvedValueOnce({ files: [pdf], total: 1 });
+  api.fillPersonalAgentFile.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  fireEvent.click(await screen.findByTestId('personal-file-card'));
+  fireEvent.click(await screen.findByText('personalFilesSaveCopy'));
+  expect((screen.getByDisplayValue('My draft') as HTMLInputElement).readOnly).toBe(true);
+  fireEvent.click(screen.getByText('close'));
+  await act(async () => finish({ file: copy }));
+  expect(fileNames()).toEqual([copy.name, pdf.name]);
+  expect(screen.queryByTitle(copy.name)).toBeNull();
+  expect(api.readPersonalAgentFile).toHaveBeenCalledTimes(1);
+  expect(api.fillPersonalAgentFile).toHaveBeenCalledTimes(1);
+});
+
+it('keeps edits when an in-flight list also contains the imported file', async () => {
+  let finish!: (page: unknown) => void;
+  const older = { ...pdf, id: 'older', name: 'Archive.pdf' };
+  api.readPersonalAgentFiles.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  api.importPersonalAgentFile.mockResolvedValueOnce({ file: pdf });
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  importPdf();
+  fireEvent.change(await screen.findByDisplayValue('My draft'), { target: { value: 'Kyoto' } });
+  await act(async () => finish({ files: [pdf, older], total: 2 }));
+  expect(screen.getByDisplayValue('Kyoto')).toBeTruthy();
+  expect(fileNames()).toEqual([pdf.name, older.name]);
+  expect(api.fillPersonalAgentFile).not.toHaveBeenCalled();
+});
+
+it.each([0, 1])('repairs overlapping pages with same-name files when the first count is ahead by %i', async ahead => {
+  const older = { ...pdf, id: 'older', name: 'Archive.pdf' };
+  const last = { ...pdf, id: 'last', name: 'Last.pdf' };
+  const files = [pdf, older, last];
+  api.readPersonalAgentFiles.mockImplementation(async (_clientId, offset = 0) =>
+    ({ files: files.slice(offset, offset + 2), total: files.length === 3 ? 3 + ahead : files.length }));
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  const more = await screen.findByText('loadMore');
+  files.unshift({ ...pdf, id: 'new' });
+  fireEvent.click(more);
+  await waitFor(() => expect(fileNames()).toEqual([pdf.name, pdf.name, older.name, last.name]));
+  expect(screen.queryByText('loadMore')).toBeNull();
+  fireEvent.click(screen.getAllByTestId('personal-file-card')[0]);
+  await screen.findByTitle(pdf.name);
+  expect(api.readPersonalAgentFile).toHaveBeenLastCalledWith('owner', 'new');
+  fireEvent.click(screen.getByText('close'));
+  fireEvent.click(screen.getByText(last.name));
+  await screen.findByTitle(last.name);
+  expect(api.readPersonalAgentFile).toHaveBeenLastCalledWith('owner', last.id);
+});
+
+it('keeps the tail reachable when another upload arrives during the prefix read', async () => {
+  const files = ['B', 'A', '1', '2', '3', '4'].map(id => ({ ...pdf, id, name: id + '.pdf' }));
+  api.readPersonalAgentFiles
+    .mockResolvedValueOnce({ files: files.slice(2, 4), total: 4 })
+    .mockResolvedValueOnce({ files: files.slice(3, 5), total: 5 })
+    .mockResolvedValueOnce({ files: files.slice(0, 2), total: 6 })
+    .mockResolvedValueOnce({ files: files.slice(5), total: 6 });
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  fireEvent.click(await screen.findByText('loadMore'));
+  await screen.findByText('B.pdf');
+  fireEvent.click(screen.getByText('loadMore'));
+  await waitFor(() => expect(fileNames()).toEqual(files.map(file => file.name)));
+  expect(screen.queryByText('loadMore')).toBeNull();
+});
+
+it('retries a failed first page without reporting an empty library', async () => {
+  api.readPersonalAgentFiles.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce({ files: [pdf], total: 1 });
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  expect(screen.queryByText('personalFilesEmpty')).toBeNull();
+  await screen.findByText('personalFilesLoadFailed');
+  expect(screen.queryByText('personalFilesEmpty')).toBeNull();
+  fireEvent.click(screen.getByText('retry'));
+  await screen.findByTestId('personal-file-card');
+  expect(screen.queryByText('personalFilesLoadFailed')).toBeNull();
+});
+
+it('retains the imported PDF and retries only the failed page read', async () => {
+  const older = { ...pdf, id: 'older', name: 'Archive.pdf' };
+  const last = { ...pdf, id: 'last', name: 'Last.pdf' };
+  api.readPersonalAgentFiles.mockResolvedValueOnce({ files: [older], total: 2 });
+  api.importPersonalAgentFile.mockResolvedValueOnce({ file: pdf });
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  await screen.findByText(older.name);
+  importPdf();
+  await screen.findByTitle(pdf.name);
+  fireEvent.click(screen.getByText('close'));
+  api.readPersonalAgentFiles.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce({ files: [last], total: 3 });
+  fireEvent.click(screen.getByText('loadMore'));
+  await screen.findByText('personalFilesLoadFailed');
+  expect(fileNames()).toEqual([pdf.name, older.name]);
+  fireEvent.click(screen.getByText('retry'));
+  await screen.findByText(last.name);
+  expect(fileNames()).toEqual([pdf.name, older.name, last.name]);
+  expect(api.importPersonalAgentFile).toHaveBeenCalledTimes(1);
+  expect(api.fillPersonalAgentFile).not.toHaveBeenCalled();
+});
+
+it.each([401, 403])('clears private filenames when an import loses access (%i)', async status => {
+  api.readPersonalAgentFiles.mockResolvedValueOnce({ files: [pdf], total: 1 });
+  api.importPersonalAgentFile.mockRejectedValueOnce({ status });
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()} />);
+  await screen.findByText(pdf.name);
+  importPdf();
+  await screen.findByText('personalFilesUnavailable');
+  expect(screen.queryByText(pdf.name)).toBeNull();
+  expect(api.readPersonalAgentFile).not.toHaveBeenCalled();
 });
 
 it('opens imported metadata without reloading the library and makes the filled copy available to Mail',async()=>{
@@ -96,7 +231,8 @@ it('drops the old preview, form fields and library if reading a saved copy loses
   expect(screen.queryByDisplayValue('My draft')).toBeNull();
   expect(screen.queryByText('personalFilesDownload')).toBeNull();
   expect(screen.queryByTestId('personal-file-card')).toBeNull();
-  expect(showError).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('personalFilesUnavailable')).toBeTruthy();
+  expect(showError).not.toHaveBeenCalled();
 });
 
 it('does not revive the library if its first page arrives after the selected PDF lost access', async () => {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -53,6 +53,49 @@ describe('personalAgent API', () => {
   it('preserves a non-JSON 403 when opening a private PDF', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Forbidden', {status:403})));
     await expect(readPersonalAgentFile('owner','private')).rejects.toMatchObject({status:403});
+  });
+
+  it('imports the original PDF bytes in one authenticated request', async () => {
+    localStorage.setItem('clientId', 'owner');
+    localStorage.setItem('clientAuthToken', 'owner-token');
+    const file = new File(['%PDF-1.7'], 'A & B.pdf', { type: 'application/pdf' });
+    const saved = { file: { id: 'form', name: file.name } };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(saved, { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(importPersonalAgentFile('owner', file)).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toContain('/api/personal-agent/files?name=A%20%26%20B.pdf');
+    expect(options).toMatchObject({
+      method: 'POST', headers: { 'Content-Type': 'application/pdf', 'X-Client-Id': 'owner', 'X-Client-Auth-Token': 'owner-token' },
+    });
+    expect(options.body).toBe(file);
+  });
+
+  it('preserves PDF import failures even without a JSON body and never retries the write', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response('Forbidden', { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ error: 'Invalid PDF' }, { status: 422 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const upload = () => importPersonalAgentFile('owner', new File([], 'form.pdf'));
+    await expect(upload()).rejects.toMatchObject({ status: 401 });
+    await expect(upload()).rejects.toMatchObject({ status: 403 });
+    await expect(upload()).rejects.toMatchObject({ status: 422, message: 'Invalid PDF' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([201, 403])('discards a PDF import response after an account change during decoding (%i)', async status => {
+    localStorage.setItem('clientId', 'owner');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: status === 201, status, json: async () => {
+      localStorage.setItem('clientId', 'other');
+      return { file: { name: 'Private' }, error: 'Previous account' };
+    } });
+    vi.stubGlobal('fetch', fetchMock);
+    const file = new File([], 'form.pdf');
+    await expect(importPersonalAgentFile('owner', file)).rejects.toMatchObject({ status: 401, message: 'Account changed' });
+    await expect(importPersonalAgentFile('owner', file)).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('preserves access errors on result content with and without a JSON body', async () => {
