@@ -32,7 +32,7 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   const tabs=desktop?['Browser','Desktop','Terminal','Files'] as const:['Browser','Terminal','Files'] as const;
   const active=isOpen && !browser && (shown==='Browser' || shown==='Files') ? shown : undefined;
   const [list,setList]=React.useState<{sessions:PersonalBrowserFrame['session'][]} | DocumentPage>();
-  const [failure,setFailure]=React.useState<'denied'|'retry'|'more'>();
+  const [failure,setFailure]=React.useState<'denied'|'browserDenied'|'retry'|'more'>();
   const [loadingMore,setLoadingMore]=React.useState(false);
   const [openError,setOpenError]=React.useState('');
   const pending=React.useRef<object>();
@@ -41,7 +41,8 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   const documents=list && 'files' in list ? list : undefined;
   const loading=Boolean(active && !list && !failure);
   const retryable=failure==='retry' || failure==='more';
-  const error=failure==='denied' ? t('personalPendingUnavailable') :
+  const unavailable=failure==='denied' || failure==='browserDenied';
+  const error=unavailable ? t('personalPendingUnavailable') :
     retryable ? t(active==='Browser'?'personalComputerSessionsLoadFailed':'personalFilesLoadFailed') : openError;
 
   const denied=React.useCallback((error:unknown)=>{
@@ -49,9 +50,9 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
     if(status!==401 && status!==403)return false;
     pending.current=undefined;
     opening.current=false;
-    setLoadingMore(false);setList(undefined);setOpenError('');setFailure('denied');
+    setLoadingMore(false);setList(undefined);setOpenError('');setFailure(active==='Browser'?'browserDenied':'denied');
     return true;
-  },[]);
+  },[active]);
   const refresh=React.useCallback(async(previous?:DocumentPage,more=false)=>{
     if(!active)return;
     const request={};
@@ -103,10 +104,10 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   },[active,refresh]);
 
   React.useEffect(()=>{
-    if(!active)return;
+    if(!active || unavailable)return;
     const timer=setInterval(()=>{if(!document.hidden && !pending.current)void refresh(documents);},10000);
     return()=>clearInterval(timer);
-  },[active,documents,refresh]);
+  },[active,documents,refresh,unavailable]);
 
   const openBrowser=async()=>{
     if(busy || !url.trim())return;
