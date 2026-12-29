@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -33,6 +33,7 @@ describe('personalAgent API', () => {
   it.each([
     { kind: 'result', read: readPersonalAgentResultFile, path: '/results/private%2F1/content?clientId=owner' },
     { kind: 'PDF', read: readPersonalAgentFile, path: '/files/private%2F1/content' },
+    { kind: 'session preview', read: (owner: string) => readPersonalBrowserPreview(owner, '/api/personal-agent/browser/room/preview?version=1'), path: '/api/personal-agent/browser/room/preview?version=1' },
     { kind: 'browser visit image', read: readPersonalBrowserImage, path: '/browser-observations/private%2F1/image' },
   ])('checks the account before opening a $kind and again when the body is ready', async ({ read, path }) => {
     localStorage.setItem('clientId', 'owner');
@@ -52,7 +53,8 @@ describe('personalAgent API', () => {
   });
 
   it.each([401, 403, 503])('preserves a non-JSON browser image failure (%i)', async status => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Unavailable', { status })));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Unavailable', { status })));
+    await expect(readPersonalBrowserPreview('owner', '/api/personal-agent/browser/room/preview')).rejects.toMatchObject({ status });
     await expect(readPersonalBrowserImage('owner', 'visit')).rejects.toMatchObject({ status });
   });
 

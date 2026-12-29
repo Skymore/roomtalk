@@ -57,7 +57,7 @@ export class PersonalAgentTaskService {
       this.store.readPersonalAgentTaskReviews!(clientId,roomId),
       requestId ? null : Promise.all([
         this.store.readPersonalAgentFiles!(clientId,{roomId,limit:100}),
-        this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,limit:100}),
+        this.store.readPersonalAgentTaskBrowsers!(clientId,roomId),
       ]),
     ]);
     const latest = turns.at(-1);
@@ -76,13 +76,11 @@ export class PersonalAgentTaskService {
       }
       artifacts = await Promise.all([
         selected.fileId ? this.store.readPersonalAgentFiles!(clientId,{roomId,id:selected.fileId,limit:1}) : {files:[],total:0},
-        this.store.readPersonalAgentBrowserObservations!(clientId,{roomId,turnId:selected.turnId,limit:100}),
+        this.store.readPersonalAgentTaskBrowsers!(clientId,roomId,selected.turnId),
       ]);
     }
-    const [files,observations] = artifacts!;
-    const sessionIds=[...new Set(observations.observations.flatMap(visit=>visit.sessionId?[visit.sessionId]:[]))];
-    const sessions=await Promise.all(sessionIds.map(id=>this.store.getPersonalAgentBrowserSession!(clientId,id)));
-    const browsers=sessions.flatMap(session=>session?[personalBrowserMetadata(session)]:[]);
+    const [files,sessions] = artifacts!;
+    const browsers=sessions.map(personalBrowserMetadata);
     const plan=latest && page.messages.filter(message=>message.turnId===latest.id && message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan;
     if(plan)room.personalAgentTaskPlan=plan as Room['personalAgentTaskPlan'];
     const queued=page.messages.some(message=>message.codeAgentQueuedInput?.state==='queued' || message.codeAgentQueuedInput?.state==='starting');

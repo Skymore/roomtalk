@@ -532,3 +532,11 @@
 - 依照 [MDN 轮询说明](https://developer.mozilla.org/en-US/docs/Web/API/Window/setInterval#ensure_that_execution_duration_is_shorter_than_interval_frequency)和[页面可见性](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API)，页面隐藏或上一次读取未完时跳过定时刷新。[隔离迟到的响应](https://react.dev/reference/react/useEffect#fetching-data-with-effects)，旧请求不能覆盖新结果。
 - 模拟轮询返回 401 或 403 后仍能看到原图、标题与接管入口。图片单独返回 403 后也留着标题。列表、翻页或图片被拒时清除该组内容，退出接管，停止轮询并[释放图片地址](https://developer.mozilla.org/en-US/docs/Web/API/URL/revokeObjectURL_static)。换账号后迟到的图不能显示。临时失败保留已读内容，可重试读取。沿用现有授权、接管和存储接口。
 - 按 PA-07 用标题、[时间](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/time)与完整地址排列来源，去掉解释性的句子和重复标题。长地址不撑宽消息，键盘和读屏可识别[历史展开状态](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)。同一份数据在手机和桌面核对截图、末条、时间、接管状态和失权表现。
+
+### PA-29 · 找到任务对应的浏览器
+
+- 同一任务先使用会话 A 一次，再用 B 一百次。隔离 PostgreSQL 中 101 条访问都有关联，任务只列 B。清空 B 所在房间后，A 仍关联，列表却为空。单题请求也在第 100 次重复访问时丢掉早期会话。原实现先截取最近 100 条访问，再逐个查会话。依据 [PostgreSQL 分组取首行规则](https://www.postgresql.org/docs/17/sql-select.html#SQL-DISTINCT)，按账号和来源任务过滤，单题再限定回合。一次查出每个有效会话的最近访问，按访问时间倒序、同时间按访问 ID 排序。允许本人独立浏览器，核对目标房间归属，不读取登录状态。保留现有任务响应、文件与聊天记录分页。
+- [外键置空](https://www.postgresql.org/docs/17/ddl-constraints.html#DDL-CONSTRAINTS-FK)会让历史截图仍在但目标房间缺失。390 像素的合成回放中，关联失效时点击接管误向来源任务发请求。保留有权访问的历史图与网页，只有已知浏览器房间才给接管入口。核验同房、独立、无关联、运行中和完成后，不更改租约或控制接口。
+- 每条会话目前都在挂载时读取整张预览，任务越长，要等的图越多。按 PA-07 和[展开控件](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)把预览和实际接管分开。标题、地址、必要的状态和操作放在一起，默认不读大图。保留会话隔离提示。键盘展开才取该图，收起释放，换账号或失权时迟到的预览不得显示。预览暂时出错仍可重试，操作保留[可读名称](https://www.w3.org/WAI/ARIA/apg/patterns/button/)。手机和桌面核对真实页面、长标题、预览请求数和接管目标，只使用合成资料。
+- 助理电脑的 6 条模拟会话有 4 张可用预览。旧版打开即请求 4 次。让第一张延迟，刷新会话列表返回 403 之后再放行，仍能看到先前的网页标题、截图和接管。模拟账号切换后也能复现迟到的图。沿用 [React 的过期请求处理](https://react.dev/reference/react/useEffect#fetching-data-with-effects)，列表失权时移除会话和文件，旧列表不能恢复已移除的内容。收起或切换页面保留未提交的网址，不在刷新时触发接管。
+- 390 像素初版把 weekend/map 的最后一个字母和 north/monday 的最后一个字母挤到下一行。把展开箭头与标题对齐，地址用整行，借助 [HTML 换行机会](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/wbr)在路径分隔处换行。保留可复制的完整地址，核查同一组中英长标题和三种宽度。

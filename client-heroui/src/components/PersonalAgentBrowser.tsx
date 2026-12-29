@@ -207,7 +207,7 @@ function BrowserVisits({ clientId, turn }: Pick<VisitsProps, 'clientId' | 'turn'
   const [failed, setFailed] = React.useState<'more' | 'refresh'>();
   const [preview, setPreview] = React.useState<{id: string; url?: string}>();
   const [attempt, setAttempt] = React.useState(0);
-  const [open, setOpen] = React.useState(false);
+  const [controlRoom, setControlRoom] = React.useState<string>();
   const [expanded, setExpanded] = React.useState(false);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const {observations: visits, total} = history;
@@ -309,8 +309,8 @@ function BrowserVisits({ clientId, turn }: Pick<VisitsProps, 'clientId' | 'turn'
     {latest && <>
       <VisitInfo visit={latest} />
       {image && <img src={image} alt={latest.title || latest.url} className="mt-3 w-full rounded-lg" />}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="flat" isDisabled={turn.status === 'running'} onPress={() => setOpen(true)}>{t('personalBrowserTakeControl')}</Button>
+      <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
+        {latest.browserRoomId && <Button size="sm" variant="flat" isDisabled={turn.status === 'running'} onPress={() => setControlRoom(latest.browserRoomId)}>{t('personalBrowserTakeControl')}</Button>}
         {(visits.length > 1 || total > visits.length) && <Button size="sm" variant="light"
           aria-expanded={expanded} aria-controls={historyId} onPress={() => setExpanded(value => !value)}
           endContent={<ChevronDown size={16} aria-hidden="true" className={expanded ? 'rotate-180' : undefined}/>}>
@@ -332,6 +332,7 @@ function BrowserVisits({ clientId, turn }: Pick<VisitsProps, 'clientId' | 'turn'
       <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{error}</p>
       <Button size="sm" variant="light" isDisabled={loadingMore} onPress={retry}>{t('retry')}</Button>
     </div>}
-    <PersonalAgentBrowserControl clientId={clientId} roomId={latest?.browserRoomId || turn.roomId} isOpen={open} onClose={() => setOpen(false)} />
+    {controlRoom && controlRoom === latest?.browserRoomId &&
+      <PersonalAgentBrowserControl clientId={clientId} roomId={controlRoom} isOpen onClose={() => setControlRoom(undefined)} />}
   </div>;
 }

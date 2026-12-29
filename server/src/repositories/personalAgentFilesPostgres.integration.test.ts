@@ -65,6 +65,36 @@ describe('personal files PostgreSQL',{ skip: !url },()=>{
     await store.releaseCodeAgentRoomLease(source.id,turnId,'task-artifact-test',sourceLease.fence);
     await store.releaseCodeAgentRoomLease(browser.id,browserLease.turnId,'task-artifact-test',browserLease.fence);
   });
+  it('lists each owned task browser by latest visit even after 100 visits to another browser', async () => {
+    const task = await store.createPersonalAgentThread(owner, 'Rail map');
+    const browser = await store.createPersonalAgentThread(owner, 'Timetables');
+    const foreign = await store.createPersonalAgentThread(other, 'Unrelated browser');
+    const first = randomUUID(), next = randomUUID(), now = new Date().toISOString();
+    for (const id of [first, next]) {
+      await store.upsertRoomAgentTurn({ id, roomId: task.id, backend: 'codex-app-server', assistantName: 'Agent',
+        status: 'complete', startedAt: now, updatedAt: now, completedAt: now });
+    }
+    const a = randomUUID(), b = randomUUID(), invalid = randomUUID();
+    // The third session claims the right account, but its room belongs to someone else.
+    await pool.query(`INSERT INTO personal_agent_browser_sessions (id,room_id,client_id,url,title,encrypted_state)
+      VALUES ($1,$2,$7,'https://example.org/map','Map','private'), ($3,$4,$7,'https://example.org/rail','Rail','private'),
+             ($5,$6,$7,'https://example.org/unrelated','Unrelated','private')`, [a, task.id, b, browser.id, invalid, foreign.id, owner]);
+    await pool.query(`INSERT INTO personal_agent_browser_observations (id,client_id,room_id,turn_id,url,title,object_key,browser_session_id,created_at)
+      SELECT $1 || '-' || n, $2, $1, CASE WHEN n<=101 THEN $3 ELSE $4 END, 'https://example.org', 'Visit', $1 || '/' || n,
+        CASE WHEN n IN (1,102) THEN $5 WHEN n=103 THEN $7 ELSE $6 END, now() + n * interval '1 second'
+      FROM generate_series(1,103) n`, [task.id, owner, first, next, a, b, invalid]);
+    const browsers = async (turnId?: string) => (await store.readPersonalAgentTaskBrowsers(owner, task.id, turnId)).map(s => s.id);
+    assert.deepEqual(await browsers(first), [b, a]);
+    assert.deepEqual(await browsers(next), [a]);
+    assert.deepEqual(await browsers(), [a, b]);
+    assert.deepEqual(await store.readPersonalAgentTaskBrowsers(other, task.id), []);
+    assert.ok((await store.readPersonalAgentTaskBrowsers(owner, task.id)).every(s => !('encryptedState' in s)));
+    await pool.query("UPDATE personal_agent_browser_observations SET created_at=created_at-interval '1 second' WHERE id=$1", [`${task.id}-102`]);
+    assert.deepEqual(await browsers(), [b, a]);
+    await store.clearRoomMessages(browser.id);
+    assert.deepEqual(await browsers(first), [a]);
+    assert.equal((await store.readPersonalAgentBrowserObservations(owner, { roomId: task.id })).total, 103);
+  });
   it('persists requested PDF inputs and user answers across service instances',async()=>{
     const room=await store.createPersonalAgentThread(owner,'Input workflow'),turnId=randomUUID(),now=new Date().toISOString();
     await store.upsertRoomAgentTurn({id:turnId,roomId:room.id,backend:'codex-app-server',assistantName:'Agent',status:'running',startedAt:now,updatedAt:now});

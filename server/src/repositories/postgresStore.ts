@@ -1559,6 +1559,25 @@ export class PostgresStore implements DurableRoomStore {
       encryptedState: row.encrypted_state || undefined,status:row.status,previewObjectKey:row.preview_object_key || undefined, updatedAt: toIsoString(row.updated_at) } : null;
   }
 
+  async readPersonalAgentTaskBrowsers(clientId: string, roomId: string, turnId?: string): Promise<PersonalAgentBrowserSession[]> {
+    const result = await this.pool.query(`
+      SELECT s.id,s.client_id,s.room_id,s.url,s.title,s.status,s.preview_object_key,s.updated_at
+      FROM (
+        SELECT DISTINCT ON (o.browser_session_id) o.browser_session_id,o.created_at,o.id
+        FROM personal_agent_browser_observations o
+        JOIN rooms source ON source.id=o.room_id AND source.personal_agent_owner_id=$1 AND source.creator_id=$1
+        WHERE o.client_id=$1 AND o.room_id=$2 AND ($3::text IS NULL OR o.turn_id=$3) AND o.browser_session_id IS NOT NULL
+        ORDER BY o.browser_session_id,o.created_at DESC,o.id
+      ) latest
+      JOIN personal_agent_browser_sessions s ON s.id=latest.browser_session_id AND s.client_id=$1
+      JOIN rooms target ON target.id=s.room_id AND target.personal_agent_owner_id=$1 AND target.creator_id=$1
+      ORDER BY latest.created_at DESC,latest.id`, [clientId, roomId, turnId ?? null]);
+    return result.rows.map(row => ({
+      id: row.id, clientId: row.client_id, roomId: row.room_id, url: row.url, title: row.title,
+      status: row.status, previewObjectKey: row.preview_object_key || undefined, updatedAt: toIsoString(row.updated_at),
+    }));
+  }
+
   async savePersonalAgentBrowser(session: PersonalAgentBrowserSession, leaseTurnId: string, observation?: PersonalAgentBrowserObservation): Promise<boolean> {
     return this.transaction(async client => {
       const owned = await client.query(`SELECT room.id FROM rooms room

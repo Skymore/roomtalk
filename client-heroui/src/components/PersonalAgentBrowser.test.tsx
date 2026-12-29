@@ -12,7 +12,7 @@ Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn
 Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
 const held = { id: 'control', fence: 7 };
 const turn: RoomAgentTurn = { id: 'turn', roomId: 'room', status: 'complete', startedAt: '2026-10-06T10:00:00Z', updatedAt: '2026-10-06T10:01:00Z', backend: 'codex-app-server', assistantName: 'Codex' };
-const visit = { id: 'visit', roomId: 'room', turnId: 'turn', url: 'https://example.org/original', title: 'Original source', createdAt: turn.startedAt };
+const visit = { id: 'visit', roomId: 'room', browserRoomId: 'room', sessionId: 'session', turnId: 'turn', url: 'https://example.org/original', title: 'Original source', createdAt: turn.startedAt };
 const frame = { session: { id: 'session', roomId: 'room', url: 'https://example.org/current', title: 'Current page', updatedAt: turn.updatedAt }, screenshot: 'actual-jpeg-bytes', viewport: { width: 1280, height: 800 }, closed: false };
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 const setupControl = () => { api.takePersonalBrowserControl.mockResolvedValue({ control: held }); api.releasePersonalBrowserControl.mockResolvedValue({ released: true }); api.actInPersonalBrowser.mockResolvedValue(frame); };
@@ -131,6 +131,26 @@ describe('personal browser visit history', () => {
 });
 
 describe('personal browser view', () => {
+  it('keeps the source without offering control when its browser is gone', async () => {
+    api.readPersonalBrowserObservations.mockResolvedValue({ observations: [{ ...visit, browserRoomId: undefined, sessionId: undefined }], total: 1 });
+    api.readPersonalBrowserImage.mockResolvedValue(new Blob(['image']));
+    render(<PersonalAgentBrowserVisits clientId="owner" turn={turn} canInteract />);
+    await screen.findByAltText(visit.title);
+    expect(screen.getByText(visit.url)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'personalBrowserTakeControl' })).toBeNull();
+    expect(api.takePersonalBrowserControl).not.toHaveBeenCalled();
+  });
+
+  it('takes control in the linked browser room when it differs from the task', async () => {
+    setupControl();
+    api.readPersonalBrowserObservations.mockResolvedValue({ observations: [{ ...visit, browserRoomId: 'independent' }], total: 1 });
+    api.readPersonalBrowserImage.mockResolvedValue(new Blob(['image']));
+    render(<PersonalAgentBrowserVisits clientId="owner" turn={turn} canInteract />);
+    fireEvent.click(await screen.findByRole('button', { name: 'personalBrowserTakeControl' }));
+    await screen.findByText('Current page');
+    expect(api.takePersonalBrowserControl).toHaveBeenCalledWith('owner', 'independent');
+  });
+
   it('hydrates the original source image on replay and labels live takeover with the current page', async () => {
     setupControl(); api.readPersonalBrowserObservations.mockResolvedValue({ observations: [visit], total: 1 }); api.readPersonalBrowserImage.mockResolvedValue(new Blob(['image']));
     render(<PersonalAgentBrowserVisits clientId="owner" turn={turn} canInteract />);

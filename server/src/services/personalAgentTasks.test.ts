@@ -7,7 +7,7 @@ function fixture(overrides:Partial<RoomStore>={}){
   const requests:PersonalAgentInputRequest[]=[],source={clientId:'owner',roomId:'task',turnId:'turn'};let active=true;
   const service=new PersonalAgentTaskService({
     getRoomById:async()=>({id:'task',creatorId:'owner',personalAgentOwnerId:'owner'}),
-    readPersonalAgentBrowserObservations:async()=>({observations:[],total:0}),
+    readPersonalAgentTaskBrowsers:async()=>[],
     readPersonalAgentWatches:async()=>({watches:[],total:0}),
     readPersonalAgentTaskReviews:async()=>[],readRoomAgentTurns:async()=>[{id:source.turnId,status:'running'}],readMessagePageByRoom:async()=>({messages:[],hasMore:false}),
     readPersonalAgentFiles:async(owner:string)=>({files:owner==='owner' ? [{id:'pdf',fields:[{name:'Name',type:'text'},{name:'Confirm',type:'checkbox'},{name:'Dropdown',type:'unsupported'}]}] : []}),
@@ -33,23 +33,19 @@ describe('durable task input requests',()=>{
   it('loads an older question’s own PDF and sessions without looking up unrelated turns',async()=>{
     const createdAt='2026-12-01T00:00:00Z',roomId='task',clientId='owner';
     const request={id:'older',clientId,roomId,turnId:'old-turn',fileId:'old-pdf',question:'Check this page?',fields:[],createdAt,answeredAt:createdAt};
-    const visits=['turn','turn','old-turn'].map((turnId,index)=>({
-      id:'visit-'+index,roomId,clientId,turnId,sessionId:'browser-'+turnId,title:'Visit',url:'https://example.org',objectKey:'private',createdAt,
-    }));
-    const observed:unknown[]=[],fileReads:unknown[]=[];
+    const browserReads:(string | undefined)[]=[],fileReads:unknown[]=[];
     const {service,source}=fixture({
       async readPersonalAgentInputRequest(owner,room,id){
         return owner===clientId && room===roomId && id===request.id?request:null;
       },
-      async readPersonalAgentBrowserObservations(owner,options){
+      async readPersonalAgentTaskBrowsers(owner,room,turnId){
         assert.equal(owner,clientId);
-        observed.push(options);
-        const observations=visits.filter(item=>!options.turnId || item.turnId===options.turnId);
-        return {observations,total:observations.length};
-      },
-      async getPersonalAgentBrowserSession(owner,id){
-        assert.equal(owner,clientId);
-        return {id,roomId,clientId,url:'https://example.org',title:id,encryptedState:'private',updatedAt:createdAt};
+        assert.equal(room,roomId);
+        browserReads.push(turnId);
+        return (turnId ? [turnId] : ['turn','old-turn']).map(id=>({
+          id:'browser-'+id,roomId:id==='old-turn'?'separate':roomId,clientId,url:'https://example.org',title:id,
+          encryptedState:'private',previewObjectKey:'private-preview',updatedAt:createdAt,
+        }));
       },
       async readPersonalAgentFiles(owner,options){
         assert.equal(owner,clientId);
@@ -62,6 +58,8 @@ describe('durable task input requests',()=>{
     });
     const selected=await service.detail(clientId,roomId,undefined,request.id);
     assert.deepEqual(selected.browsers.map(item=>item.id),['browser-old-turn']);
+    assert.equal(selected.browsers[0].previewUrl,`/api/personal-agent/browser/separate/preview?version=${encodeURIComponent(createdAt)}`);
+    assert.equal('clientId' in selected.browsers[0],false);
     assert.deepEqual(selected.files.map(item=>item.id),['old-pdf']);
     assert.equal(selected.fileTotal,1);
     assert.ok(!JSON.stringify(selected).includes('private'));
@@ -74,7 +72,8 @@ describe('durable task input requests',()=>{
     assert.deepEqual(whole.browsers.map(item=>item.id),['browser-turn','browser-old-turn']);
     assert.equal(whole.fileTotal,2);
     await assert.rejects(service.detail(clientId,roomId,undefined,'missing'),/Input request not found/);
-    assert.deepEqual(observed,[{roomId,turnId:'old-turn',limit:100},{roomId,turnId:'turn',limit:100},{roomId,limit:100}]);
+    await assert.rejects(service.detail('other',roomId),/Task not found/);
+    assert.deepEqual(browserReads,['old-turn','turn',undefined]);
     assert.deepEqual(fileReads,[{roomId,id:'old-pdf',limit:1},{roomId,limit:100}]);
   });
   it('rejects foreign ownership, invented fields and ended turns',async()=>{
