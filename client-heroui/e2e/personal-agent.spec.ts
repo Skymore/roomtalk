@@ -890,7 +890,12 @@ test('replays private plan, document and interactive web cards and downloads per
   await expect(page.getByTestId('personal-result-card')).toHaveCount(3);
   await page.reload();
   await expect(page.getByTestId('personal-result-card')).toHaveCount(3);
-  await page.getByTestId('personal-result-card').filter({ hasText: 'Confirmed week plan' }).getByRole('button', { name: 'Open', exact: true }).click();
+  const planCard = page.getByTestId('personal-result-card').filter({ hasText: 'Confirmed week plan' });
+  await page.route(`**/api/personal-agent/results/${records[0].result.id}/content?*`, route =>
+    route.fulfill({ status: 503, json: { error: 'Plan temporarily unavailable' } }), { times: 1 });
+  await planCard.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(planCard.getByRole('alert')).toContainText('Plan temporarily unavailable');
+  await planCard.getByRole('button', { name: 'Retry', exact: true }).press('Enter');
   await expect(page.getByRole('dialog').getByText('Monday: finish the confirmed draft.', { exact: true })).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).last().click();
   const pdfCard = page.getByTestId('personal-result-card').filter({ hasText: 'Confirmed report' });

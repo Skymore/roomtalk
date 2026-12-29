@@ -159,6 +159,7 @@ interface TaskDetailProps {
   isOpen: boolean;
   onClose: () => void;
   onLoaded?: () => void;
+  onUnavailable?: () => void;
   onSubmit: SubmitInput;
 }
 
@@ -176,7 +177,7 @@ function refreshHistory(current: PersonalAgentTaskDetail | undefined, latest: Pe
   return {...latest, messages:[...current.messages.slice(0,start), ...latest.messages], hasMore:current.hasMore};
 }
 
-function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }: TaskDetailProps) {
+function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable }: TaskDetailProps) {
   const {t,i18n}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
@@ -214,8 +215,9 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded }
     if (status !== 404) setDraftRequests([]);
     setError('');
     setReadError('personalPendingUnavailable');
+    onUnavailable?.();
     return true;
-  }, []);
+  }, [onUnavailable]);
   const load = React.useCallback(async () => {
     const version = ++readVersion.current;
     reading.current = true;

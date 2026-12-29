@@ -32,29 +32,98 @@ import {PersonalAgentTaskArtifacts} from './PersonalAgentTaskArtifacts';
 import type {PersonalTaskStep} from '../utils/personalTaskSteps';
 import {PersonalAgentTaskCard} from './PersonalAgentActivity';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
-type TaskReceiptProps = {clientId:string;step:PersonalTaskStep};
-export const PersonalAgentTaskReceipt:React.FC<TaskReceiptProps>=props=>
-  <TaskReceipt key={JSON.stringify([props.clientId,props.step.roomId])} {...props}/>;
-
-const TaskReceipt:React.FC<TaskReceiptProps>=({clientId,step})=>{
-  const {t}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[open,setOpen]=React.useState(false),[error,setError]=React.useState(''),[attempt,setAttempt]=React.useState(0);
-  React.useEffect(()=>{
-    const roomId=step.roomId;
-    if(!roomId)return;
-    let live=true,reading=false;
-    const refresh=async()=>{
-      if(reading)return;
-      reading=true;
-      try{
-        const task=await readPersonalAgentTask(clientId,roomId);
-        if(live){setDetail(task);setError('');}
-      }catch(failure){
-        if(!live)return;
-        if([401,403,404].includes((failure as {status:number}).status)){setDetail(undefined);setOpen(false);}
-        setError((failure as Error).message);
-      }finally{reading=false;}
-    };
-    refresh();const timer=window.setInterval(()=>{if(!document.hidden)refresh();},15000);return()=>{live=false;window.clearInterval(timer);};
-  },[clientId,step.roomId,attempt]);
-  return <div className="mx-auto w-full max-w-3xl space-y-3" data-testid="personal-task-receipt">{detail?<><PersonalAgentTaskCard room={detail.room} compact onOpen={()=>setOpen(true)}/><PersonalAgentTaskArtifacts clientId={clientId} detail={detail} turnId={detail.turns.at(-1)?.id} newestFileOnly/></>:<div className="space-y-2 rounded-[22px] bg-content2 p-4"><p className="font-semibold">{t(step.loading?'personalSourceSavingTask':'personalTaskDetail')}</p>{step.error && <p role="alert" className="text-sm text-danger">{step.error}</p>}</div>}{error && <div><p role="alert" className="text-sm text-danger">{error}</p><Button size="sm" variant="light" onPress={()=>setAttempt(value=>value+1)}>{t('personalTaskReloadResults')}</Button></div>}{open && step.roomId && <PersonalAgentTaskDetailView clientId={clientId} roomId={step.roomId} isOpen onClose={()=>setOpen(false)} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,step.roomId!,request.id,answer);}}/>}</div>;
+const receiptLabels={
+  delegate:{pending:'personalSourceSavingTask',missing:'personalTaskSaveUnknown'},
+  get:{pending:'personalTaskReading',missing:'personalTaskNoRead'},
+  control:{pending:'personalTaskUpdating',missing:'personalTaskUpdateUnknown'},
+  watch:{pending:'personalWatchCreating',missing:'personalWatchUnknown'},
 };
+
+type TaskReceiptProps = {clientId:string;step:PersonalTaskStep;active?:boolean};
+export function PersonalAgentTaskReceipt({clientId,step,active}:TaskReceiptProps) {
+  const {t}=useTranslation();
+  const failure=step.error?.trim() || (step.failed && t('personalToolFailed'));
+  if (!step.roomId || failure) {
+    const labels=step.operation && receiptLabels[step.operation];
+    const label=active && step.loading ? labels?.pending ?? 'personalAgentLoading' : labels?.missing ?? 'personalToolNoResult';
+    return <p data-testid="personal-task-receipt" role={failure?'alert':'status'}
+      className={`mx-auto max-w-3xl text-sm [overflow-wrap:anywhere] ${failure?'text-danger':'text-default-600'}`}>
+      {failure || t(label)}
+    </p>;
+  }
+  return <SavedTask key={JSON.stringify([clientId,step.roomId])} clientId={clientId} roomId={step.roomId}/>;
+}
+
+function SavedTask({clientId,roomId}:{clientId:string;roomId:string}) {
+  const {t}=useTranslation();
+  const [detail,setDetail]=React.useState<PersonalAgentTaskDetail>();
+  const [open,setOpen]=React.useState(false);
+  const [unavailable,setUnavailable]=React.useState(false);
+  const [error,setError]=React.useState<string>();
+  const [reading,setReading]=React.useState(false);
+  const current=React.useRef<Promise<PersonalAgentTaskDetail> | null>(null);
+
+  const loseAccess=React.useCallback(()=>{
+    current.current=null;
+    setReading(false);
+    setDetail(undefined);
+    setOpen(false);
+    setError(undefined);
+    setUnavailable(true);
+  },[]);
+  const refresh=React.useCallback(async()=>{
+    if (current.current) return;
+    const request=readPersonalAgentTask(clientId,roomId);
+    current.current=request;
+    setReading(true);
+    try {
+      const task=await request;
+      if (current.current!==request) return;
+      setDetail(task);
+      setError(undefined);
+      setUnavailable(false);
+    } catch (failure) {
+      if (current.current!==request) return;
+      const status=(failure as {status?:number})?.status;
+      if (status===401 || status===403 || status===404) loseAccess();
+      else setError(failure instanceof Error ? failure.message.trim() : '');
+    } finally {
+      if (current.current===request) {
+        current.current=null;
+        setReading(false);
+      }
+    }
+  },[clientId,roomId,loseAccess]);
+
+  React.useEffect(()=>{
+    void refresh();
+    return ()=>{current.current=null;};
+  },[refresh]);
+  React.useEffect(()=>{
+    // The open dialog has its own refresh cycle. After access loss only a
+    // successful manual read may start polling again.
+    if (open || unavailable) return;
+    const timer=window.setInterval(()=>{if (!document.hidden) void refresh();},15000);
+    return ()=>window.clearInterval(timer);
+  },[open,unavailable,refresh]);
+
+  const message=error!==undefined ? error || t('personalToolFailed') : unavailable && t('personalPendingUnavailable');
+  return <div className="mx-auto w-full max-w-3xl space-y-2" data-testid="personal-task-receipt">
+    {detail ? <>
+      <PersonalAgentTaskCard room={detail.room} compact onOpen={()=>{
+        current.current=null;
+        setReading(false);
+        setOpen(true);
+      }}/>
+      <PersonalAgentTaskArtifacts clientId={clientId} detail={detail} turnId={detail.turns.at(-1)?.id} newestFileOnly/>
+    </> : !message && <p role="status" className="text-sm text-default-600">{t('personalTaskReading')}</p>}
+    {message && <div className="flex flex-wrap items-center gap-x-2">
+      <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{message}</p>
+      <Button size="sm" variant="light" className="h-auto min-h-11 max-w-full whitespace-normal" isDisabled={reading}
+        onPress={()=>void refresh()}>{t('personalTaskReloadResults')}</Button>
+    </div>}
+    {open && <PersonalAgentTaskDetailView clientId={clientId} roomId={roomId} isOpen onUnavailable={loseAccess}
+      onClose={()=>{setOpen(false);void refresh();}}
+      onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,roomId,request.id,answer);}}/>}
+  </div>;
+}

@@ -56,17 +56,18 @@ export const PersonalAgentTurn: React.FC<{ clientId: string; onOpenWorkspace?:Pe
   }, [canInteract, loadDetails]);
   const answers = messages.filter(message => message.messageType === 'ai' && message.content.trim());
   const inlineSteps=new Map(readPersonalInlineSteps(messages).map(step=>[step.id,step]));
+  const tasks=canInteract ? new Map(readPersonalTaskSteps(messages).map(step=>[step.id,step])) : undefined;
   const results=new Map(messages.filter(message=>message.messageType==='tool_result').map(message=>[message.toolCallId,message]));
   return <div ref={turnRef} className="space-y-3" data-testid="personal-agent-turn">
     {messages.map(message=>{
       if(message.messageType==='text' || message.messageType==='media' || message.messageType==='ai')return <React.Fragment key={message.id}>{renderMessage(message)}</React.Fragment>;
       if(message.messageType!=='tool_call')return null;
       const receipt=results.get(message.toolCallId),step=receipt?[message,receipt]:[message];
-      const inline=inlineSteps.get(message.id);
-      return <React.Fragment key={message.id}>
+      const inline=inlineSteps.get(message.id),task=tasks?.get(message.id);
+      return <React.Fragment key={task?.roomId ? 'task:'+task.roomId : message.id}>
         {inline && <PersonalInlineTool step={inline} active={turn.status==='running'} open={canInteract?onOpenWorkspace:undefined}/>}
         {isPersonalChoicesCall(message) && <PersonalChoiceCards messages={step} transcript={transcript} threadId={turn.roomId} busy={busy} canInteract={canInteract} send={onChoice}/>}
-        {canInteract && readPersonalTaskSteps(step).map(task=><PersonalAgentTaskReceipt key={task.id} clientId={clientId} step={task}/>)}
+        {task && <PersonalAgentTaskReceipt clientId={clientId} step={task} active={turn.status==='running'}/>}
       </React.Fragment>;
     })}
     {canInteract && desktopSteps.map(step=><DesktopToolCard key={step.id} clientId={clientId} step={step} live={step.id===liveDesktopStepId} onOpen={onOpenComputer}/>)}

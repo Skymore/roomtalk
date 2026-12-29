@@ -1,6 +1,7 @@
 import { Blob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { HeroUIProvider } from '@heroui/react';
 import { PersonalAgentResults } from './PersonalAgentResults';
 import type { PersonalAgentResult } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
@@ -106,6 +107,123 @@ function interceptPoll() {
     tick();
   };
 }
+
+describe('result file actions', () => {
+  const other = {...result,id:'sunday',title:'Sunday',filename:'sunday.md'};
+  const page = {results:[result,other],total:2};
+  const offline = Object.assign(new Error('File offline'), {status:503});
+  const click = (button: HTMLElement) => act(async () => { fireEvent.click(button); });
+  const row = (item = result) => within(screen.getByText(item.title).closest('article')!);
+  const dialog = () => within(screen.getByRole('dialog'));
+  const show = async (current = turn) => {
+    api.readPersonalAgentResults.mockResolvedValue(page);
+    api.readPersonalAgentResultFile.mockImplementation(async (_client, id) => new Blob(['Plan ' + id]));
+    render(<HeroUIProvider disableAnimation><PersonalAgentResults clientId="owner" turn={current} canInteract /></HeroUIProvider>);
+    await screen.findByText(other.title);
+  };
+  const open = (item = result) => click(row(item).getByRole('button',{name:'personalResultOpen'}));
+
+  it.each(['personalResultOpen','personalResultDownload'])('retries only %s on the failed row after a successful poll',async action=>{
+    const tick = interceptPoll();
+    const download = trackDownloads().click;
+    await show({...turn,status:'running'});
+    api.readPersonalAgentResultFile.mockRejectedValueOnce(offline);
+    await click(row(other).getByRole('button',{name:action}));
+    expect(row(other).getByRole('alert').textContent).toContain(offline.message);
+    await act(async()=>tick());
+    expect(api.readPersonalAgentResultFile).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+    expect(row(other).getByRole('alert').textContent).toContain(offline.message);
+    await click(row(other).getByRole('button',{name:'retry'}));
+    expect(api.readPersonalAgentResults).toHaveBeenCalledTimes(2);
+    expect(api.readPersonalAgentResultFile.mock.calls).toEqual([['owner',other.id],['owner',other.id]]);
+    if(action==='personalResultOpen'){
+      expect(dialog().getByText('Plan sunday')).toBeTruthy();
+      expect(download).not.toHaveBeenCalled();
+    }else{
+      expect(download).toHaveBeenCalledOnce();
+      expect((download.mock.contexts[0] as HTMLAnchorElement).download).toBe(other.filename);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('retries the original and the next page independently',async()=>{
+    const download = trackDownloads().click;
+    api.readPersonalAgentResults.mockResolvedValueOnce({...page,total:3})
+      .mockRejectedValueOnce(new Error('Page offline')).mockResolvedValueOnce({results:[{...result,id:'third',title:'Monday'}],total:3});
+    await show();
+    await click(screen.getByText('personalResultMore'));
+    api.readPersonalAgentResultFile.mockRejectedValueOnce(offline);
+    await click(row().getByRole('button',{name:'personalResultDownload'}));
+    expect(screen.getByText('Page offline')).toBeTruthy();
+    await click(row().getByRole('button',{name:'retry'}));
+    expect(download).toHaveBeenCalledOnce();
+    expect(api.readPersonalAgentResults).toHaveBeenCalledTimes(2);
+    await click(screen.getByRole('button',{name:'retry'}));
+    expect(api.readPersonalAgentResults).toHaveBeenLastCalledWith('owner','room','turn',2);
+    expect(screen.getByText('Monday')).toBeTruthy();
+    expect(download).toHaveBeenCalledOnce();
+  });
+
+  it('reports and retries a failed download inside the preview, then clears it on access loss',async()=>{
+    const download = trackDownloads().click;
+    await show();
+    await open();
+    api.readPersonalAgentResultFile.mockRejectedValueOnce(offline);
+    await click(dialog().getByRole('button',{name:'personalResultDownload'}));
+    expect(dialog().getByRole('alert').textContent).toContain(offline.message);
+    await click(dialog().getByRole('button',{name:'retry'}));
+    expect(download).toHaveBeenCalledOnce();
+    expect(api.readPersonalAgentResults).toHaveBeenCalledOnce();
+    expect(dialog().queryByRole('alert')).toBeNull();
+    api.readPersonalAgentResultFile.mockRejectedValueOnce(Object.assign(new Error('Denied'),{status:403}));
+    await click(dialog().getByRole('button',{name:'personalResultDownload'}));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText(other.title)).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('Denied');
+    expect(download).toHaveBeenCalledOnce();
+  });
+
+  it.each(['missing','refused'])('offers manual copy when clipboard access is %s and lets the user try again',async reason=>{
+    await show();
+    await open();
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked'));
+    vi.stubGlobal('navigator',{...navigator,clipboard:reason==='missing'?undefined:{writeText}});
+    await click(dialog().getByRole('button',{name:'personalResultCopy'}));
+    expect(dialog().getByRole('alert').textContent).toContain('personalResultCopyFailed');
+    expect(dialog().getByText('Plan saved')).toBeTruthy();
+    writeText.mockResolvedValue(undefined);
+    vi.stubGlobal('navigator',{...navigator,clipboard:{writeText}});
+    await click(dialog().getByRole('button',{name:'personalResultCopy'}));
+    expect(writeText).toHaveBeenCalledWith('Plan saved');
+    expect(dialog().getByText('personalResultCopied')).toBeTruthy();
+    expect(dialog().queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['success','failure'])('ignores a late clipboard %s after switching or reopening the preview',async outcome=>{
+    await show();
+    let finish!:()=>void;
+    const writeText=vi.fn(()=>new Promise<void>((resolve,reject)=>{
+      finish=outcome==='success'?resolve:()=>reject(new Error('Old copy failed'));
+    }));
+    vi.stubGlobal('navigator',{...navigator,clipboard:{writeText}});
+    for(const next of [other,result]){
+      await open();
+      await click(dialog().getByRole('button',{name:'personalResultCopy'}));
+      expect(dialog().queryByText('personalResultCopied')).toBeNull();
+      await click(dialog().getByRole('button',{name:'close'}));
+      await open(next);
+      await act(async()=>finish());
+      expect(dialog().getByText('Plan '+next.id)).toBeTruthy();
+      expect(dialog().queryByText('personalResultCopied')).toBeNull();
+      expect(dialog().queryByRole('alert')).toBeNull();
+      await click(dialog().getByRole('button',{name:'close'}));
+      expect(screen.queryByRole('alert')).toBeNull();
+    }
+  });
+});
+
 describe('result refresh and authenticated files', () => {
   it.each(['complete','running'] as const)('retries the failed next page after a %s turn refresh', async status => {
     const tick = interceptPoll();
