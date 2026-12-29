@@ -14,7 +14,7 @@ import { PersonalAgentGoogleService } from './services/personalAgentGoogle';
 import { PersonalAgentGoogleAuth } from './services/personalAgentGoogleAuth';
 import { PersonalAgentTaskService } from './services/personalAgentTasks';
 import { registerPersonalAgentTaskContextRoutes } from './routes/personalAgentTaskContextRoutes';
-import { PERSONAL_FILES_API_PATH, PersonalAgentFileService } from './services/personalAgentFiles';
+import { PersonalAgentFileService } from './services/personalAgentFiles';
 import { registerPersonalAgentFileContextRoutes } from './routes/personalAgentFileContextRoutes';
 import { registerPersonalAgentTrackingContextRoutes } from './routes/personalAgentTrackingContextRoutes';
 import { PersonalAgentTrackingService } from './services/personalAgentTracking';
@@ -25,8 +25,9 @@ import { registerPersonalAgentIdeaContextRoutes } from './routes/personalAgentId
 import { E2EPersonalBrowserSandbox } from './scripts/e2ePersonalBrowserSandbox';
 import { PersonalAgentBrowserService } from './services/personalAgentBrowser';
 import { registerPersonalAgentBrowserContextRoutes } from './routes/personalAgentBrowserContextRoutes';
-import { PERSONAL_RESULT_API_PATH, PersonalAgentResultService } from './services/personalAgentResults';
+import { PersonalAgentResultService } from './services/personalAgentResults';
 import { registerPersonalAgentResultContextRoutes } from './routes/personalAgentResultContextRoutes';
+import { parseRequestJson } from './routes/requestJson';
 // 导入日志类
 import { Logger, httpLogger } from './logger';
 
@@ -107,10 +108,7 @@ import { FakeCodeAgentSandboxService } from './services/fakeCodeAgentSandboxServ
 import { CodeAgentDaemonProcessRegistry } from './services/codeAgentDaemonRegistry';
 import { JsonlCodeAgentDaemonRunnerClient } from './services/jsonlCodeAgentDaemonRunner';
 import { JsonlCodeAgentRunnerClient } from './services/jsonlCodeAgentRunner';
-import {
-  CODE_AGENT_STATIC_PUBLISH_API_PATH,
-  createPublishedStaticSiteServiceFromEnv,
-} from './services/publishedStaticSite';
+import { createPublishedStaticSiteServiceFromEnv } from './services/publishedStaticSite';
 import { NoopObservabilityEventRecorder, PostgresObservabilityEventRecorder } from './services/observabilityEvents';
 import { createCodeAgentRoomContextServiceFromEnv } from './services/codeAgentRoomContext';
 import { CodexAuthCipher, CodexConnectionService } from './services/codexConnection';
@@ -200,19 +198,7 @@ app.use(cors({
 }));
 console.log(`process.env.CLIENT_URL: ${process.env.CLIENT_URL}`);
 console.log(`process.env.CLIENT_URLS: ${process.env.CLIENT_URLS}`);
-const defaultJsonParser = express.json();
-app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === DEFAULT_CODE_AGENT_MODEL_GATEWAY_BASE_PATH || req.path.startsWith(`${DEFAULT_CODE_AGENT_MODEL_GATEWAY_BASE_PATH}/`)) {
-    next();
-    return;
-  }
-  if (req.path === CODE_AGENT_STATIC_PUBLISH_API_PATH || req.path.startsWith(`${CODE_AGENT_STATIC_PUBLISH_API_PATH}/`)) {
-    next();
-    return;
-  }
-  if (req.path === PERSONAL_RESULT_API_PATH || req.path === PERSONAL_FILES_API_PATH) { next(); return; }
-  defaultJsonParser(req, res, next);
-});
+app.use(parseRequestJson);
 
 // 添加HTTP请求日志中间件
 app.use(httpLogger);

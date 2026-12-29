@@ -5,6 +5,7 @@ import {ComputerService,computerCommandSchema,computerPathSchema,computerWriteSc
 import {PersonalAgentFileService} from './personalAgentFiles';
 import {AppError} from './personalComputer/errors';
 export const PERSONAL_COMPUTER_API_PATH='/api/code-agent/room-context/personal-computer';
+export const PERSONAL_COMPUTER_USER_API_PATH='/api/personal-agent/computer';
 export class PersonalAgentComputerService {
   constructor(readonly computer:ComputerService,private readonly files:PersonalAgentFileService){}
   async read(clientId:string,input:Record<string,unknown>){

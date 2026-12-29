@@ -1,5 +1,5 @@
 import {OpenBotAdapter} from '../services/personalAgentOpenBot';
-import { PersonalAgentComputerService,PersonalComputerError } from '../services/personalAgentComputer';
+import { PERSONAL_COMPUTER_USER_API_PATH, PersonalAgentComputerService,PersonalComputerError } from '../services/personalAgentComputer';
 import { z } from 'openmuse-zod';
 import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalGoogleError } from '../services/personalAgentGoogleAuth';
@@ -160,12 +160,12 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
     return res.json(result);
   }));
 
-  app.get('/api/personal-agent/computer',withProfile(async(req,res,profile)=>{
+  app.get(PERSONAL_COMPUTER_USER_API_PATH,withProfile(async(req,res,profile)=>{
     res.setHeader('Cache-Control','private, no-store');
     if(!options.computer)return res.status(503).json({error:'Computer service is unavailable'});
     return res.json(await options.computer.read(profile.clientId,req.query));
   }));
-  app.post('/api/personal-agent/computer',withProfile(async(req,res,profile)=>{
+  app.post(PERSONAL_COMPUTER_USER_API_PATH,withProfile(async(req,res,profile)=>{
     res.setHeader('Cache-Control','private, no-store');
     if(!options.computer)return res.status(503).json({error:'Computer service is unavailable'});
     return res.json(await options.computer.write(profile.clientId,req.body));

@@ -552,3 +552,12 @@
 ### PA-30 · 移动端触控尺寸回归
 
 - “查看任务”的实际页面在 320 × 568 下，弹窗滑入过程中按钮的纵坐标会变化，最终是 407，样式高度一直是 44 像素。隔离 Chromium 把同高度按钮向下移 77.1 像素，测得 43.999969482421875，与 [CI 日志](https://github.com/Skymore/roomtalk/actions/runs/52441136164/job/162224208236) 一致，位置复原后测得 44。[元素可见时仍可移动](https://playwright.dev/docs/actionability#stable)，[渲染尺寸包含变换](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Object_Model/Determining_the_dimensions_of_elements)。通知入口、窄屏提交、附件和来源链接用 [Playwright 的轮询断言](https://playwright.dev/docs/test-assertions#expectpoll)检查实际高度。仍须达到 44 像素，持续不足的对照按钮必须被拒绝。保留键盘操作与单次已读检查，不调整生产样式、全局超时或工作流重试。
+
+### PA-31 · 保存和复制工作区文件
+
+- 打开一个 4 万汉字的文本，读取得到 120000 字节，保存时却被拒绝。隔离环境里，99 KiB 的短正文能进入鉴权，两个写入接口处理 4 万汉字、256 KiB 英文和 256 KiB 可转义字符都提前返回 413。[Express 4 的 JSON 解析器](https://expressjs.com/en/4x/api/express/#express.json)默认只接收 100 KiB。[JSON 字符串转义](https://www.rfc-editor.org/rfc/rfc8259.html#section-7)会让已验证的 256 KiB 文件变成超过 1.5 MiB 的请求。只给用户电脑 POST 和任务电脑 PATCH 两个写入入口留 2 MiB 的封装空间，保留原有 [UTF-8 字节](https://nodejs.org/api/buffer.html#static-method-bufferbytelengthstring-encoding)上限、鉴权、任务写权限、租约和其他接口默认大小。用实际解析器和受控文件服务验证正文逐字相同、超限多一个字节拒绝、无权限不写和普通接口仍拒绝大请求。
+- 文件编辑器切到终端后返回，延迟目录读取，点击可用的“保存”没有请求。隔离目录刷新和文本写入，编辑时不为不可见的目录阻塞保存。一次提交只写一次，保存过程中继续编辑要保留新草稿。失败可重试，修正内容后再保存。目录、文件名和内容仍需核对。
+- “复制文档到这里”额外读取同一批 PDF。慢读会误报空列表，收到 403 后仍能看见并选择旧文件。只取前 50 份，找不到第 51 份。[文档共享同一份状态](https://react.dev/learn/sharing-state-between-components)，正常打开和复制使用同一列表。在没有新请求时不重复加载，翻页和刷新不能丢掉已加载的旧文档。失败可重试，401、403 清除旧选择与文档，防止[迟到的读取](https://react.dev/reference/react/useEffect#fetching-data-with-effects)覆盖当前页。切换栏目、关窗、停止电脑或换账号不能带着旧选择继续复制。
+- 同名文件按保存时间、大小或页数区分。复制前查看完整目标路径和同名替换后果，只有明确确认才提交，保留“全部文件”和普通打开操作。验证取消无写入、选择第 51 份后只提交对应 ID 和路径、成功后刷新工作区。按 PA-07 对照五种语言和 320、390、1280 像素，检查长文件名、触控和键盘。不调用真实桌面、邮箱或日历。
+- 首轮实屏中，滑到最后一份时，固定标题上方露出上一行约 12 像素。把标题贴紧栏目下沿，核对滚动后的实际坐标。工作区文件只用一个标题，路径和文件操作排在一起，用新建文件和文件夹图标，保留[可访问名称](https://www.w3.org/WAI/tutorials/images/functional/)、键盘焦点和触控面积。
+- 已经展开复制确认时，工作区状态刷新返回 401，或之前的目录读取返回 403，都能继续点复制。补测这两条读取路径，撤权时清除旧文档、目录与确认区，屏蔽迟到的列表请求。临时 503 不清空可用文档。普通浏览和复制的长列表都要在当前屏看到翻页失败后的重试。

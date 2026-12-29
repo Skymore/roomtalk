@@ -1,12 +1,14 @@
 import React from 'react';
 import {Button,Input,Modal,ModalBody,ModalContent,ModalHeader} from '@heroui/react';
-import {ChevronDown,ChevronRight,FileText,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
+import {ChevronDown,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {requestPersonalAgent,readPersonalBrowserPreview,readPersonalAgentFiles,type PersonalAgentFile,type PersonalBrowserFrame} from '../utils/personalAgent';
 import type {ComputerSnapshot} from '../utils/personalComputer';
 import {PersonalAgentBrowserControl} from './PersonalAgentBrowser';
 import {ComputerDraftProvider,useComputerDraft} from './personalComputer/drafts';
 import {LinuxWorkspace} from './personalComputer/Workspace';
+
+type DocumentPage = {files: PersonalAgentFile[]; total: number};
 
 // OpenMuse ComputerSheet. Native sheets use the existing web modal; all tabs and
 // workspace controls follow its source. MIT notice is in personalComputer/drafts.tsx.
@@ -29,15 +31,16 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   const shown=!desktop && selected==='Desktop'?'Terminal':selected;
   const tabs=desktop?['Browser','Desktop','Terminal','Files'] as const:['Browser','Terminal','Files'] as const;
   const active=isOpen && !browser && (shown==='Browser' || shown==='Files') ? shown : undefined;
-  const [list,setList]=React.useState<{sessions:PersonalBrowserFrame['session'][]} | {files:PersonalAgentFile[]}>();
-  const [failure,setFailure]=React.useState<'denied'|'retry'>();
+  const [list,setList]=React.useState<{sessions:PersonalBrowserFrame['session'][]} | DocumentPage>();
+  const [failure,setFailure]=React.useState<'denied'|'retry'|'more'>();
+  const [loadingMore,setLoadingMore]=React.useState(false);
   const [openError,setOpenError]=React.useState('');
   const pending=React.useRef<object>();
   const opening=React.useRef(false);
   const sessions=list && 'sessions' in list ? list.sessions : [];
-  const files=list && 'files' in list ? list.files : [];
+  const documents=list && 'files' in list ? list : undefined;
   const loading=Boolean(active && !list && !failure);
-  const retryable=failure==='retry';
+  const retryable=failure==='retry' || failure==='more';
   const error=failure==='denied' ? t('personalPendingUnavailable') :
     retryable ? t(active==='Browser'?'personalComputerSessionsLoadFailed':'personalFilesLoadFailed') : openError;
 
@@ -46,33 +49,64 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
     if(status!==401 && status!==403)return false;
     pending.current=undefined;
     opening.current=false;
-    setList(undefined);setOpenError('');setFailure('denied');
+    setLoadingMore(false);setList(undefined);setOpenError('');setFailure('denied');
     return true;
   },[]);
-  const refresh=React.useCallback(async()=>{
+  const refresh=React.useCallback(async(previous?:DocumentPage,more=false)=>{
     if(!active)return;
     const request={};
     pending.current=request;
+    setLoadingMore(more);
     try{
-      const result=active==='Browser'
-        ? await requestPersonalAgent<{sessions:PersonalBrowserFrame['session'][]}>(clientId,'/browsers')
-        : await readPersonalAgentFiles(clientId);
-      if(pending.current!==request)return;
-      setList(result);setFailure(undefined);
+      if(active==='Browser'){
+        const result=await requestPersonalAgent<{sessions:PersonalBrowserFrame['session'][]}>(clientId,'/browsers');
+        if(pending.current!==request)return;
+        setList(result);
+      }else{
+        const page=more && previous
+          ? await readPersonalAgentFiles(clientId,previous.files.length)
+          : await readPersonalAgentFiles(clientId);
+        if(pending.current!==request)return;
+        if(!previous || page.total<previous.total){
+          setList(page);
+        }else{
+          // Uploads on other devices prepend new files and shift offsets. Fill any gap
+          // before retaining the pages already visible to the user.
+          const prefix=more?[]:[...page.files];
+          let total=page.total;
+          while(prefix.length<total-previous.total){
+            const head=await readPersonalAgentFiles(clientId,prefix.length);
+            if(pending.current!==request)return;
+            if(!head.files.length)break;
+            prefix.push(...head.files);
+            total=head.total;
+          }
+          const files=new Map(prefix.map(file=>[file.id,file]));
+          for(const file of previous.files)if(!files.has(file.id))files.set(file.id,file);
+          if(more)for(const file of page.files)files.set(file.id,file);
+          setList({files:[...files.values()],total});
+        }
+      }
+      setFailure(undefined);
     }catch(error){
-      if(pending.current===request && !denied(error))setFailure('retry');
+      if(pending.current===request && !denied(error))setFailure(more?'more':'retry');
     }finally{
-      if(pending.current===request)pending.current=undefined;
+      if(pending.current===request){pending.current=undefined;setLoadingMore(false);}
     }
   },[active,clientId,denied]);
 
   React.useEffect(()=>{
-    setList(undefined);setFailure(undefined);setOpenError('');
+    setList(undefined);setFailure(undefined);setOpenError('');setLoadingMore(false);
     if(!active)return;
     void refresh();
-    const timer=setInterval(()=>{if(!document.hidden && !pending.current)void refresh();},10000);
-    return()=>{pending.current=undefined;opening.current=false;clearInterval(timer);};
+    return()=>{pending.current=undefined;opening.current=false;};
   },[active,refresh]);
+
+  React.useEffect(()=>{
+    if(!active)return;
+    const timer=setInterval(()=>{if(!document.hidden && !pending.current)void refresh(documents);},10000);
+    return()=>clearInterval(timer);
+  },[active,documents,refresh]);
 
   const openBrowser=async()=>{
     if(busy || !url.trim())return;
@@ -127,7 +161,14 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
           <div ref={panel} role="tabpanel" id={`${id}-panel-${shown}`} aria-labelledby={`${id}-tab-${shown}`} tabIndex={0}
             className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-6 pt-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-secondary sm:px-6 [&_button]:min-h-11 [&_button]:rounded-lg">
             <div hidden={shown==='Browser'} className="mb-3 empty:hidden">
-              {isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot} onDocument={file=>{onClose();onFiles(file);}}/>}
+              {isOpen && <LinuxWorkspace clientId={clientId} tab={shown==='Browser'?'Terminal':shown} onSnapshot={onSnapshot}
+                documents={active==='Files'?{
+                  files:documents?.files ?? [],total:documents?.total ?? 0,loading,loadingMore,error,
+                  retry:retryable?()=>void refresh(documents,failure==='more'):undefined,
+                  onRefresh:()=>void refresh(documents),onMore:()=>void refresh(documents,true),
+                  onOpen:file=>{onClose();if(file)onFiles(file);else onFiles();},
+                  denied:failure==='denied',onDenied:denied,
+                }:undefined}/>}
             </div>
             {shown==='Browser'?<>
               <form className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();void openBrowser();}}>
@@ -138,20 +179,7 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
               <p className="my-3 text-xs text-default-600">{t(available?'personalComputerBrowserSessionsHint':'personalComputerBrowserOfflineHint')}</p>
               {listStatus}
               {[...sessions].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(session=><PersonalAgentBrowserSessionCard key={session.id} clientId={clientId} session={session} onOpen={()=>setBrowser({roomId:session.roomId})}/>)}
-            </>:shown==='Files'?<section>
-              <div className="flex flex-wrap items-center gap-1">
-                <h3 className="mr-auto font-semibold">{t('personalComputerDocuments')}</h3>
-                <Button size="sm" variant="light" color="secondary" className="gap-1 px-2" onPress={()=>{onClose();onFiles();}}
-                  endContent={<ChevronRight size={16} aria-hidden="true"/>}>{t('personalComputerAllFiles')}</Button>
-                {!retryable && refreshButton}
-              </div>
-              {listStatus}
-              {!loading && !error && !files.length && <p className="text-sm text-default-600">{t('personalFilesEmpty')}</p>}
-              {files.map(file=><Button key={file.id} variant="light" className="h-auto w-full justify-start whitespace-normal px-1 py-2 text-left"
-                onPress={()=>{onClose();onFiles(file);}} startContent={<FileText size={16} aria-hidden="true" className="shrink-0"/>}>
-                <span className="min-w-0">{file.name}</span>
-              </Button>)}
-            </section>:null}
+            </>:null}
           </div>
         </ModalBody>
       </ModalContent>
