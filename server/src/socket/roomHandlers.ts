@@ -213,11 +213,8 @@ const normalizeNickname = (value: unknown): string | null => {
   if (typeof value !== 'string') {
     return null;
   }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  return trimmed.slice(0, MAX_NICKNAME_LENGTH);
+  // The UTF-16 limit can split a surrogate pair or expose trailing whitespace.
+  return value.trimStart().slice(0, MAX_NICKNAME_LENGTH).replace(/[\uD800-\uDBFF]$/, '').trimEnd() || null;
 };
 
 const normalizeBrowserInstanceId = (value: unknown): string | undefined => {

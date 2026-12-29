@@ -307,7 +307,13 @@ vi.mock('../components/SavedRoomList', async () => {
 
 vi.mock('../components/SettingsView', async () => {
   const React = await vi.importActual<typeof import('react')>('react');
-  return { SettingsView: () => React.createElement('div', { 'data-testid': 'settings-view' }) };
+  return {
+    SettingsView: ({ username, handleSaveUsername }: { username: string; handleSaveUsername: (name: string) => void }) =>
+      React.createElement('button', {
+        'data-testid': 'settings-view',
+        onClick: () => handleSaveUsername('North'),
+      }, username),
+  };
 });
 
 vi.mock('../components/PersonalAgentView', async () => {
@@ -595,6 +601,43 @@ describe('MessagePage room session restore', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('sends a saved username once without echoing a stored or adopted name', async () => {
+    localStorage.setItem('roomtalk_username', 'River');
+    localStorage.setItem('roomtalk_current_view', 'settings');
+    renderPage();
+    const settings = await screen.findByTestId('settings-view');
+    expect(settings.textContent).toBe('River');
+    act(() => socketApiMock.onUsernameAdopted.mock.calls[0][0]('City'));
+    expect(settings.textContent).toBe('City');
+    expect(socketApiMock.setUsername).not.toHaveBeenCalled();
+
+    fireEvent.click(settings);
+    expect(settings.textContent).toBe('North');
+    expect(localStorage.getItem('roomtalk_username')).toBe('North');
+    expect(socketApiMock.setUsername).toHaveBeenCalledTimes(1);
+    expect(socketApiMock.setUsername).toHaveBeenCalledWith('North');
+  });
+
+  it('initializes a nickname when the device does not have one yet', async () => {
+    await act(async () => { renderPage(); });
+    const generated = localStorage.getItem('roomtalk_username');
+    expect(generated).toBeTruthy();
+    expect(socketApiMock.setUsername).toHaveBeenCalledTimes(1);
+    expect(socketApiMock.setUsername).toHaveBeenCalledWith(generated, 'initialize');
+  });
+
+  it('does not save a draft into another account while waiting for the login page reload', async () => {
+    localStorage.setItem('roomtalk_username', 'River');
+    localStorage.setItem('roomtalk_current_view', 'settings');
+    renderPage();
+    const settings = await screen.findByTestId('settings-view');
+    localStorage.setItem('clientId', 'client-2');
+    localStorage.removeItem('roomtalk_username');
+    fireEvent.click(settings);
+    expect(localStorage.getItem('roomtalk_username')).toBeNull();
+    expect(socketApiMock.setUsername).not.toHaveBeenCalled();
   });
 
   it('replays room deltas that arrive while list snapshots are in flight', async () => {

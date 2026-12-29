@@ -515,6 +515,27 @@ describe('room socket handlers', () => {
     assert.deepEqual(response, { success: true, clientId: 'client-9', nickname: 'Server Ada' });
   });
 
+  it('keeps complete code points within the 40 UTF-16 unit nickname limit on register and set_username', async () => {
+    const prefix = 'a'.repeat(38);
+    for (const [username, nickname] of [
+      [`  ${prefix}a🚆A  `, `${prefix}a`],
+      [`${prefix}🚆A`, `${prefix}🚆`],
+      [`${prefix} 𠮷野`, prefix],
+      [`${prefix}abc`, `${prefix}ab`],
+    ]) {
+      const { socket, store } = createHarness(null);
+      const clientId = 'client-9';
+      let response: unknown;
+      await socket.invoke('register', { clientId, username }, (result: unknown) => { response = result; });
+      assert.deepEqual(response, { success: true, clientId, nickname });
+      assert.deepEqual(store.nicknameWrites, [{ clientId, nickname }]);
+
+      const registered = createHarness(clientId);
+      await registered.socket.invoke('set_username', username);
+      assert.deepEqual(registered.store.nicknameWrites, [{ clientId, nickname }]);
+    }
+  });
+
   it('clears previous room presence when a registered socket switches client IDs', async () => {
     const { io, socket, store } = createHarness('client-old');
     store.socketRooms = ['room-1'];

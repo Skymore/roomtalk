@@ -21,6 +21,10 @@ describe("userProfile", () => {
     expect(getAvatarText("sky")).toBe("S");
   });
 
+  it.each([["🚆Ada", "🚆"], ["𠮷野", "𠮷"]])("keeps the first code point of %s intact", (name, initial) => {
+    expect(getAvatarText(name)).toBe(initial);
+  });
+
   it("uses stable avatar colors", () => {
     expect(getAvatarColor("sky")).toBe(getAvatarColor("sky"));
     expect(["primary", "secondary", "success", "warning", "danger"]).toContain(getAvatarColor("sky"));

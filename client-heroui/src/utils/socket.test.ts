@@ -1660,6 +1660,46 @@ describe('socket message acknowledgement helpers', () => {
     });
   });
 
+  it('does not overwrite a server nickname with a generated name waiting for registration', async () => {
+    socketMock.ackResponses.set('register', { success: true, nickname: 'City' });
+    setUsername('Generated', 'initialize');
+    await ensureRegisteredSocket();
+    expect(localStorage.getItem('roomtalk_username')).toBe('City');
+    expect(socketMock.emit).not.toHaveBeenCalledWith('set_username', 'Generated');
+  });
+
+  it('does not resend the generated name when registration already stored it', async () => {
+    socketMock.ackResponses.set('register', { success: true, nickname: 'Generated' });
+    setUsername('Generated', 'initialize');
+    await ensureRegisteredSocket();
+    expect(socketMock.emit).not.toHaveBeenCalledWith('set_username', 'Generated');
+  });
+
+  it('keeps an explicit save made during registration when the previous name arrives', async () => {
+    socketMock.ackResponses.set('register', { success: true, nickname: 'River' });
+    localStorage.setItem('roomtalk_username', 'North');
+    setUsername('North');
+    await ensureRegisteredSocket();
+    expect(localStorage.getItem('roomtalk_username')).toBe('North');
+    expect(socketMock.emit.mock.calls.filter(([event]) => event === 'set_username')).toEqual([['set_username', 'North']]);
+  });
+
+  it('uses only the latest saved name on reconnect and then accepts later changes from another device', async () => {
+    socketMock.disconnect();
+    setUsername('North');
+    setUsername('East');
+    socketMock.ackResponses.set('register', { success: true, nickname: 'River' });
+    socketMock.connect();
+    await ensureRegisteredSocket();
+    expect(socketMock.emit.mock.calls.filter(([event]) => event === 'set_username')).toEqual([['set_username', 'East']]);
+    socketMock.disconnect();
+    socketMock.ackResponses.set('register', { success: true, nickname: 'West' });
+    socketMock.connect();
+    await ensureRegisteredSocket();
+    expect(localStorage.getItem('roomtalk_username')).toBe('West');
+    expect(socketMock.emit.mock.calls.filter(([event]) => event === 'set_username')).toHaveLength(1);
+  });
+
   it('rejoins the active room through ensureRoomJoined', async () => {
     const joinedRoom = room();
     socketMock.ackResponses.set('join_room', {

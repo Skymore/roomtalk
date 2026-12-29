@@ -208,8 +208,6 @@ export const MessagePage: React.FC = () => {
   // 添加用户名状态
   const [username, setUsername] = useState<string>("");
   const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(FALLBACK_FEATURE_FLAGS);
-  // 是否显示修改用户名弹窗
-  const [showEditUsername, setShowEditUsername] = useState<boolean>(false);
 
   const [notificationId, setNotificationId] = useState(() =>
     searchParams.get("personal") === "1" ? searchParams.get("notification") : null);
@@ -435,15 +433,8 @@ export const MessagePage: React.FC = () => {
     if (currentRoom && !currentRoom.personalAgentOwnerId) localStorage.setItem(`roomtalk.chat.activeRoom.${clientId}`,currentRoom.id);
   }, [currentRoom]);
 
-  // 切换语言方法修改为支持多语言
   const changeLanguage = (language: string) => {
     i18n.changeLanguage(language);
-    // 如果用户名是自动生成的，可以更新为新语言的随机名
-    if (!getStoredUsername()) {
-      const newName = generateRandomName(language);
-      setUsername(newName);
-      saveUsername(newName);
-    }
   };
 
   // 修改处：使用 setSearchParams 更新 URL 参数
@@ -793,23 +784,15 @@ export const MessagePage: React.FC = () => {
     setError(translationRef.current("errorRoomNoLongerExists"));
   }, [clearRoomUrlParam, commitRoomPermissions, discardRoom, roomSession.error, roomSession.phase, roomSession.roomId]);
 
-  // 初次加载时加载已保存房间和用户名
+  // 注册会带上已有的用户名。只在本机首次生成和用户明确保存时更新服务器。
   useEffect(() => {
-    // 加载或生成用户名
     let storedName = getStoredUsername();
     if (!storedName) {
-      // 使用当前i18n语言设置生成随机名字
       storedName = saveUsername(generateRandomName(i18n.language));
+      emitUsername(storedName, 'initialize');
     }
     setUsername(storedName);
   }, [i18n.language]);
-
-  // 用户名变更时通知socket服务
-  useEffect(() => {
-    if (username) {
-      emitUsername(username);
-    }
-  }, [username]);
 
   useEffect(() => onUsernameAdopted((adopted) => setUsername(adopted)), []);
 
@@ -1382,15 +1365,10 @@ export const MessagePage: React.FC = () => {
       .catch((err) => console.error("Could not copy text:", err));
   };
 
-  // 保存用户名
-  const handleSaveUsername = () => {
-    const trimmedName = username.trim();
-    if (!trimmedName) {
-      setError(t("errorEmptyUsername"));
-      return;
-    }
-    saveUsername(trimmedName);
-    setShowEditUsername(false);
+  const handleSaveUsername = (name: string) => {
+    if (name === username || localStorage.getItem('clientId') !== clientId) return;
+    setUsername(saveUsername(name));
+    emitUsername(name);
     showSuccess(t("usernameUpdated"));
   };
 
@@ -1542,9 +1520,6 @@ export const MessagePage: React.FC = () => {
           <SettingsView
             clientId={clientId}
             username={username}
-            setUsername={setUsername}
-            showEditUsername={showEditUsername}
-            setShowEditUsername={setShowEditUsername}
             handleSaveUsername={handleSaveUsername}
             handleCopyToClipboard={handleCopyToClipboard}
             isDark={isDark}

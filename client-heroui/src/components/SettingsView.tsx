@@ -15,7 +15,9 @@ import {
   ModalFooter,
 } from "@heroui/react";
 import { Icon } from "@iconify/react";
+import { Check, Copy, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { getKeyboardCompositionSnapshot, isConfirmingIMEComposition } from "../utils/keyboardComposition";
 import { getAvatarText, getAvatarColor } from "../utils/userProfile";
 import { getLanguageOption, languageOptions } from "../utils/languages";
 import {
@@ -143,10 +145,7 @@ const tightenGoogleButtonDarkFrame = (buttonContainer: HTMLElement, buttonWidth:
 interface SettingsViewProps {
   clientId: string;
   username: string;
-  setUsername: (username: string) => void;
-  showEditUsername: boolean;
-  setShowEditUsername: (show: boolean) => void;
-  handleSaveUsername: () => void;
+  handleSaveUsername: (name: string) => void;
   handleCopyToClipboard: (text: string) => void;
   isDark: boolean;
   setTheme: (theme: string) => void;
@@ -159,9 +158,6 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   clientId,
   username,
-  setUsername,
-  showEditUsername,
-  setShowEditUsername,
   handleSaveUsername,
   handleCopyToClipboard,
   isDark,
@@ -173,9 +169,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const { t } = useTranslation();
   const usernameLabelId = React.useId();
-  const usernameBeforeEditRef = React.useRef(username);
+  const [usernameDraft, setUsernameDraft] = React.useState<string | null>(null);
+  const editingUsername = usernameDraft !== null;
+  const trimmedName = usernameDraft?.trim() ?? '';
+  const usernameError = !editingUsername ? undefined
+    : !trimmedName ? t('errorEmptyUsername')
+    : trimmedName.length > 40 ? t('usernameTooLong', { length: trimmedName.length }) : undefined;
   const editUsernameButtonRef = React.useRef<HTMLButtonElement>(null);
-  const wasEditingUsername = React.useRef(showEditUsername);
+  const wasEditingUsername = React.useRef(false);
+  const composingUsername = React.useRef(false);
+  const compositionEndedAt = React.useRef(0);
   const [checkingSound, setCheckingSound] = React.useState(false);
   const currentLanguage = getLanguageOption(i18n.language);
   const [pushStatus, setPushStatus] = React.useState<PushNotificationStatus | null>(null);
@@ -213,22 +216,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [githubMessage, setGitHubMessage] = React.useState('');
 
   React.useLayoutEffect(() => {
-    if (!showEditUsername) {
-      usernameBeforeEditRef.current = username;
-      if (wasEditingUsername.current) editUsernameButtonRef.current?.focus({ preventScroll: true });
+    if (!editingUsername && wasEditingUsername.current) {
+      composingUsername.current = false;
+      compositionEndedAt.current = 0;
+      editUsernameButtonRef.current?.focus({ preventScroll: true });
     }
-    wasEditingUsername.current = showEditUsername;
-  }, [showEditUsername, username]);
+    wasEditingUsername.current = editingUsername;
+  }, [editingUsername]);
 
-  const beginUsernameEdit = React.useCallback(() => {
-    usernameBeforeEditRef.current = username;
-    setShowEditUsername(true);
-  }, [setShowEditUsername, username]);
+  const saveUsername = () => {
+    if (usernameError) return;
+    handleSaveUsername(trimmedName);
+    setUsernameDraft(null);
+  };
 
-  const cancelUsernameEdit = React.useCallback(() => {
-    setUsername(usernameBeforeEditRef.current);
-    setShowEditUsername(false);
-  }, [setShowEditUsername, setUsername]);
+  const handleUsernameKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    if (isConfirmingIMEComposition(getKeyboardCompositionSnapshot(
+      event, composingUsername.current, compositionEndedAt.current
+    ))) return;
+    // Consume Enter before restoring focus to the edit button.
+    event.preventDefault();
+    if (event.key === 'Enter') saveUsername();
+    else setUsernameDraft(null);
+  };
 
   const refreshPushStatus = React.useCallback(async () => {
     const version = ++pushReadVersion.current;
@@ -732,37 +743,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <h2 className="mb-4 text-xl font-semibold text-[#141413] dark:text-[#faf9f5]">{t("settings")}</h2>
 
         <section className="border-t border-[#dedbd0] dark:border-[#30302e]">
-          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-2 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div id={usernameLabelId} className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("username")}
             </div>
-            {showEditUsername ? (
-              <div className="flex min-w-0 flex-1 gap-2">
+            {editingUsername ? (
+              <div className="flex min-w-0 flex-1 items-start gap-2">
                 <Input
                   autoFocus
                   size="sm"
                   className="min-w-0 flex-1"
-                  value={username}
+                  classNames={{ inputWrapper: "h-11 rounded-lg" }}
+                  value={usernameDraft}
                   aria-labelledby={usernameLabelId}
-                  onChange={(e) => setUsername(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleSaveUsername();
-                    if (e.key === "Escape") cancelUsernameEdit();
+                  isInvalid={Boolean(usernameError)}
+                  errorMessage={usernameError}
+                  onValueChange={setUsernameDraft}
+                  onCompositionStart={() => { composingUsername.current = true; }}
+                  onCompositionEnd={() => {
+                    composingUsername.current = false;
+                    compositionEndedAt.current = Date.now();
                   }}
+                  onKeyDown={handleUsernameKeyDown}
                 />
                 <div className="flex flex-shrink-0 gap-1">
                   <Button
                     isIconOnly
-                    size="sm"
                     color="secondary"
-                    isDisabled={!username.trim()}
-                    onPress={handleSaveUsername}
+                    className="h-11 w-11 min-w-11 rounded-lg"
+                    isDisabled={Boolean(usernameError)}
+                    onPress={saveUsername}
                     aria-label={t("save")}
                   >
-                    <Icon icon="lucide:check" className="text-sm" />
+                    <Check size={18} aria-hidden="true" />
                   </Button>
-                  <Button isIconOnly size="sm" variant="flat" onPress={cancelUsernameEdit} aria-label={t("cancel")}>
-                    <Icon icon="lucide:x" className="text-sm" />
+                  <Button isIconOnly variant="light" className="h-11 w-11 min-w-11 rounded-lg"
+                    onPress={() => setUsernameDraft(null)} aria-label={t("cancel")}>
+                    <X size={18} aria-hidden="true" />
                   </Button>
                 </div>
               </div>
@@ -778,19 +795,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Button
                   ref={editUsernameButtonRef}
                   isIconOnly
-                  size="sm"
                   variant="light"
-                  className="h-8 w-8 min-w-8 flex-shrink-0 text-secondary"
-                  onPress={beginUsernameEdit}
+                  className="h-11 w-11 min-w-11 shrink-0 rounded-lg text-secondary"
+                  onPress={() => setUsernameDraft(username)}
                   aria-label={t("editUsername")}
                 >
-                  <Icon icon="lucide:edit" className="text-sm" />
+                  <Pencil size={17} aria-hidden="true" />
                 </Button>
               </div>
             )}
           </div>
 
-          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-2 dark:border-[#30302e] sm:flex-row sm:items-center">
             <div className="w-full text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
               {t("userId")}
             </div>
@@ -800,13 +816,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </code>
               <Button
                 isIconOnly
-                size="sm"
                 variant="light"
-                className="h-8 w-8 min-w-8 flex-shrink-0 text-secondary"
+                className="h-11 w-11 min-w-11 shrink-0 rounded-lg text-secondary"
                 onPress={() => handleCopyToClipboard(clientId)}
                 aria-label={t("copyUserId")}
               >
-                <Icon icon="lucide:copy" className="text-sm" />
+                <Copy size={17} aria-hidden="true" />
               </Button>
             </div>
           </div>
@@ -1019,6 +1034,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     size="sm"
                     src={accountStatus.account.avatarUrl}
                     name={accountStatus.account.displayName || accountStatus.account.email || "G"}
+                    getInitials={getAvatarText}
                     className="flex-shrink-0"
                   />
                   <div className="min-w-0">

@@ -155,7 +155,7 @@ export const generateRandomName = (language: string, random: RandomSource = Math
 
 export const getAvatarText = (name: string): string => {
   if (!name) return "?";
-  const firstChar = name.charAt(0);
+  const [firstChar] = name;
   if (/[\u4e00-\u9fa5]/.test(firstChar)) {
     return firstChar;
   }

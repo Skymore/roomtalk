@@ -17,6 +17,26 @@ test.beforeEach(async ({ request }) => {
   await resetE2EData(request);
 });
 
+test('discards a username draft on navigation and keeps the editor closed after Enter', async ({ page, context }) => {
+  await seedClient(context, 'River');
+  await openRoomsPage(page);
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  const edit = page.getByRole('button', { name: 'Edit Username' });
+  const input = page.getByRole('textbox', { name: 'Username', exact: true });
+  await settings.click();
+  await edit.click();
+  await input.fill('Platform');
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await settings.click();
+  await edit.click();
+  await expect(input).toHaveValue('River');
+  await input.fill('  North  ');
+  await input.press('Enter');
+  await expect(edit).toBeFocused();
+  await expect(page.getByRole('main', { name: 'Settings' }).getByText('North', { exact: true })).toBeVisible();
+  await expect(input).toHaveCount(0);
+});
+
 test('creates a room and sends a message on mobile', async ({ page, context }) => {
   await seedClient(context);
   const roomName = shortName('mobile');

@@ -1,7 +1,7 @@
 import { default as io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
 import { v4 as uuidv4 } from 'uuid';
-import { bindLegacyAIStorage, clearStoredUsername, saveCurrentRoom, saveUsername } from './appPersistence';
+import { bindLegacyAIStorage, clearStoredUsername, getStoredUsername, saveCurrentRoom, saveUsername } from './appPersistence';
 import { apiPath } from './apiBase';
 import {
   A2UIActionEvent,
@@ -65,7 +65,9 @@ const roomMemberCounts = new Map<string, number>();
 const roomMemberChangeCallbacks: ((event: RoomMemberEvent) => void)[] = [];
 const usernameAdoptedCallbacks: ((username: string) => void)[] = [];
 // Store the latest username so it can be re-sent on every (re)connection
-let currentUsername = '';
+let currentUsername = getStoredUsername();
+type UsernameChange = 'initialize' | 'save';
+let pendingUsernameChange: UsernameChange | null = null;
 const SEND_MESSAGE_ACK_TIMEOUT_MS = 15000;
 const SOCKET_CONNECT_WAIT_TIMEOUT_MS = 45000;
 const WORKSPACE_FILE_PREVIEW_ACK_TIMEOUT_MS = 10 * 60 * 1000;
@@ -304,13 +306,19 @@ export const getRoomMemberCount = (roomId: string): number | null => {
   return roomMemberCounts.get(roomId) ?? null;
 };
 
-// Update the username and notify the server. The value is cached so the room
-// session controller includes it in registration on a replacement socket.
-export const setUsername = (username: string): void => {
+const sendPendingUsername = () => {
+  if (!pendingUsernameChange || !socket.connected || localStorage.getItem('clientId') !== clientId) return;
+  pendingUsernameChange = null;
+  socket.emit('set_username', currentUsername);
+};
+
+export const setUsername = (username: string, change: UsernameChange = 'save'): void => {
+  if (!username || localStorage.getItem('clientId') !== clientId) return;
   currentUsername = username;
-  if (username && socket.connected) {
+  pendingUsernameChange = change;
+  if (socket.connected) {
     ensureRegisteredSocket()
-      .then(() => socket.emit('set_username', username))
+      .then(sendPendingUsername)
       .catch((error) => {
         console.error('Failed to register socket before updating username:', error);
       });
@@ -1059,6 +1067,7 @@ const adoptAuthenticatedClient = async (response: ClientAuthResponse, token: str
     clearAccountSession();
   }
   const nickname = typeof response.nickname === 'string' ? response.nickname.trim() : '';
+  pendingUsernameChange = null;
   if (nickname) {
     currentUsername = nickname;
     saveUsername(nickname);
@@ -2219,9 +2228,19 @@ export const roomSessionController = new RoomSessionController({
   joinTimeoutMs: SEND_MESSAGE_ACK_TIMEOUT_MS,
   connectionTimeoutMs: SOCKET_CONNECT_WAIT_TIMEOUT_MS,
   onRegistered: (response: RoomSessionRegisterAck) => {
+    if (localStorage.getItem('clientId') !== clientId) return;
     // Catch up only after the new transport has joined its account channel.
     refreshPersonalAgent();
     const adopted = typeof response.nickname === 'string' ? response.nickname.trim() : '';
+    // An existing nickname wins over a generated one. An explicit edit wins
+    // over an older registration response, including after a reconnect.
+    if (adopted && (adopted === currentUsername || pendingUsernameChange === 'initialize')) {
+      pendingUsernameChange = null;
+    }
+    if (pendingUsernameChange) {
+      sendPendingUsername();
+      return;
+    }
     if (adopted && adopted !== currentUsername) {
       currentUsername = adopted;
       saveUsername(adopted);

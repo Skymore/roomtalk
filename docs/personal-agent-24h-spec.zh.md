@@ -578,3 +578,11 @@
 - 打开浏览器只读一次状态。浏览器、文件、桌面及会话里的桌面卡片都不读取或渲染命令输出。终端先读最近五条，按“更早的命令”才取完整历史。按钮放在记录前，避免滑过长输出才能收起。加载中、失败和重试都在原处，503 保留已有记录，401 或 403 仍按 PA-32 隐藏。迟到的读取不能覆盖新标签或草稿。参考 [React 的请求清理](https://react.dev/reference/react/useEffect#fetching-data-with-effects)和 [WAI 展开模式](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)，检查键盘、窄屏、桌面、刷新与文档复制。只读操作不得产生写请求。
 - 复核时发现，若运行中的命令早于前 100 条，默认响应没有运行标记，展开后会误以为可以执行新命令。增加显式 `history=full`，返回最多 100 条和与 `recent` 相同的全局运行标记。省略参数的响应仍完全不变。收起时保留标记，直到新状态确认完成。展开后刷新，趁读取未完成收起，随后若响应是 403 仍应清空；若成功，只显示最近五条。
 - 在 Chromium 中用回车展开并延迟读取，原按钮被禁用，焦点离开弹窗，按 Escape 无效。按 [WAI 的键盘约定](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)保留焦点，[标明暂不可用](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-disabled)并阻止重复触发。验证 Escape 可关闭，重开时旧请求不回填。
+
+### PA-34 · 设置里的用户名
+
+- 在 320、390、1280 像素宽的浏览器里，把 River 改成 North，五次按键各发了一次 `set_username`。没有保存，隔离库里已经是 North。切到首页再回来按 Escape，页面和数据库保留了草稿，浏览器存的仍是 River。按 [React 输入框约定](https://react.dev/reference/react-dom/components/input)把草稿留在编辑器，离开设置或取消时丢弃，保留已确认的名字。收到另一台设备的新名字时保留正在编辑的文字，取消后显示收到的名字。保留首次注册、切换账号、重新连接时的身份和房间别名规则。接纳已有昵称时避免向服务器重复写入同一个名字。
+- [输入法选字](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/isComposing)时按回车曾提前保存。普通回车后焦点回到编辑按钮，又触发了[默认操作](https://developer.mozilla.org/en-US/docs/Web/API/Event/preventDefault)，输入框重新出现。复用现有输入法判断。普通回车和点击保存都只提交一次去掉首尾空白的名字，空白和过长的名字保留在输入框内。取消与保存后焦点回到编辑按钮。离线加载图标时仍能看清编辑、保存、取消和复制用户 ID 的图形，按钮有可读名称。
+- 服务端上限是 40 个 [UTF-16 单元](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/maxlength)。39 个 a 加上 🚆 再加 A，数据库末尾出现了替换符。超限时保留输入并在旁标明长度，旧客户端的长名字按原上限截取且保留完整码点。头像用 [charAt](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/charAt) 取首字时，🚆Ada 和𠮷野都只取到一半，隔离库转换 [JSONB](https://www.postgresql.org/docs/17/datatype-json.html) 报 22P02。验证两个名字的首字都可写入 JSONB，保留英文大写、中文和空值行为。不迁移历史数据，不改消息、登录或房间协议。
+- 补测注册时序。浏览器使用旧名字 River 重新打开时，注册回执带回 City，随后又发送了同名更新。用模拟 socket 让初次生成的名字等到注册结束，回执已接纳 City，队列里的旧名字仍会覆盖它。注册直接携带已有名字。没有昵称的回执允许补发，新名字已被接纳则不再补发旧值。
+- 复核中用模拟回执又复现两种时序。用户在注册过程中按保存，旧名字会覆盖刚确认的新名字。切换账号后、页面重载前，旧编辑器还能把草稿存到新账号。区分自动生成和主动保存，后者保留到当前账号完成注册再提交。回执已带同名时不补发，换账号时丢弃旧操作。仅保留当前页面内的意图。另用无照片的模拟账号验证同页第二个头像对𠮷野🚆也显示完整首字。

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 
-import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsView } from './SettingsView';
@@ -30,7 +29,8 @@ const pushApiMock = vi.hoisted(() => ({
   rebindExistingPushSubscription: vi.fn(async () => {}),
 }));
 const i18nMock = vi.hoisted(() => ({
-  t: (key: string) => key,
+  t: (key: string, values?: { length?: number }) =>
+    key === 'usernameTooLong' ? `${key} ${values?.length}` : key,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -63,9 +63,6 @@ vi.mock('../utils/githubConnection', () => githubApiMock);
 const baseProps = {
   clientId: 'client-1',
   username: 'Ada',
-  setUsername: vi.fn(),
-  showEditUsername: false,
-  setShowEditUsername: vi.fn(),
   handleSaveUsername: vi.fn(),
   handleCopyToClipboard: vi.fn(),
   isDark: false,
@@ -383,41 +380,90 @@ describe('SettingsView Codex connection controls', () => {
     expect(await screen.findByText('codexConnectionStatusConnected')).toBeTruthy();
   });
 
-  it('labels the username editor from the visible settings label', () => {
-    render(<SettingsView {...baseProps} showEditUsername />);
-
-    expect(screen.getByRole('textbox', { name: 'username' })).toBeTruthy();
-  });
-
-  it.each(['cancel', 'Escape', 'Enter'])('returns focus to edit username after %s and only saves on Enter', (action) => {
-    const Harness = () => {
-      const [username, setUsername] = React.useState('Ada');
-      const [editing, setEditing] = React.useState(false);
-      return (
-        <SettingsView
-          {...baseProps}
-          username={username}
-          setUsername={setUsername}
-          showEditUsername={editing}
-          setShowEditUsername={setEditing}
-          handleSaveUsername={() => setEditing(false)}
-        />
-      );
+  describe('username editor', () => {
+    const button = (name: string) => screen.getByRole('button', { name });
+    const edit = () => {
+      fireEvent.click(button('editUsername'));
+      return screen.getByRole('textbox', { name: 'username' });
     };
-    render(<Harness />);
 
-    const trigger = screen.getByRole('button', { name: 'editUsername' });
-    expect(document.activeElement).not.toBe(trigger);
-    fireEvent.click(trigger);
-    const input = screen.getByRole('textbox', { name: 'username' });
-    input.focus();
-    fireEvent.change(input, { target: { value: 'New name' } });
-    if (action === 'cancel') fireEvent.click(screen.getByRole('button', { name: 'cancel' }));
-    else fireEvent.keyDown(input, { key: action });
+    it('shows local icons for each account action without an icon service', () => {
+      render(<SettingsView {...baseProps} />);
+      expect(button('editUsername').querySelector('svg')).toBeTruthy();
+      expect(button('copyUserId').querySelector('svg')).toBeTruthy();
+      fireEvent.click(button('copyUserId'));
+      expect(baseProps.handleCopyToClipboard).toHaveBeenCalledWith(baseProps.clientId);
+      edit();
+      expect(button('save').querySelector('svg')).toBeTruthy();
+      expect(button('cancel').querySelector('svg')).toBeTruthy();
+    });
 
-    expect(screen.getByText(action === 'Enter' ? 'New name' : 'Ada')).toBeTruthy();
-    expect(screen.queryByText(action === 'Enter' ? 'Ada' : 'New name')).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'editUsername' }));
+    it.each(['cancel', 'Escape'])('keeps a draft across remote updates and shows the latest name on %s', action => {
+      const view = render(<SettingsView {...baseProps} />);
+      const input = edit();
+      fireEvent.change(input, { target: { value: 'Draft' } });
+      view.rerender(<SettingsView {...baseProps} username="Remote" />);
+      expect(input).toHaveProperty('value', 'Draft');
+      if (action === 'cancel') fireEvent.click(button('cancel'));
+      else expect(fireEvent.keyDown(input, { key: action })).toBe(false);
+      expect(screen.getByText('Remote')).toBeTruthy();
+      expect(document.activeElement).toBe(button('editUsername'));
+      expect(baseProps.handleSaveUsername).not.toHaveBeenCalled();
+    });
+
+    it.each(['save', 'Enter'])('submits a trimmed name once on %s and restores focus', action => {
+      render(<SettingsView {...baseProps} />);
+      expect(document.activeElement).not.toBe(button('editUsername'));
+      const input = edit();
+      fireEvent.change(input, { target: { value: '  New name  ' } });
+      expect(baseProps.handleSaveUsername).not.toHaveBeenCalled();
+      if (action === 'save') fireEvent.click(button('save'));
+      else expect(fireEvent.keyDown(input, { key: action })).toBe(false);
+      expect(baseProps.handleSaveUsername.mock.calls).toEqual([['New name']]);
+      expect(screen.queryByRole('textbox', { name: 'username' })).toBeNull();
+      expect(document.activeElement).toBe(button('editUsername'));
+    });
+
+    it('discards an unsaved username when leaving settings', () => {
+      const view = render(<SettingsView {...baseProps} />);
+      fireEvent.change(edit(), { target: { value: 'Draft' } });
+      view.unmount();
+      render(<SettingsView {...baseProps} />);
+      expect(edit()).toHaveProperty('value', 'Ada');
+      expect(baseProps.handleSaveUsername).not.toHaveBeenCalled();
+    });
+
+    it('leaves Enter and Escape to the input method while choosing a character', () => {
+      render(<SettingsView {...baseProps} />);
+      const input = edit();
+      fireEvent.change(input, { target: { value: '小林' } });
+      expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+      fireEvent.compositionStart(input);
+      expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(true);
+      fireEvent.compositionEnd(input);
+      expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+      expect(screen.getByRole('textbox', { name: 'username' })).toHaveProperty('value', '小林');
+      expect(baseProps.handleSaveUsername).not.toHaveBeenCalled();
+    });
+
+    it('retains blank and oversized drafts and accepts 40 trimmed UTF-16 units', () => {
+      render(<SettingsView {...baseProps} />);
+      const input = edit();
+      for (const value of ['   ', '  ' + 'a'.repeat(39) + '🚆A  ']) {
+        fireEvent.change(input, { target: { value } });
+        expect(button('save')).toHaveProperty('disabled', true);
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(input).toHaveProperty('value', value);
+        expect(baseProps.handleSaveUsername).not.toHaveBeenCalled();
+      }
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByRole('textbox', { name: 'username', description: /usernameTooLong 42/ })).toBe(input);
+      const valid = 'a'.repeat(38) + '🚆';
+      fireEvent.change(input, { target: { value: `  ${valid}  ` } });
+      fireEvent.click(button('save'));
+      expect(baseProps.handleSaveUsername.mock.calls).toEqual([[valid]]);
+    });
   });
 
   it('uses compact, collapsed account guidance', () => {
@@ -524,7 +570,7 @@ describe('SettingsView Codex connection controls', () => {
         id: 'account-1',
         googleLinked: true,
         email: 'ada@example.com',
-        displayName: 'Ada',
+        displayName: '𠮷野🚆',
         emailVerified: true,
       },
       entitlement: null,
@@ -533,6 +579,7 @@ describe('SettingsView Codex connection controls', () => {
     render(<SettingsView {...baseProps} />);
 
     expect(await screen.findByText('ada@example.com')).toBeTruthy();
+    expect(screen.getByText('𠮷')).toBeTruthy();
     expect(screen.queryByText('googleAccountIntroTitle')).toBeNull();
   });
 
