@@ -72,13 +72,23 @@ describe('Codex connection API helpers', () => {
     });
   });
 
-  it('disconnects Codex and parses API errors', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: false,
-      json: async () => ({ error: 'Codex device auth failed' }),
-    })));
+  it.each([
+    ['status', 401, getCodexConnectionStatus],
+    ['start', 403, startCodexDeviceAuth],
+    ['cancel', 403, (clientId: string) => cancelCodexDeviceAuth(clientId, 7)],
+    ['disconnect', 503, disconnectCodexConnection],
+  ] as const)('%s retains HTTP %i and the API error message', async (_, status, request) => {
+    const message = 'Codex device auth failed';
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: message }, { status })));
+    await expect(request('client-1')).rejects.toMatchObject({ status, message });
+  });
 
-    await expect(disconnectCodexConnection('client-1')).rejects.toThrow('Codex device auth failed');
+  it('keeps the HTTP status when a non-JSON response needs the fallback message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Offline', { status: 503 })));
+    await expect(getCodexConnectionStatus('client-1')).rejects.toMatchObject({
+      status: 503,
+      message: 'Failed to load Codex connection status',
+    });
   });
 
   it('cancels pending device auth with client auth headers', async () => {

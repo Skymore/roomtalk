@@ -44,14 +44,7 @@ import {
   PushNotificationStatus,
   rebindExistingPushSubscription,
 } from "../utils/pushNotifications";
-import {
-  CodexConnectionStatus,
-  CodexDeviceAuthInfo,
-  cancelCodexDeviceAuth,
-  disconnectCodexConnection,
-  getCodexConnectionStatus,
-  startCodexDeviceAuth,
-} from "../utils/codexConnection";
+import { CodexConnectionSettings } from "./CodexConnectionSettings";
 import {
   GitHubConnectionStatus,
   connectGitHub,
@@ -200,14 +193,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [googleAuthMessage, setGoogleAuthMessage] = React.useState('');
   const [isGoogleDisconnectModalOpen, setIsGoogleDisconnectModalOpen] = React.useState(false);
   const googleButtonRef = React.useRef<HTMLDivElement | null>(null);
-  const [codexStatus, setCodexStatus] = React.useState<CodexConnectionStatus | null>(null);
-  const [codexDeviceAuth, setCodexDeviceAuth] = React.useState<CodexDeviceAuthInfo | null>(null);
-  const [isLoadingCodexStatus, setIsLoadingCodexStatus] = React.useState(false);
-  const [isUpdatingCodex, setIsUpdatingCodex] = React.useState(false);
-  const [codexError, setCodexError] = React.useState('');
-  const [codexMessage, setCodexMessage] = React.useState('');
-  const [isCodexLoginModalOpen, setIsCodexLoginModalOpen] = React.useState(false);
-  const [codexDeviceAuthSecondsRemaining, setCodexDeviceAuthSecondsRemaining] = React.useState<number | null>(null);
   const [githubStatus, setGitHubStatus] = React.useState<GitHubConnectionStatus | null>(null);
   const [githubToken, setGitHubToken] = React.useState('');
   const [isLoadingGitHubStatus, setIsLoadingGitHubStatus] = React.useState(false);
@@ -300,36 +285,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     void refreshAccountStatus();
   }, [refreshAccountStatus]);
 
-  const refreshCodexStatus = React.useCallback(async (options: { silent?: boolean } = {}) => {
-    if (!isCodexConnectionsEnabled) {
-      setCodexStatus(null);
-      setCodexDeviceAuth(null);
-      return;
-    }
-    if (!options.silent) {
-      setIsLoadingCodexStatus(true);
-    }
-    try {
-      const status = await getCodexConnectionStatus(clientId);
-      setCodexStatus(status);
-      if (status.status === 'connected' || status.status === 'disconnected' || status.status === 'reauth_required') {
-        setCodexDeviceAuth(null);
-        setIsCodexLoginModalOpen(false);
-      }
-      setCodexError('');
-    } catch (error) {
-      setCodexError(error instanceof Error ? error.message : t('codexConnectionUnknownError'));
-    } finally {
-      if (!options.silent) {
-        setIsLoadingCodexStatus(false);
-      }
-    }
-  }, [clientId, isCodexConnectionsEnabled, t]);
-
-  React.useEffect(() => {
-    void refreshCodexStatus();
-  }, [refreshCodexStatus]);
-
   const refreshGitHubStatus = React.useCallback(async () => {
     if (!isGitHubConnectionsEnabled) {
       setGitHubStatus(null);
@@ -349,34 +304,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   React.useEffect(() => {
     void refreshGitHubStatus();
   }, [refreshGitHubStatus]);
-
-  React.useEffect(() => {
-    if (!isCodexConnectionsEnabled || (!codexDeviceAuth && codexStatus?.status !== 'pending')) {
-      return;
-    }
-    const interval = window.setInterval(() => {
-      void refreshCodexStatus({ silent: true });
-    }, 2500);
-    return () => window.clearInterval(interval);
-  }, [codexDeviceAuth, codexStatus?.status, isCodexConnectionsEnabled, refreshCodexStatus]);
-
-  React.useEffect(() => {
-    if (!codexDeviceAuth?.expiresAt) {
-      setCodexDeviceAuthSecondsRemaining(null);
-      return;
-    }
-    const expiresAtMs = Date.parse(codexDeviceAuth.expiresAt);
-    if (!Number.isFinite(expiresAtMs)) {
-      setCodexDeviceAuthSecondsRemaining(null);
-      return;
-    }
-    const update = () => {
-      setCodexDeviceAuthSecondsRemaining(Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000)));
-    };
-    update();
-    const interval = window.setInterval(update, 1000);
-    return () => window.clearInterval(interval);
-  }, [codexDeviceAuth?.expiresAt]);
 
   const handlePushAction = async () => {
     setIsUpdatingPush(true);
@@ -435,91 +362,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } finally {
       setIsUpdatingClientAuth(false);
     }
-  };
-
-  const handleStartCodexConnection = async () => {
-    setCodexError('');
-    setCodexMessage('');
-    setIsUpdatingCodex(true);
-    try {
-      const started = await startCodexDeviceAuth(clientId);
-      setCodexDeviceAuth(started.deviceAuth);
-      setCodexStatus({
-        clientId: started.clientId,
-        provider: 'codex',
-        status: 'pending',
-        authVersion: started.authVersion,
-        createdAt: codexStatus?.createdAt || '',
-        updatedAt: new Date().toISOString(),
-        locked: false,
-      });
-      setCodexMessage(t('codexConnectionStarted'));
-      setIsCodexLoginModalOpen(true);
-      window.open(started.deviceAuth.url, '_blank', 'noopener,noreferrer');
-    } catch (error) {
-      setCodexError(error instanceof Error ? error.message : t('codexConnectionUnknownError'));
-      await refreshCodexStatus({ silent: true });
-    } finally {
-      setIsUpdatingCodex(false);
-    }
-  };
-
-  const handleCancelCodexDeviceAuth = async () => {
-    if (codexStatus?.status !== 'pending') {
-      return;
-    }
-    setCodexError('');
-    setCodexMessage('');
-    setIsUpdatingCodex(true);
-    try {
-      const result = await cancelCodexDeviceAuth(clientId, codexStatus.authVersion);
-      setCodexStatus(result.status);
-      setCodexDeviceAuth(null);
-      setIsCodexLoginModalOpen(false);
-      setCodexMessage(
-        result.cancelled
-          ? t('codexConnectionCancelled')
-          : result.status.status === 'disconnected'
-            ? t('codexConnectionDisconnected')
-            : ''
-      );
-    } catch (error) {
-      setCodexError(error instanceof Error ? error.message : t('codexConnectionUnknownError'));
-    } finally {
-      setIsUpdatingCodex(false);
-    }
-  };
-
-  const handleCloseCodexLoginModal = () => {
-    if (codexDeviceAuth && codexStatus?.status === 'pending') {
-      void handleCancelCodexDeviceAuth();
-      return;
-    }
-    setIsCodexLoginModalOpen(false);
-  };
-
-  const handleDisconnectCodex = async () => {
-    setCodexError('');
-    setCodexMessage('');
-    setIsUpdatingCodex(true);
-    try {
-      const status = await disconnectCodexConnection(clientId);
-      setCodexStatus(status);
-      setCodexDeviceAuth(null);
-      setCodexMessage(t('codexConnectionDisconnected'));
-    } catch (error) {
-      setCodexError(error instanceof Error ? error.message : t('codexConnectionUnknownError'));
-    } finally {
-      setIsUpdatingCodex(false);
-    }
-  };
-
-  const handleCopyCodexDeviceCode = () => {
-    if (!codexDeviceAuth?.code) {
-      return;
-    }
-    handleCopyToClipboard(codexDeviceAuth.code);
-    setCodexMessage(t('codexDeviceCodeCopied'));
   };
 
   const handleConnectGitHub = async () => {
@@ -695,41 +537,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ? t('notificationHelp')
         : null;
 
-  const codexStatusLabel = React.useMemo(() => {
-    if (codexStatus?.status === 'connected') return t('codexConnectionStatusConnected');
-    if (codexStatus?.status === 'pending') return t('codexConnectionStatusConnecting');
-    if (codexStatus?.status === 'reauth_required') return t('codexConnectionStatusReauthRequired');
-    return t('codexConnectionStatusDisconnected');
-  }, [codexStatus?.status, t]);
-
   const githubStatusLabel = githubStatus?.status === 'connected'
     ? t('githubConnectionStatusConnected')
     : githubStatus?.status === 'reauth_required'
       ? t('githubConnectionStatusReauthRequired')
       : t('githubConnectionStatusDisconnected');
 
-  const codexStatusColor = codexStatus?.status === 'connected'
-    ? 'success'
-    : codexStatus?.status === 'pending'
-      ? 'warning'
-      : codexStatus?.status === 'reauth_required'
-        ? 'danger'
-        : 'default';
-  const codexAccountIdentity = codexStatus?.status === 'connected'
-    ? (codexStatus.account?.email || codexStatus.account?.name || codexStatus.account?.accountId || codexStatus.account?.userId || null)
-    : null;
-  const codexAccountPlan = codexStatus?.status === 'connected'
-    ? formatCodexPlanType(codexStatus.account?.planType)
-    : null;
-  const codexExpiryLabel = React.useMemo(() => {
-    if (codexDeviceAuthSecondsRemaining === null) {
-      return '';
-    }
-    if (codexDeviceAuthSecondsRemaining <= 0) {
-      return t('codexDeviceCodeExpired');
-    }
-    return t('codexDeviceCodeExpiresIn', { time: formatCountdown(codexDeviceAuthSecondsRemaining) });
-  }, [codexDeviceAuthSecondsRemaining, t]);
   const isNewClientPasswordValid = newClientPassword.length >= 8 && newClientPassword.length <= 128;
   const canSubmitExistingClientLogin = Boolean(loginClientId.trim() && loginPassword);
   const membershipQueueLevel = accountStatus?.entitlement
@@ -1277,128 +1090,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
         )}
 
-        {isCodexConnectionsEnabled && (
-          <section className="mt-3 border-t border-[#dedbd0] dark:border-[#30302e]">
-            <div className="flex flex-col gap-2 py-3 sm:flex-row">
-              <div className="w-full pt-1 text-sm font-medium text-[#5e5d59] dark:text-[#b0aea5] sm:w-32">
-                {t("codexConnection")}
-              </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-3 sm:max-w-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Chip size="sm" variant="flat" color={codexStatusColor}>
-                    {codexStatusLabel}
-                  </Chip>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="flat"
-                    className="h-8 w-8 min-w-8"
-                    isLoading={isLoadingCodexStatus}
-                    onPress={() => refreshCodexStatus()}
-                    aria-label={t("refreshCodexConnection")}
-                  >
-                    <Icon icon="lucide:refresh-cw" className="text-sm" />
-                  </Button>
-                  {codexStatus?.status === 'connected' ? (
-                    <Button
-                      size="sm"
-                      variant="flat"
-                      isLoading={isUpdatingCodex}
-                      startContent={!isUpdatingCodex ? <Icon icon="lucide:unlink" /> : undefined}
-                      onPress={handleDisconnectCodex}
-                    >
-                      {t("disconnectCodex")}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      color="secondary"
-                      className="bg-secondary text-secondary-foreground"
-                      isLoading={isUpdatingCodex}
-                      startContent={!isUpdatingCodex ? <Icon icon="lucide:terminal" /> : undefined}
-                      onPress={handleStartCodexConnection}
-                    >
-                      {t("connectCodex")}
-                    </Button>
-                  )}
-                </div>
-                {codexAccountIdentity && (
-                  <p className="flex min-w-0 items-center gap-1.5 text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">
-                    <Icon icon="lucide:user-round-check" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="shrink-0">{t("codexSignedInAs")}</span>
-                    <span className="min-w-0 truncate font-medium text-[#30302e] dark:text-[#faf9f5]">
-                      {codexAccountIdentity}
-                    </span>
-                    {codexAccountPlan && (
-                      <span className="shrink-0 text-[#5e5d59] dark:text-[#b0aea5]">
-                        · {codexAccountPlan}
-                      </span>
-                    )}
-                  </p>
-                )}
-
-                {codexDeviceAuth && (
-                  <div className="grid gap-2 rounded-lg bg-[#e8e6dc] p-3 dark:bg-[#242423]">
-                    <p className="text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">
-                      {t("codexDeviceCodeInstruction")}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium uppercase text-[#5e5d59] dark:text-[#b0aea5]">
-                        {t("codexDeviceCode")}
-                      </span>
-                      <code className="rounded-md bg-[#f7f5ed] px-2 py-1 text-sm font-semibold tracking-normal text-[#141413] dark:bg-[#30302e] dark:text-[#faf9f5]">
-                        {codexDeviceAuth.code}
-                      </code>
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="light"
-                        className="h-8 w-8 min-w-8"
-                        onPress={handleCopyCodexDeviceCode}
-                        aria-label={t("copyCodexDeviceCode")}
-                      >
-                        <Icon icon="lucide:copy" className="text-sm" />
-                      </Button>
-                    </div>
-                    <Button
-                      as="a"
-                      href={codexDeviceAuth.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      size="sm"
-                      variant="flat"
-                      className="justify-self-start"
-                      startContent={<Icon icon="lucide:external-link" />}
-                    >
-                      {t("openCodexLogin")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="light"
-                      className="justify-self-start"
-                      isLoading={isUpdatingCodex}
-                      startContent={!isUpdatingCodex ? <Icon icon="lucide:x" /> : undefined}
-                      onPress={handleCancelCodexDeviceAuth}
-                    >
-                      {t("cancelCodexLogin")}
-                    </Button>
-                  </div>
-                )}
-
-                {codexMessage && (
-                  <p role="status" aria-atomic="true" className="text-xs leading-5 text-[#2f7d4f] dark:text-[#7ed9a3]">
-                    {codexMessage}
-                  </p>
-                )}
-                {codexError && (
-                  <p role="alert" aria-atomic="true" className="text-xs leading-5 text-[#b54832] dark:text-[#ff8b6e]">
-                    {codexError}
-                  </p>
-                )}
-              </div>
-            </div>
-          </section>
-        )}
+        {isCodexConnectionsEnabled && <CodexConnectionSettings key={clientId} clientId={clientId} />}
 
         <section className="mt-3 border-t border-[#dedbd0] dark:border-[#30302e]">
           <div className="flex flex-col gap-2 border-b border-[#dedbd0] py-3 dark:border-[#30302e] sm:flex-row sm:items-center">
@@ -1512,140 +1204,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </ModalFooter>
       </ModalContent>
     </Modal>
-    <Modal
-      isOpen={isCodexLoginModalOpen && Boolean(codexDeviceAuth)}
-      onClose={handleCloseCodexLoginModal}
-      size="3xl"
-      scrollBehavior="inside"
-    >
-      <ModalContent>
-        <ModalHeader className="flex flex-col gap-1">
-          {t("codexLoginTitle")}
-        </ModalHeader>
-        <ModalBody>
-          <div className="grid gap-4">
-            <p className="text-sm leading-6 text-[#5e5d59] dark:text-[#b0aea5]">
-              {t("codexLoginModalDescription")}
-            </p>
-            <section className="grid gap-3 border-t border-[#dedbd0] pt-4 dark:border-[#30302e]">
-              <div className="grid gap-1">
-                <h3 className="text-sm font-semibold text-[#30302e] dark:text-[#faf9f5]">
-                  {t("codexDeviceAuthorizationGuideTitle")}
-                </h3>
-                <p className="text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">
-                  {t("codexDeviceAuthorizationGuideIntro")}
-                </p>
-              </div>
-              <ol className="grid gap-4">
-                <li className="grid gap-2">
-                  <div className="flex items-start gap-2 text-sm leading-6 text-[#30302e] dark:text-[#faf9f5]">
-                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground">1</span>
-                    <span>{t("codexDeviceAuthorizationStepProfile")}</span>
-                  </div>
-                  <div className="ml-7 overflow-hidden rounded-lg border border-[#dedbd0] bg-black dark:border-[#3d3c39]">
-                    <img
-                      src="/help/codex-device-auth/profile-settings-redacted.png"
-                      alt={t("codexDeviceAuthorizationProfileAlt")}
-                      loading="lazy"
-                      className="mx-auto max-h-80 w-auto max-w-full object-contain"
-                    />
-                  </div>
-                </li>
-                <li className="grid gap-2">
-                  <div className="flex items-start gap-2 text-sm leading-6 text-[#30302e] dark:text-[#faf9f5]">
-                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground">2</span>
-                    <span>{t("codexDeviceAuthorizationStepSecurity")}</span>
-                  </div>
-                  <div className="ml-7 overflow-hidden rounded-lg border border-[#dedbd0] bg-black dark:border-[#3d3c39]">
-                    <img
-                      src="/help/codex-device-auth/security-and-login.png"
-                      alt={t("codexDeviceAuthorizationSecurityAlt")}
-                      loading="lazy"
-                      className="w-full object-contain"
-                    />
-                  </div>
-                </li>
-                <li className="flex items-start gap-2 text-sm leading-6 text-[#30302e] dark:text-[#faf9f5]">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground">3</span>
-                  <span>{t("codexDeviceAuthorizationStepReturn")}</span>
-                </li>
-              </ol>
-            </section>
-            {codexDeviceAuth && (
-              <div className="grid gap-3 rounded-lg bg-[#e8e6dc] p-4 dark:bg-[#242423]">
-                <div className="grid gap-1">
-                  <span className="text-xs font-medium uppercase text-[#5e5d59] dark:text-[#b0aea5]">
-                    {t("codexDeviceCode")}
-                  </span>
-                  <code className="w-full rounded-md bg-[#f7f5ed] px-3 py-2 text-center text-lg font-semibold tracking-normal text-[#141413] dark:bg-[#30302e] dark:text-[#faf9f5]">
-                    {codexDeviceAuth.code}
-                  </code>
-                </div>
-                <p className="text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">
-                  {t("codexDeviceCodeInstruction")}
-                </p>
-                {codexExpiryLabel && (
-                  <p className="text-xs leading-5 text-[#5e5d59] dark:text-[#b0aea5]">
-                    {codexExpiryLabel}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-        </ModalBody>
-        <ModalFooter className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {codexDeviceAuth && (
-            <Button
-              as="a"
-              href={codexDeviceAuth.url}
-              target="_blank"
-              rel="noreferrer"
-              color="secondary"
-              className="min-w-0 bg-secondary text-secondary-foreground sm:col-span-2"
-              startContent={<Icon icon="lucide:external-link" />}
-            >
-              {t("openCodexLoginShort")}
-            </Button>
-          )}
-          {codexDeviceAuth && (
-            <Button
-              variant="flat"
-              className="min-w-0"
-              startContent={<Icon icon="lucide:copy" />}
-              onPress={handleCopyCodexDeviceCode}
-            >
-              {t("copyCodexDeviceCodeShort")}
-            </Button>
-          )}
-          <Button
-            variant="light"
-            className="min-w-0"
-            isLoading={isUpdatingCodex}
-            startContent={!isUpdatingCodex ? <Icon icon="lucide:x" /> : undefined}
-            onPress={handleCancelCodexDeviceAuth}
-          >
-            {t("cancelCodexLogin")}
-          </Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
     </>
   );
-};
-
-const formatCountdown = (seconds: number) => {
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  return `${minutes}:${String(remainingSeconds).padStart(2, '0')}`;
-};
-
-const formatCodexPlanType = (value?: string) => {
-  const normalized = value?.replace(/[_-]+/g, ' ').trim();
-  if (!normalized) {
-    return null;
-  }
-  return normalized
-    .split(/\s+/)
-    .map(part => `${part.charAt(0).toUpperCase()}${part.slice(1).toLowerCase()}`)
-    .join(' ');
 };

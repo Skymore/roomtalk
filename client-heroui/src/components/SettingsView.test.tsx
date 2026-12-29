@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { HeroUIProvider } from '@heroui/react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsView } from './SettingsView';
@@ -71,6 +72,20 @@ const baseProps = {
   changeLanguage: vi.fn(),
 };
 
+const pending = {
+  clientId: 'client-1', provider: 'codex', status: 'pending', authVersion: 1,
+  createdAt: '', updatedAt: '', locked: false,
+};
+
+const started = () => ({
+  ...pending,
+  deviceAuth: {
+    url: 'https://auth.openai.com/codex/device',
+    code: 'ABCD-EFGH',
+    expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+  },
+});
+
 describe('SettingsView Codex connection controls', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -86,17 +101,7 @@ describe('SettingsView Codex connection controls', () => {
       updatedAt: '',
       locked: false,
     });
-    codexApiMock.startCodexDeviceAuth.mockResolvedValue({
-      clientId: 'client-1',
-      provider: 'codex',
-      status: 'pending',
-      authVersion: 1,
-      deviceAuth: {
-        url: 'https://auth.openai.com/codex/device',
-        code: 'ABCD-EFGH',
-        expiresAt: '2026-07-04T00:15:00.000Z',
-      },
-    });
+    codexApiMock.startCodexDeviceAuth.mockResolvedValue(started());
     codexApiMock.cancelCodexDeviceAuth.mockResolvedValue({
       clientId: 'client-1',
       provider: 'codex',
@@ -154,6 +159,7 @@ describe('SettingsView Codex connection controls', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     pushApiMock.getPushNotificationStatus.mockReset();
     vi.unstubAllGlobals();
   });
@@ -278,22 +284,180 @@ describe('SettingsView Codex connection controls', () => {
     expect(href).toContain('statuses=read');
   });
 
-  it('starts device auth and renders the login code', async () => {
+  it('shows one device code in the login dialog and keeps the two illustrated steps collapsed', async () => {
     render(<SettingsView {...baseProps} isCodexConnectionsEnabled />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'connectCodex' }));
 
     await waitFor(() => expect(codexApiMock.startCodexDeviceAuth).toHaveBeenCalledWith('client-1'));
-    expect((await screen.findAllByText('ABCD-EFGH')).length).toBeGreaterThan(0);
-    expect((await screen.findAllByText('codexDeviceCodeInstruction')).length).toBeGreaterThan(0);
-    expect(screen.getByText('codexLoginTitle')).toBeTruthy();
-    expect(screen.getByText('codexDeviceAuthorizationGuideTitle')).toBeTruthy();
-    expect(screen.getByText('codexDeviceAuthorizationStepProfile')).toBeTruthy();
-    expect(screen.getByText('codexDeviceAuthorizationStepSecurity')).toBeTruthy();
-    expect(screen.getByText('codexDeviceAuthorizationStepReturn')).toBeTruthy();
-    expect(screen.getByAltText('codexDeviceAuthorizationProfileAlt').getAttribute('src')).toBe('/help/codex-device-auth/profile-settings-redacted.png');
-    expect(screen.getByAltText('codexDeviceAuthorizationSecurityAlt').getAttribute('src')).toBe('/help/codex-device-auth/security-and-login.png');
+    await screen.findByText('codexLoginTitle');
+    const dialog = within(screen.getByRole('dialog'));
+    expect(screen.getAllByText('ABCD-EFGH')).toHaveLength(1);
+    expect(dialog.getByText('ABCD-EFGH').closest('details')).toBeNull();
+    expect(dialog.getByText('codexDeviceCodeInstruction')).toBeTruthy();
+    expect(dialog.getByText('codexDeviceCodeExpiresIn')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'copyCodexDeviceCodeShort' })).toBeTruthy();
+    expect(dialog.getByRole('link', { name: 'openCodexLoginShort' }).getAttribute('href')).toBe('https://auth.openai.com/codex/device');
+    const guide = dialog.getByText('codexDeviceAuthorizationGuideTitle').closest('details')!;
+    expect(guide.open).toBe(false);
+    fireEvent.click(guide.querySelector('summary')!);
+    expect(guide.open).toBe(true);
+    expect(within(guide).getByText('codexDeviceAuthorizationStepProfile')).toBeTruthy();
+    expect(within(guide).getByText('codexDeviceAuthorizationStepSecurity')).toBeTruthy();
+    expect(screen.queryByText('codexDeviceAuthorizationStepReturn')).toBeNull();
+    expect(screen.queryByText('codexDeviceAuthorizationGuideIntro')).toBeNull();
+    expect(within(guide).getByAltText('codexDeviceAuthorizationProfileAlt').getAttribute('src')).toBe('/help/codex-device-auth/profile-settings-redacted.png');
+    expect(within(guide).getByAltText('codexDeviceAuthorizationSecurityAlt').getAttribute('src')).toBe('/help/codex-device-auth/security-and-login.png');
     expect(window.open).toHaveBeenCalledWith('https://auth.openai.com/codex/device', '_blank', 'noopener,noreferrer');
+  });
+
+  describe('device login updates', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    const click = (button: HTMLElement) => act(async () => { fireEvent.click(button); });
+    const openLogin = async () => {
+      await act(async () => {
+        render(<HeroUIProvider disableAnimation>
+          <SettingsView {...baseProps} isCodexConnectionsEnabled />
+        </HeroUIProvider>);
+      });
+      await click(screen.getByRole('button', { name: 'connectCodex' }));
+      return within(screen.getByRole('dialog'));
+    };
+    const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+
+    it('waits for initial status and refreshes without cancelling a login started elsewhere', async () => {
+      let finish!: (status: typeof pending) => void;
+      codexApiMock.getCodexConnectionStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      render(<SettingsView {...baseProps} isCodexConnectionsEnabled />);
+      expect(screen.queryByRole('button', { name: 'connectCodex' })).toBeNull();
+      await act(async () => finish(pending));
+      expect(screen.getByText('codexConnectionPendingElsewhere')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'connectCodex' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'cancelCodexLogin' })).toBeNull();
+      await click(screen.getByRole('button', { name: 'refreshCodexConnection' }));
+      expect(screen.getByRole('button', { name: 'connectCodex' })).toBeTruthy();
+    });
+
+    it('clears a restart conflict when the login finishes on another page', async () => {
+      codexApiMock.getCodexConnectionStatus.mockResolvedValue(pending);
+      codexApiMock.startCodexDeviceAuth.mockRejectedValueOnce(
+        Object.assign(new Error('Codex device auth is already in progress'), { status: 409 })
+      );
+      await act(async () => { render(<SettingsView {...baseProps} isCodexConnectionsEnabled />); });
+      await click(screen.getByRole('button', { name: 'codexRestartLogin' }));
+      expect(screen.getByText('codexConnectionPendingElsewhere')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      codexApiMock.getCodexConnectionStatus.mockResolvedValue({ ...pending, status: 'connected' });
+      await poll();
+      expect(screen.getByText('codexConnectionStatusConnected')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(codexApiMock.cancelCodexDeviceAuth).not.toHaveBeenCalled();
+    });
+
+    it('reports clipboard refusal in the dialog and waits for the retry to succeed', async () => {
+      const dialog = await openLogin();
+      let finish!: () => void;
+      const writeText = vi.fn().mockRejectedValueOnce(new Error('denied'))
+        .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+      const copy = dialog.getByRole('button', { name: 'copyCodexDeviceCodeShort' });
+      await click(copy);
+      expect(writeText).toHaveBeenCalledWith('ABCD-EFGH');
+      expect(dialog.getByText('codexDeviceCodeCopyFailed')).toBeTruthy();
+      expect(dialog.getByText('ABCD-EFGH')).toBeTruthy();
+      fireEvent.click(copy);
+      expect(dialog.queryByText('codexDeviceCodeCopied')).toBeNull();
+      await act(async () => finish());
+      expect(dialog.getByText('codexDeviceCodeCopied')).toBeTruthy();
+      expect(dialog.queryByText('codexDeviceCodeCopyFailed')).toBeNull();
+    });
+
+    it('keeps the code during a transient outage and the cancel error across a successful poll', async () => {
+      const dialog = await openLogin();
+      codexApiMock.getCodexConnectionStatus.mockRejectedValueOnce(Object.assign(new Error('temporary'), { status: 503 }))
+        .mockResolvedValue(pending);
+      await poll();
+      expect(dialog.getByText('ABCD-EFGH')).toBeTruthy();
+      expect(dialog.getByText('codexConnectionReadFailed')).toBeTruthy();
+      codexApiMock.cancelCodexDeviceAuth.mockRejectedValueOnce(new Error('cancel failed'));
+      const cancel = dialog.getByRole('button', { name: 'cancelCodexLogin' });
+      await click(cancel);
+      expect(dialog.getByText('cancel failed')).toBeTruthy();
+      await poll();
+      expect(codexApiMock.getCodexConnectionStatus).toHaveBeenCalledTimes(3);
+      expect(dialog.getByText('cancel failed')).toBeTruthy();
+      await click(cancel);
+      expect(screen.getByText('codexConnectionCancelled')).toBeTruthy();
+      expect(codexApiMock.cancelCodexDeviceAuth).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends only one cancellation when Escape is pressed twice before the request completes', async () => {
+      await openLogin();
+      codexApiMock.cancelCodexDeviceAuth.mockReturnValueOnce(new Promise(() => {}));
+      const dialog = screen.getByRole('dialog');
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      expect(codexApiMock.cancelCodexDeviceAuth).toHaveBeenCalledExactlyOnceWith('client-1', 1);
+    });
+
+    it.each(['replaced', 'disconnected', 'forbidden'])('retires a %s login without cancelling another attempt', async reason => {
+      await openLogin();
+      if (reason === 'forbidden') {
+        codexApiMock.getCodexConnectionStatus.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+      } else {
+        codexApiMock.getCodexConnectionStatus.mockResolvedValue({
+          ...pending, status: reason === 'replaced' ? 'pending' : 'disconnected', authVersion: 2,
+        });
+      }
+      await poll();
+      expect(screen.queryAllByText('ABCD-EFGH')).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: 'cancelCodexLogin' })).toBeNull();
+      expect(codexApiMock.cancelCodexDeviceAuth).not.toHaveBeenCalled();
+      if (reason === 'replaced') expect(screen.getByText('codexConnectionPendingElsewhere')).toBeTruthy();
+      if (reason === 'forbidden') expect(screen.getByText('codexConnectionAccessLost')).toBeTruthy();
+    });
+
+    it('retires an expired code and its actions but still allows cancelling the wait', async () => {
+      const dialog = await openLogin();
+      codexApiMock.getCodexConnectionStatus.mockResolvedValue(pending);
+      vi.setSystemTime(Date.now() + 15 * 60_000);
+      await poll();
+      expect(dialog.getByText('codexDeviceCodeExpired')).toBeTruthy();
+      expect(dialog.queryByText('ABCD-EFGH')).toBeNull();
+      expect(dialog.queryByRole('button', { name: 'copyCodexDeviceCodeShort' })).toBeNull();
+      expect(dialog.queryByRole('link', { name: 'openCodexLoginShort' })).toBeNull();
+      await click(dialog.getByRole('button', { name: 'cancelCodexLogin' }));
+      expect(screen.getByText('codexConnectionCancelled')).toBeTruthy();
+    });
+
+    it('ignores a pending poll response arriving after cancellation', async () => {
+      const dialog = await openLogin();
+      let finish!: (status: typeof pending) => void;
+      codexApiMock.getCodexConnectionStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await poll();
+      expect(codexApiMock.getCodexConnectionStatus).toHaveBeenCalledTimes(2);
+      await click(dialog.getByRole('button', { name: 'cancelCodexLogin' }));
+      expect(screen.getByText('codexConnectionCancelled')).toBeTruthy();
+      await act(async () => finish(pending));
+      expect(screen.getByRole('button', { name: 'connectCodex' })).toBeTruthy();
+      expect(screen.queryByText('codexConnectionStatusConnecting')).toBeNull();
+    });
+
+    it('does not open or display a late login from the previous account', async () => {
+      let finish!: (result: ReturnType<typeof started>) => void;
+      codexApiMock.startCodexDeviceAuth.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const view = await act(async () => render(<SettingsView {...baseProps} isCodexConnectionsEnabled />));
+      await click(screen.getByRole('button', { name: 'connectCodex' }));
+      codexApiMock.getCodexConnectionStatus.mockResolvedValue({ ...pending, clientId: 'client-2', status: 'disconnected' });
+      view.rerender(<SettingsView {...baseProps} clientId="client-2" isCodexConnectionsEnabled />);
+      await act(async () => finish(started()));
+      expect(window.open).not.toHaveBeenCalled();
+      expect(screen.queryByText('codexLoginTitle')).toBeNull();
+      expect(screen.queryAllByText('ABCD-EFGH')).toHaveLength(0);
+    });
   });
 
   it('announces successful settings results once without an explicit live override', async () => {
@@ -301,7 +465,7 @@ describe('SettingsView Codex connection controls', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'connectCodex' }));
     await screen.findByText('codexLoginTitle');
-    fireEvent.click(screen.getAllByRole('button', { name: 'cancelCodexLogin' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'cancelCodexLogin' }));
 
     const result = await screen.findByRole('status');
     expect(result.textContent).toBe('codexConnectionCancelled');
@@ -313,9 +477,10 @@ describe('SettingsView Codex connection controls', () => {
     codexApiMock.startCodexDeviceAuth.mockRejectedValueOnce(new Error('codex failed'));
     render(<SettingsView {...baseProps} isCodexConnectionsEnabled />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'connectCodex' }));
+    const connect = await screen.findByRole('button', { name: 'connectCodex' });
+    await act(async () => { fireEvent.click(connect); });
 
-    const result = await screen.findByRole('alert');
+    const result = screen.getByRole('alert');
     expect(result.textContent).toBe('codex failed');
     expect(result.getAttribute('aria-atomic')).toBe('true');
     expect(result.hasAttribute('aria-live')).toBe(false);
@@ -340,7 +505,7 @@ describe('SettingsView Codex connection controls', () => {
 
     expect(await screen.findByText('ada@example.com')).toBeTruthy();
     expect(document.body.textContent).toContain('Pro');
-    expect(screen.getByText('codexSignedInAs')).toBeTruthy();
+    expect(screen.getByText(/codexSignedInAs/)).toBeTruthy();
   });
 
   it('cancels a pending Codex device auth session', async () => {
@@ -348,7 +513,7 @@ describe('SettingsView Codex connection controls', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'connectCodex' }));
     await screen.findByText('codexLoginTitle');
-    fireEvent.click(screen.getAllByRole('button', { name: 'cancelCodexLogin' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'cancelCodexLogin' }));
 
     await waitFor(() => expect(codexApiMock.cancelCodexDeviceAuth).toHaveBeenCalledWith('client-1', 1));
     expect(await screen.findByText('codexConnectionCancelled')).toBeTruthy();
@@ -373,7 +538,7 @@ describe('SettingsView Codex connection controls', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'connectCodex' }));
     await screen.findByText('codexLoginTitle');
-    fireEvent.click(screen.getAllByRole('button', { name: 'cancelCodexLogin' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'cancelCodexLogin' }));
 
     await waitFor(() => expect(codexApiMock.cancelCodexDeviceAuth).toHaveBeenCalledWith('client-1', 1));
     expect(screen.queryByText('codexConnectionDisconnected')).toBeNull();

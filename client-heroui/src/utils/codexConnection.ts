@@ -53,15 +53,16 @@ const clientHeaders = (clientId: string): Record<string, string> => {
 };
 
 const parseApiError = async (response: Response, fallback: string) => {
+  let message = fallback;
   try {
     const payload = await response.json();
     if (typeof payload?.error === 'string') {
-      return payload.error;
+      message = payload.error;
     }
   } catch {
     // Ignore non-JSON error bodies.
   }
-  return fallback;
+  return Object.assign(new Error(message), { status: response.status });
 };
 
 export const getCodexConnectionStatus = async (clientId: string): Promise<CodexConnectionStatus> => {
@@ -70,7 +71,7 @@ export const getCodexConnectionStatus = async (clientId: string): Promise<CodexC
     headers: clientHeaders(clientId),
   });
   if (!response.ok) {
-    throw new Error(await parseApiError(response, 'Failed to load Codex connection status'));
+    throw await parseApiError(response, 'Failed to load Codex connection status');
   }
   return response.json() as Promise<CodexConnectionStatus>;
 };
@@ -85,7 +86,7 @@ export const startCodexDeviceAuth = async (clientId: string): Promise<CodexDevic
     body: JSON.stringify({ clientId }),
   });
   if (!response.ok) {
-    throw new Error(await parseApiError(response, 'Failed to start Codex login'));
+    throw await parseApiError(response, 'Failed to start Codex login');
   }
   return response.json() as Promise<CodexDeviceAuthStartResult>;
 };
@@ -103,7 +104,7 @@ export const cancelCodexDeviceAuth = async (
     body: JSON.stringify({ clientId, authVersion }),
   });
   if (!response.ok) {
-    throw new Error(await parseApiError(response, 'Failed to cancel Codex login'));
+    throw await parseApiError(response, 'Failed to cancel Codex login');
   }
   return response.json() as Promise<CodexDeviceAuthCancelResult>;
 };
@@ -118,7 +119,7 @@ export const disconnectCodexConnection = async (clientId: string): Promise<Codex
     body: JSON.stringify({ clientId }),
   });
   if (!response.ok) {
-    throw new Error(await parseApiError(response, 'Failed to disconnect Codex'));
+    throw await parseApiError(response, 'Failed to disconnect Codex');
   }
   return response.json() as Promise<CodexConnectionStatus>;
 };

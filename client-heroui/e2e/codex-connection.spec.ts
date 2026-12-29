@@ -34,10 +34,16 @@ test('connects, cancels, completes, and disconnects Codex through the settings U
   await expect(page.getByText('Codex', { exact: true })).toBeVisible();
   await expect(page.getByText('Not connected').first()).toBeVisible();
 
+  await page.setViewportSize({ width: 320, height: 640 });
   await startCodexLogin(page);
-  await expect(page.getByText('ABCD-EFGH').first()).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Connect Codex' });
+  await expect(page.getByText('ABCD-EFGH')).toHaveCount(1);
+  await expect(dialog.getByText('ABCD-EFGH')).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole('button', { name: 'Copy code' })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole('link', { name: 'Open login' })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.locator('details')).not.toHaveAttribute('open', '');
   await expect(page.getByText('Connecting').first()).toBeVisible();
-  const cancelButton = page.getByRole('button', { name: 'Cancel login' }).first();
+  const cancelButton = dialog.getByRole('button', { name: 'Cancel login' });
   await expect(cancelButton).toBeVisible();
   const [cancelResponse] = await Promise.all([
     page.waitForResponse(response =>
