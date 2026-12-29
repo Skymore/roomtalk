@@ -2533,7 +2533,7 @@ export class PostgresStore implements DurableRoomStore {
     });
   }
 
-  async controlPersonalAgentTask(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<Room>{
+  async controlPersonalAgentTask(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<{room:Room;interruptTurnId?:string}>{
     return this.transaction(async client=>{
       const row = await this.lockPersonalAgentRoom(client, clientId, roomId);
       if (!row) throw new PersonalAgentTaskControlError('Task not found');
@@ -2549,7 +2549,7 @@ export class PostgresStore implements DurableRoomStore {
       if(action==='cancel' && status==='complete')throw new PersonalAgentTaskControlError('This task is already complete');
       if(action==='retry' && status!=='error')throw new PersonalAgentTaskControlError('Only failed tasks can be retried');
       if(action==='resume' && status!=='paused')throw new PersonalAgentTaskControlError('Only paused tasks can be resumed');
-      if(action==='pause' && !work.canPause)return mapRoom(row);
+      if(action==='pause' && !work.canPause)return {room:{...mapRoom(row),personalAgentTaskStatus:status}};
       if(action==='retry' && actions.length)throw new PersonalAgentTaskControlError('Check the reviewed action before retrying; its outcome may be uncertain. Start a new task when reconciled.');
       const reviewedError = action === 'resume' && turnStatus === 'error' && actions.length && dedicated;
       const control=action==='pause'?'paused':action==='cancel'?'cancelled':reviewedError?'error':null;
@@ -2569,7 +2569,11 @@ export class PostgresStore implements DurableRoomStore {
       }
       const room = mapRoom(updated.rows[0]);
       room.personalAgentTaskStatus = control || (enqueue ? 'queued' : taskStatus);
-      return room;
+      // Another window can resume the task before the post-commit interrupt arrives.
+      if ((action === 'pause' || action === 'cancel') && turnStatus === 'running' && turnId) {
+        return {room,interruptTurnId:turnId};
+      }
+      return {room};
     });
   }
 

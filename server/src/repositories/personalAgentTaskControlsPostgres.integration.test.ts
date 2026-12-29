@@ -6,7 +6,7 @@ import {PostgresStore} from './postgresStore';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
 import {PersonalAgentTaskService} from '../services/personalAgentTasks';
 import {savePersonalAgentGoal} from '../services/personalAgentGoals';
-import {CompositeRoomStore, type RealtimeRoomStore} from './store';
+import {CompositeRoomStore, type RealtimeRoomStore, type RoomMessageCacheStore} from './store';
 import { isolatedPostgresTestUrl } from '../testUtils/isolatedPostgresTestUrl';
 
 const url = isolatedPostgresTestUrl();
@@ -193,7 +193,7 @@ test('source task controls persist pauses, preserve queued input, fence executio
     assert.equal((await service.detail(owner,room.id)).room.personalAgentTaskStatus,'cancelled');
     assert.equal((await store.readPersonalGoogleRecords(owner,'action','review'))[0].data.status,'denied');
     await assert.rejects(service.control(owner,room.id,{action:'resume'}),/Only paused/);
-    assert.equal(await store.claimNextCodeAgentQueuedMessage(room.id),null);assert.ok(wakes>=2);assert.ok(interrupts>=3);
+    assert.equal(await store.claimNextCodeAgentQueuedMessage(room.id),null);assert.ok(wakes>=2);assert.equal(interrupts,0);
   }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}
 });
 test('resume waits for the durable result of a turn running on another app', {skip:!url}, async t => {
@@ -208,6 +208,10 @@ test('resume waits for the durable result of a turn running on another app', {sk
     });
     async function running(goalId?: string) {
       const {room:{id:roomId}} = await scheduler.delegate(owner, {kind:'plan', prompt:'Original plan', goalId, input:{}});
+      return start(roomId);
+    }
+
+    async function start(roomId: string) {
       const claimed = await store.claimNextCodeAgentQueuedMessage(roomId);
       assert.ok(claimed);
       const now = new Date().toISOString(), turnId = randomUUID(), ownerId = 'remote-worker';
@@ -255,6 +259,53 @@ test('resume waits for the durable result of a turn running on another app', {sk
       const task = await running(goalId);
       const goal = async () => (await store.readPersonalAgentGoals(owner)).find(item => item.id === goalId)!;
       return {...task,goal,goalId};
+    }
+
+    function controlApp(interrupts: string[][], cache?: RoomMessageCacheStore) {
+      const app = new CompositeRoomStore(new PostgresStore(pool, logger as any), {} as RealtimeRoomStore, cache);
+      return new PersonalAgentTaskService(app, {
+        create:(user,id,content)=>scheduler.createQueuedMessage(user,id,content),
+        wake:async()=>{}, interrupt:async(...args)=>{interrupts.push(args);},
+      });
+    }
+
+    await t.test('a queued pause delayed after commit cannot interrupt a resumed turn', async () => {
+      const {room} = await scheduler.delegate(owner, {kind:'plan', prompt:'Resume elsewhere', input:{}});
+      const interrupts: string[][] = [];
+      let entered!: () => void, release!: () => void;
+      const waiting = new Promise<void>(resolve => { entered = resolve; });
+      const barrier = new Promise<void>(resolve => { release = resolve; });
+      const a = controlApp(interrupts, {
+        readCachedRoomMessages:async()=>null, writeRoomMessagesCache:async()=>{},
+        invalidateAllRoomMessagesCaches:async()=>{},
+        invalidateRoomMessagesCache:async()=>{ entered(); await barrier; },
+      });
+      const b = controlApp(interrupts);
+      const delayed = a.control(owner,room.id,{action:'pause'});
+      let repeated, task;
+      try {
+        await Promise.race([waiting, delayed.then(()=>assert.fail('Expected cache invalidation'))]);
+        repeated = await b.control(owner,room.id,{action:'pause'});
+        await b.control(owner,room.id,{action:'resume'});
+        task = await start(room.id);
+      } finally {
+        release();
+      }
+      const first = await delayed;
+      assert.deepEqual({first:first.room.personalAgentTaskStatus, repeated:repeated.room.personalAgentTaskStatus, interrupts},
+        {first:'paused', repeated:'paused', interrupts:[]});
+      await task.finish('complete');
+    });
+
+    for (const action of ['pause','cancel']) {
+      await t.test(action + ' targets only the running turn', async () => {
+        const task = await running();
+        const interrupts: string[][] = [];
+        const result = await controlApp(interrupts).control(owner,task.roomId,{action});
+        assert.deepEqual(Object.keys(result),['room']);
+        assert.deepEqual(interrupts,[[task.roomId,owner,task.turnId]]);
+        await task.finish('cancelled');
+      });
     }
 
     await t.test('an early resume stays paused and two later resumes enqueue only one continuation', async () => {

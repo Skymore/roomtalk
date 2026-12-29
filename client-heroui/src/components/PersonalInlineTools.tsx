@@ -36,7 +36,7 @@ const threadSchema=z.object({messages:z.array(mailSchema),truncated:z.boolean(),
 const mailSearchSchema=z.object({matches:z.array(z.object({id:z.string()})),truncated:z.boolean()});
 const searchSchema=z.object({results:z.array(z.object({url:z.url({protocol:/^https?$/}),title:z.string().nullish()})),warnings:z.array(z.string()),truncated:z.boolean()});
 const ErrorNotice=({error}:{error:string})=><p role="alert" className="text-sm text-danger-700 [overflow-wrap:anywhere] dark:text-danger-300">{error}</p>;
-const actionClass='flex min-h-11 max-w-full items-center gap-2 rounded-lg text-start text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary disabled:opacity-50';
+const actionClass='flex min-h-11 max-w-full items-center gap-2 rounded-lg text-start text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-secondary disabled:opacity-50';
 const statusClass='flex items-center gap-2 text-sm text-default-600 [overflow-wrap:anywhere]';
 
 // OpenMuse mail-tool-card.tsx, adapted from React Native to DOM with the same states and actions.

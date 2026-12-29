@@ -12,7 +12,7 @@ export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task'
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
 const metadata = ({ clientId: _owner, continuationPending: _pending, ...request }: PersonalAgentRoundInput) => request;
 export class PersonalAgentTaskService {
-  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
+  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string,turnId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
   private async room(clientId:string,roomId:string){
     const room=await this.store.getRoomById(roomId);
     if(!room || room.creatorId!==clientId || room.personalAgentOwnerId!==clientId)throw new PersonalAgentTaskError('Task not found',404);
@@ -122,10 +122,11 @@ export class PersonalAgentTaskService {
     }
     if(!this.continuation)throw new PersonalAgentTaskError('Task control is unavailable',503);
     const message=this.continuation.create(clientId,roomId,action==='retry'?'Retry this task using the saved task input and progress.':'Resume this task using the saved task input and progress.');
-    let room:Room;
-    try{room=await this.store.controlPersonalAgentTask!(clientId,roomId,action,message);}catch(error){if(error instanceof PersonalAgentTaskControlError)throw new PersonalAgentTaskError(error.message,409);throw error;}
-    if(action==='pause' || action==='cancel')await this.continuation.interrupt?.(roomId,clientId);
-    else if(room.personalAgentTaskControl!=='error')await this.continuation.wake(room);
+    let result;
+    try{result=await this.store.controlPersonalAgentTask!(clientId,roomId,action,message);}catch(error){if(error instanceof PersonalAgentTaskControlError)throw new PersonalAgentTaskError(error.message,409);throw error;}
+    const {room,interruptTurnId}=result;
+    if(interruptTurnId)await this.continuation.interrupt?.(roomId,clientId,interruptTurnId);
+    if((action==='resume' || action==='retry') && room.personalAgentTaskControl!=='error')await this.continuation.wake(room);
     return {room};
   }
   async request(source:{clientId:string;roomId:string;turnId:string},input:Record<string,unknown>){

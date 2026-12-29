@@ -891,7 +891,7 @@ export interface DurableRoomStore {
   startPersonalAgentTask?(task:import('../types').PersonalAgentTask,room:Room,message:Message):Promise<Room>;
   readReadyPersonalAgentRounds?(): Promise<PersonalAgentRound[]>;
   continuePersonalAgentRound?(round: PersonalAgentRound, message: Message): Promise<PersonalAgentRoundResult>;
-  controlPersonalAgentTask?(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<Room>;
+  controlPersonalAgentTask?(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<{room:Room;interruptTurnId?:string}>;
   readPersonalAgentTask?(clientId:string,roomId:string):Promise<import('../types').PersonalAgentTask|null>;
   startPersonalAgentGoalRun?(input: {
     clientId: string;
@@ -1338,10 +1338,10 @@ export class CompositeRoomStore implements RoomStore {
     return outcome;
   }
   async controlPersonalAgentTask(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message){
-    const room=await this.durableStore.controlPersonalAgentTask!(clientId,roomId,action,continuation);
+    const result=await this.durableStore.controlPersonalAgentTask!(clientId,roomId,action,continuation);
     await this.invalidateRoomMessagesCache(roomId);
     this.signalPersonalAgentChange(clientId);
-    return room;
+    return result;
   }
   readPersonalAgentTask(clientId:string,roomId:string){return this.durableStore.readPersonalAgentTask!(clientId,roomId);}
   startPersonalAgentGoalRun(input: { clientId: string; goalId: string; room: Room; message: Message; nextRunAt?: string; expectedNextRunAt?: string }) {

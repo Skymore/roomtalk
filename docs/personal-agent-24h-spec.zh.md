@@ -627,3 +627,9 @@
 - 把应用[生成的分享链接](../client-heroui/src/utils/roomState.ts)粘贴到加入框，[房间查询](../server/src/socket/roomHandlers.ts)收到整条网址，输入消失，也没出现密码框。手机与桌面支持编号和当前站点生成的链接，核对[来源](https://developer.mozilla.org/en-US/docs/Web/API/URL/origin)和[房间参数](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams/get)。不打开任意网址，不从其他站点取编号。保持现有分享确认、密码验证、创建者直达与服务端权限。
 - 输错编号后保留内容以便[纠正](https://www.w3.org/WAI/WCAG22/Understanding/error-identification.html)。用户改过的输入不能被上一次请求清空。[输入法选字](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/isComposing)回车不提交。核查触控与键盘、权限拒绝、延迟、无剪贴板、同源分享链接和错误输入。测试只用隔离房间和模拟剪贴板，不对外分享。
 - 首轮手机实测先输不存在的编号，再粘贴外站链接，页面底部和输入框下各有一条不同的错误。按[表单反馈约定](https://www.w3.org/WAI/tutorials/forms/notifications/)把查询错误放回触发它的输入框，修改或重试后撤下旧提示。独立的自动加入和其他房间错误保留原路径。
+
+### PA-38 回归 · 两个窗口控制同一任务
+
+- 暂停已经提交，窗口 A 等待缓存刷新，窗口 B 再次暂停却收到空状态。B 恢复并启动新回合后，A 迟到的中断又命中了新回合。[行锁在事务结束时释放](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)。按目标暂停已有的做法，在事务内确定状态和当时正在执行的回合。重复暂停返回实际状态，不更改任务。排队和等待审批的任务没有运行中的回合，无需发送中断。运行中暂停或取消只中断对应回合，HTTP 仍只返回房间。
+- 用隔离库在两次暂停之间阻塞缓存刷新，恢复并启动，释放第一次请求，核对新回合不受影响。另测运行中的暂停和取消确实命中目标，并保留异端接管、等待回执与重试的限制。
+- PA-07 复验中，记忆按钮的键盘焦点在对话左侧被裁掉一边。按[轮廓偏移说明](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/outline-offset)把焦点画在可见区域。用同一组五语数据检查 320、390 和 1280 像素下的焦点、整行高度和键盘打开第 51 条记忆。

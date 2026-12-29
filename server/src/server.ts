@@ -932,7 +932,7 @@ const personalAgentTracking = personalAgentBrowser ? new PersonalAgentTrackingSe
 
 const personalAgentComputer=new PersonalAgentComputerService(new ComputerService(new PersonalComputerStore(store),personalComputerConfig(),mediaObjectStorage),new PersonalAgentFileService(store,mediaObjectStorage,codeAgentLogger));
 
-const personalAgentTasks=new PersonalAgentTaskService(store,{create:(clientId,roomId,content)=>personalAgentScheduler.createQueuedMessage(clientId,roomId,content),wake:room=>personalAgentScheduler.wakeTask(room),onNotification:notice=>personalAgentNotifications.deliver(notice),interrupt:(roomId,clientId)=>codeAgentSessionService.interruptTurn(roomId,clientId),delegate:(clientId,input)=>personalAgentScheduler.delegate(clientId,input),google:personalAgentGoogle,tracking:personalAgentTracking});
+const personalAgentTasks=new PersonalAgentTaskService(store,{create:(clientId,roomId,content)=>personalAgentScheduler.createQueuedMessage(clientId,roomId,content),wake:room=>personalAgentScheduler.wakeTask(room),onNotification:notice=>personalAgentNotifications.deliver(notice),interrupt:(roomId,clientId,turnId)=>codeAgentSessionService.interruptTurn(roomId,clientId,undefined,turnId),delegate:(clientId,input)=>personalAgentScheduler.delegate(clientId,input),google:personalAgentGoogle,tracking:personalAgentTracking});
 
 const personalAgentGoalExecution: PersonalAgentGoalExecution = {
   startGoal: goal => personalAgentScheduler.startGoal(goal),
