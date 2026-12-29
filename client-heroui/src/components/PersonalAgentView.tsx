@@ -18,7 +18,7 @@ import { PersonalAgentChats } from './PersonalAgentChats';
 import { Button, Checkbox, Input, Spinner, Textarea } from '@heroui/react';
 import { ArrowLeft, Check, LayoutList, Lightbulb, Menu, MessageCircle, Monitor, Search, Shapes, SquareCheck, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { getCodexConnectionStatus, type CodexConnectionStatus } from '../utils/codexConnection';
+import { getCodexConnectionStatus, type CodexConnectionState } from '../utils/codexConnection';
 import { pickNewerRoom, sortRoomsByLastActivityDesc } from '../utils/roomState';
 import {
   getPersonalAgent, updatePersonalAgentProfile,answerPersonalAgentTaskInput,
@@ -86,13 +86,16 @@ function ProfileDetails({profile,children}: {profile: PersonalAgentProfile; chil
 export const PersonalAgentView: React.FC<PersonalAgentViewProps> = props =>
   <AgentAccount key={props.clientId} {...props} />;
 
+const denied = (error: unknown) => error instanceof Error && 'status' in error &&
+  (error.status === 401 || error.status === 403);
+
 const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   conversation, selectedRoomId, conversationSelection, clientId, roomUpdates, onRoomSelect, onMainRoomSelect, onOpenConnections, onBack, showSuccess, showError,
 }) => {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = React.useState<PersonalAgentSnapshot | null>(null);
   const [profileDraft, setProfileDraft] = React.useState<PersonalAgentProfile | null>(null);
-  const [connection, setConnection] = React.useState<CodexConnectionStatus | null>(null);
+  const [connection, setConnection] = React.useState<CodexConnectionState>('checking');
   const [isLoading, setIsLoading] = React.useState(true);
   const [requiresSignIn, setRequiresSignIn] = React.useState(false);
   const [isBusy, setIsBusy] = React.useState(false);
@@ -125,22 +128,56 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   },[tab]);
   React.useEffect(()=>{if(conversationSelection)setTab('chats');},[conversationSelection]);
 
+  // A slow connection check must not hold up the next task or profile update.
+  const connectionRead = React.useRef<{again:boolean} | null>(null);
+  const refreshConnection = React.useCallback(async () => {
+    if (connectionRead.current) {
+      connectionRead.current.again = true;
+      return;
+    }
+    const request = {again:false};
+    connectionRead.current = request;
+    do {
+      request.again = false;
+      let next: CodexConnectionState;
+      try {
+        next = (await getCodexConnectionStatus(clientId)).status;
+      } catch (error) {
+        next = denied(error) ? 'denied' : 'unavailable';
+      }
+      if (connectionRead.current !== request) return;
+      if (localStorage.getItem('clientId') !== clientId) break;
+      setConnection(next);
+    } while (request.again && !document.hidden);
+    connectionRead.current = null;
+  }, [clientId]);
+
   const refreshVersion = React.useRef(0);
+  const accessVersion = React.useRef(0);
   const denyAccess = React.useCallback(()=>{
     refreshVersion.current += 1;
+    accessVersion.current += 1;
+    connectionRead.current = null;
+    setConnection('checking');
+    setIsLoading(false);
     setRequiresSignIn(true);
     setSnapshot(null);
+    profileDirty.current = false;
+    setProfileDraft(null);
+    setEditingProfile(false);
+    setIsBusy(false);
+    setInitialMail(undefined);
+    setTaskId(undefined);
+    setComputerOpen(false);
+    setDelegateOpen(false);
+    setThreadsOpen(false);
   },[]);
   const ideas = usePersonalAgentIdeas(clientId,showError,denyAccess,tab==='ideas');
   const {receive:receiveIdeas,clear:clearIdeas} = ideas;
   const refresh = React.useCallback(async () => {
     const version = ++refreshVersion.current;
     const isCurrent = () => version === refreshVersion.current;
-    // The conversation is usable before account status and badges arrive.
-    const connectionRead = getCodexConnectionStatus(clientId).then(
-      status => { if (isCurrent()) setConnection(status); },
-      () => { if (isCurrent()) setConnection(null); },
-    );
+    void refreshConnection();
     try {
       const agent = await getPersonalAgent(clientId);
       if (!isCurrent()) return;
@@ -150,17 +187,20 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       if (!profileDirty.current) setProfileDraft(agent.profile);
     } catch (error) {
       if (!isCurrent()) return;
-      const unauthorized = error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403);
-      setRequiresSignIn(unauthorized);
-      if (unauthorized) {setSnapshot(null);clearIdeas();}
-      showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
+      if (denied(error)) {
+        denyAccess();
+        clearIdeas();
+      } else showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
     } finally {
       if (isCurrent()) setIsLoading(false);
-      await connectionRead;
     }
-  }, [clientId, showError, t, receiveIdeas, clearIdeas]);
+  }, [clientId, showError, t, receiveIdeas, clearIdeas, denyAccess, refreshConnection]);
 
-  React.useEffect(()=>{if(tab === 'goals' || tab === 'activity')void refresh();},[tab,refresh]);
+  const previousTab = React.useRef(tab);
+  React.useEffect(() => {
+    if (previousTab.current !== tab && (tab === 'goals' || tab === 'activity')) void refresh();
+    previousTab.current = tab;
+  }, [tab, refresh]);
 
   React.useEffect(() => {
     void refresh();
@@ -168,6 +208,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
     const unsubscribe = subscribePersonalAgentUpdates(clientId, refresh);
     return () => {
       refreshVersion.current += 1;
+      connectionRead.current = null;
       window.clearInterval(interval);
       unsubscribe();
     };
@@ -190,19 +231,29 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
     : activeTask ? activeTask.personalAgentTaskPlan?.find(step=>step.status==='in_progress')?.step || t('personalAgentThinking')
     : rooms.some(room=>room.personalAgentTaskStatus==='queued' && room.personalAgentTaskKind) ? t('personalSourcePickingUp') : undefined;
 
-  const isConnected = connection?.status === 'connected';
+  const isConnected = connection === 'connected';
+  const connectionAction = () => {
+    if (connection === 'unavailable') {
+      setConnection('checking');
+      void refreshConnection();
+    } else if (connection !== 'checking') onOpenConnections();
+  };
 
   const editProfile = (changes: Partial<PersonalAgentProfile>) => {
     profileDirty.current = true;
     setProfileDraft(previous => previous ? { ...previous, ...changes } : previous);
   };
 
-  if (isLoading) return <div className="flex h-full w-full items-center justify-center"><Spinner label={t('personalAgentLoading')} color="secondary" /></div>;
+  if (isLoading && !requiresSignIn) return <div className="flex h-full w-full items-center justify-center"><Spinner label={t('personalAgentLoading')} color="secondary" /></div>;
   if (!snapshot || !profileDraft) return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-4 p-6">
-      <p className={mutedClass}>{t('personalAgentLoadFailed')}</p>
-      {requiresSignIn && <><p className={`max-w-md text-center text-sm ${mutedClass}`}>{t('personalAgentSignInHint')}</p><Button color="secondary" onPress={onOpenConnections}>{t('settings')}</Button></>}
-      <Button onPress={() => { setIsLoading(true); void refresh(); }}>{t('retry')}</Button>
+      <p role="alert" className={`max-w-md text-center text-sm ${mutedClass}`}>{t(requiresSignIn ? 'personalAgentSignInHint' : 'personalAgentLoadFailed')}</p>
+      <div className="flex flex-wrap justify-center gap-2 [&_button]:min-h-11 [&_button]:rounded-lg">
+        {requiresSignIn && <Button color="secondary" onPress={onOpenConnections}>{t('settings')}</Button>}
+        <Button variant="light" aria-disabled={isLoading} aria-busy={isLoading}
+          startContent={isLoading ? <Spinner size="sm" /> : undefined}
+          onPress={() => { if (!isLoading) {setIsLoading(true);void refresh();} }}>{t('retry')}</Button>
+      </div>
     </div>
   );
 
@@ -210,10 +261,11 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const saveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
     if (isBusy || profileConflict) return;
+    const access = accessVersion.current;
     setIsBusy(true);
     try {
       const {profile} = await updatePersonalAgentProfile(clientId, profileDraft, profileDraft.updatedAt);
-      if (localStorage.getItem('clientId') !== clientId) return;
+      if (access !== accessVersion.current || localStorage.getItem('clientId') !== clientId) return;
       refreshVersion.current += 1;
       profileDirty.current = false;
       setSnapshot(previous => previous ? {...previous,profile} : previous);
@@ -221,11 +273,14 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       setEditingProfile(false);
       showSuccess(t('personalAgentProfileSaved'));
     } catch (error) {
-      if (localStorage.getItem('clientId') !== clientId) return;
-      if (error instanceof Error && 'status' in error && error.status === 409) await refresh();
+      if (access !== accessVersion.current || localStorage.getItem('clientId') !== clientId) return;
+      if (denied(error)) {
+        denyAccess();
+        clearIdeas();
+      } else if (error instanceof Error && 'status' in error && error.status === 409) await refresh();
       else showError(error instanceof Error ? error.message : t('personalAgentUpdateFailed'));
     } finally {
-      setIsBusy(false);
+      if (access === accessVersion.current) setIsBusy(false);
     }
   };
   const memoryLibrary = <PersonalAgentMemory clientId={clientId} rooms={rooms} memoryId={memoryId}
@@ -274,11 +329,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         {tab === 'apps' && <section className="space-y-5">
           <Input variant="bordered" aria-label={t('personalAgentSearchApps')} placeholder={t('personalAgentSearchApps')}
             startContent={<Search className="shrink-0 text-default-500" size={17} aria-hidden="true"/>} value={appSearch} onValueChange={setAppSearch}/>
-          {!isConnected && !appSearch.trim() && <div className="flex items-center justify-between gap-3">
-            <p className="min-w-0 text-sm text-default-600">{t('personalAgentConnectionHint')}</p>
-            <Button size="sm" variant="flat" className="min-h-10 rounded-lg" onPress={onOpenConnections}>{t('personalAgentConnectAccount')}</Button>
-          </div>}
-          <PersonalAgentConnections clientId={clientId} query={appSearch} onOpen={setTab} computerAvailable={isConnected} onComputer={()=>{if(!isConnected){onOpenConnections();return;}setComputerTab(undefined);setComputerOpen(true);}} showError={showError} />
+          <PersonalAgentConnections clientId={clientId} query={appSearch} onOpen={setTab} computerStatus={connection}
+            onComputer={() => {
+              if (!isConnected) return connectionAction();
+              setComputerTab(undefined);
+              setComputerOpen(true);
+            }} showError={showError} />
         </section>}
 
 
@@ -348,7 +404,8 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         <PersonalAgentChats clientId={clientId} rooms={rooms} mainRoom={mainRoom} selectedRoomId={selectedRoomId} isOpen={threadsOpen} onClose={()=>setThreadsOpen(false)} onRoomSelect={onRoomSelect}
           onRoomUpdated={room=>setSnapshot(previous=>previous?{...previous,rooms:previous.rooms.some(item=>item.id===room.id)?previous.rooms.map(item=>item.id===room.id?room:item):[...previous.rooms,room]}:previous)}
           onNavigate={setTab} onDelegate={()=>setDelegateOpen(true)} onComputer={()=>{setComputerTab(undefined);setComputerOpen(true);}} onRefresh={()=>void refresh()} onBack={onBack} showSuccess={showSuccess} showError={showError}/>
-        <PersonalAgentComputer clientId={clientId} mainRoomId={selectedRoomId || snapshot.profile.mainRoomId} available={isConnected} initialTab={computerTab} isOpen={computerOpen} onClose={()=>setComputerOpen(false)} onFiles={file=>{setFileId(file?.id);setTab('files');}}/>
+        <PersonalAgentComputer clientId={clientId} mainRoomId={selectedRoomId || snapshot.profile.mainRoomId} connection={connection} onConnectionAction={connectionAction}
+          initialTab={computerTab} isOpen={computerOpen} onClose={()=>setComputerOpen(false)} onFiles={file=>{setFileId(file?.id);setTab('files');}}/>
         <PersonalAgentDelegate clientId={clientId} isOpen={delegateOpen} onClose={()=>setDelegateOpen(false)} onTask={room=>{setSnapshot(previous=>previous?{...previous,rooms:[...previous.rooms,room]}:previous);setTaskId(room.id);}}/>
         {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} isOpen onClose={()=>{setTaskId(undefined);void refresh();}} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}
         <nav className="shrink-0 border-t border-divider py-1" aria-label={t('personalAgentSections')}>

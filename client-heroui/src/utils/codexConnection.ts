@@ -1,6 +1,7 @@
 import { apiPath } from './apiBase';
 
 export type CodexConnectionStatusValue = 'pending' | 'connected' | 'reauth_required' | 'disconnected';
+export type CodexConnectionState = CodexConnectionStatusValue | 'checking' | 'unavailable' | 'denied';
 
 export interface CodexConnectionStatus {
   clientId: string;

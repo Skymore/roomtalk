@@ -173,7 +173,7 @@ test('shows account sign-in guidance to guests', async ({ page, context }) => {
   await seedClient(context, uniqueName('personal-guest'));
   await openRoomsPage(page);
   await page.getByRole('button', { name: 'Personal Agent', exact: true }).first().click();
-  await expect(page.getByText('Sign in to your RoomTalk account in Settings to create a private personal agent.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Sign in to your RoomTalk account to use your personal agent.', { exact: true })).toBeVisible();
 });
 
 test('tracks a real page, deduplicates updates, pauses and preserves read/preferences across reload', async ({ page, context, request }) => {
@@ -1241,6 +1241,44 @@ test('shows a side chat title once while work is starting on mobile',async({page
   }
   // A refresh triggered by the last focus can still be in route.fetch().
   await page.unrouteAll({behavior:'wait'});
+});
+
+test('rechecks the agent computer without leaving Apps when Codex is slow or unavailable',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const headers=await signInToPersonalAgent(page);
+  const clientId=headers['X-Client-Id'];
+  let release!:()=>void;
+  const first=new Promise<void>(resolve=>{release=resolve;});
+  let checks=0;
+  await page.route('**/api/codex/connection',async route=>{
+    if(++checks===1){
+      await first;
+      await route.fulfill({status:503,json:{error:'Status unavailable'}});
+    } else {
+      await route.fulfill({json:{clientId,status:'connected',provider:'codex',authVersion:1,locked:false}});
+    }
+  });
+  await page.goto('/?personal=1&tab=activity');
+  const agent=page.getByTestId('personal-agent-view');
+  const computer=agent.getByRole('button',{name:/^Agent computer/});
+  try {
+    await agent.getByRole('button',{name:'Apps',exact:true}).click();
+    await expect(computer).toBeDisabled();
+    await expect(computer).toContainText('Codex');
+    expect(checks).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(agent.getByText('OpenBot',{exact:true})).toBeVisible();
+  await expect(agent.getByText('Disabled',{exact:true})).toBeVisible();
+  await expect(agent.getByRole('button',{name:/OpenBot/})).toHaveCount(0);
+  await expect(computer).toContainText('Retry');
+  await computer.press('Enter');
+  await expect(computer).toHaveAccessibleName('Agent computer');
+  await expect(computer).toBeFocused();
+  expect(checks).toBe(2);
+  await computer.press('Enter');
+  await expect(page.getByRole('dialog').getByRole('heading',{name:'Agent computer'})).toBeVisible();
 });
 
 test('keeps one app entry, searches all tools and opens connected apps directly on mobile',async({page,context})=>{

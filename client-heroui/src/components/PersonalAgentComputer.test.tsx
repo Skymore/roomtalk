@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalAgentBrowserSessionCard, PersonalAgentComputer } from './PersonalAgentComputer';
 import { DesktopToolCard } from './personalComputer/DesktopToolCard';
+import type { CodexConnectionState } from '../utils/codexConnection';
 
 const api = vi.hoisted(()=>({readComputer:vi.fn(),changeComputer:vi.fn(),preview:vi.fn(),
   sessions:vi.fn().mockResolvedValue({sessions:[]}),files:vi.fn().mockResolvedValue({files:[]})}));
@@ -17,12 +18,12 @@ afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();});
 
 it('distinguishes account access from a browser session or running computer', async ()=>{
   api.readComputer.mockResolvedValue({enabled:true,status:'stopped',provider:'docker',network:'disabled',commands:[]});
-  const sheet=(available:boolean)=><PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen available={available} onClose={vi.fn()} onFiles={vi.fn()}/>;
-  const view=render(sheet(false));
+  const sheet=(connection:CodexConnectionState)=><PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen connection={connection} onConnectionAction={vi.fn()} onClose={vi.fn()} onFiles={vi.fn()}/>;
+  const view=render(sheet('disconnected'));
   await screen.findByText('personalComputerBrowserOfflineHint');
   fireEvent.change(screen.getByLabelText('personalComputerWebsiteAddress'),{target:{value:'https://example.org'}});
   expect(screen.getByRole('button',{name:'personalComputerOpenBrowser'})).toHaveProperty('disabled',true);
-  view.rerender(sheet(true));
+  view.rerender(sheet('connected'));
   expect(screen.queryByText('personalComputerBrowserConnected')).toBeNull();
   expect(screen.getByText('personalComputerBrowserSessionsHint')).toBeTruthy();
   fireEvent.click(screen.getByRole('tab',{name:'personalComputerTab_Terminal'}));
@@ -40,10 +41,80 @@ describe('personal computer',()=>{
   const button=(name:string)=>screen.getByRole('button',{name});
   const onOpen=vi.fn();
   const select=(tab:string)=>fireEvent.click(screen.getByRole('tab',{name:'personalComputerTab_'+tab}));
-  const sheet=(isOpen=true)=><PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen={isOpen} available onClose={vi.fn()} onFiles={onOpen}/>;
+  const sheet=(isOpen=true)=><PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen={isOpen} connection="connected" onConnectionAction={vi.fn()} onClose={vi.fn()} onFiles={onOpen}/>;
+
+  it('keeps sessions and the address draft while checking Codex and blocks all new browser submissions until connected',async()=>{
+    const action=vi.fn();
+    const show=(connection:CodexConnectionState)=><PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen
+      connection={connection} onConnectionAction={action} onClose={vi.fn()} onFiles={onOpen}/>;
+    api.sessions.mockResolvedValueOnce({sessions:[session]}).mockRejectedValueOnce(new Error('Browser unavailable'));
+    const view=render(show('checking'));
+    await screen.findByText(session.title);
+    const input=screen.getByLabelText('personalComputerWebsiteAddress');
+    const url='https://example.org/trips';
+    fireEvent.change(input,{target:{value:url}});
+    const open=button('personalComputerOpenBrowser');
+    for(const [state,message,control] of [
+      ['checking','personalCodexChecking',null],
+      ['pending','codexConnectionStatusConnecting','settings'],
+      ['unavailable','personalCodexUnavailable','retry'],
+      ['denied','personalCodexAccessLost','settings'],
+      ['reauth_required','personalComputerBrowserOfflineHint','settings'],
+      ['disconnected','personalComputerBrowserOfflineHint','settings'],
+    ] as const){
+      view.rerender(show(state));
+      expect(screen.getByText(message)).toBeTruthy();
+      if(message!=='personalComputerBrowserOfflineHint')expect(screen.queryByText('personalComputerBrowserOfflineHint')).toBeNull();
+      expect(button('personalBrowserTakeControl')).toHaveProperty('disabled',false);
+      expect(open).toHaveProperty('disabled',true);
+      fireEvent.submit(open.closest('form')!);
+      expect(api.sessions).toHaveBeenCalledOnce();
+      if(control)fireEvent.click(button(control));
+      else expect(screen.queryByRole('button',{name:'settings'})).toBeNull();
+      expect(action).toHaveBeenCalledTimes(control?1:0);
+      action.mockClear();
+    }
+    view.rerender(show('connected'));
+    expect(input).toHaveProperty('value',url);
+    expect(open).toHaveProperty('disabled',false);
+    fireEvent.click(open);
+    await screen.findByText('Browser unavailable');
+    expect(api.sessions).toHaveBeenLastCalledWith('owner','/browsers','POST',{url});
+  });
+
+  it('distinguishes retrying the Codex check from retrying the session list',async()=>{
+    const action=vi.fn();
+    api.sessions.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({sessions:[session]});
+    render(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen connection="unavailable" onConnectionAction={action} onClose={vi.fn()} onFiles={onOpen}/>);
+    const retry=(description:string)=>screen.getByRole('button',{name:'retry',description});
+    await screen.findByText('personalComputerSessionsLoadFailed');
+    fireEvent.click(retry('personalCodexUnavailable'));
+    expect(action).toHaveBeenCalledOnce();
+    expect(api.sessions).toHaveBeenCalledOnce();
+    fireEvent.click(retry('personalComputerSessionsLoadFailed'));
+    await screen.findByText(session.title);
+    expect(retry('personalCodexUnavailable')).toBeTruthy();
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it('returns focus to the address on retry and leaves it alone when the check finishes',async()=>{
+    const action=vi.fn();
+    const view=render(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen connection="unavailable"
+      onConnectionAction={action} onClose={vi.fn()} onFiles={onOpen}/>);
+    const retry=await screen.findByRole('button',{name:'retry'});
+    retry.focus();
+    fireEvent.click(retry);
+    view.rerender(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen connection="checking"
+      onConnectionAction={action} onClose={vi.fn()} onFiles={onOpen}/>);
+    expect(document.activeElement).toBe(screen.getByLabelText('personalComputerWebsiteAddress'));
+    const files=screen.getByRole('tab',{name:'personalComputerTab_Files'});
+    files.focus();
+    view.rerender(sheet());
+    expect(document.activeElement).toBe(files);
+  });
 
   it('opens the desktop shortcut without requesting a hidden list',async()=>{
-    render(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen initialTab="Desktop" available onClose={vi.fn()} onFiles={onOpen}/>);
+    render(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen initialTab="Desktop" connection="connected" onConnectionAction={vi.fn()} onClose={vi.fn()} onFiles={onOpen}/>);
     await screen.findByRole('tab',{name:'personalComputerTab_Terminal',selected:true});
     expect(api.sessions).not.toHaveBeenCalled();
     expect(api.files).not.toHaveBeenCalled();
@@ -112,7 +183,7 @@ describe('personal computer',()=>{
       .mockReturnValueOnce(new Promise(resolve=>{finish=()=>resolve(page);}))
       .mockRejectedValueOnce(Object.assign(new Error('Denied'),{status:403}));
     api.files.mockResolvedValueOnce({files:[{id:'file',name:'Travel.pdf'}]});
-    render(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen available onClose={vi.fn()} onFiles={vi.fn()}/>);
+    render(<PersonalAgentComputer clientId="owner" mainRoomId="main" isOpen connection="connected" onConnectionAction={vi.fn()} onClose={vi.fn()} onFiles={vi.fn()}/>);
     await screen.findByText(session.title);
     select('Files');
     await screen.findByText('Travel.pdf');

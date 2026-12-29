@@ -9,7 +9,7 @@ const api=vi.hoisted(()=>({personalGoogleRequest:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
 const render=(view:ReactElement)=>renderView(view,{wrapper:({children})=><HeroUIProvider disableAnimation>{children}</HeroUIProvider>});
-const props=()=>({clientId:'owner',query:'',onOpen:vi.fn(),computerAvailable:true,onComputer:vi.fn(),showError:vi.fn()});
+const props=()=>({clientId:'owner',query:'',onOpen:vi.fn(),computerStatus:'connected' as const,onComputer:vi.fn(),showError:vi.fn()});
 const google={configured:true,connected:true,account:'owner@example.com',connectionId:'grant-1'};
 describe('personal app navigation',()=>{
   beforeEach(()=>{localStorage.setItem('clientId','owner');vi.clearAllMocks();api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>Promise.resolve(path==='/google'?google:{state:'disabled'}));});
@@ -81,6 +81,38 @@ describe('personal app navigation',()=>{
     view.rerender(<PersonalAgentConnections {...callbacks} query="no-such-app"/>);
     expect(screen.getByText('personalAppsNoApps')).toBeTruthy();expect(screen.queryByText('personalAgentTools')).toBeNull();
   });
+  it('shows the computer state and action in search without waiting for Google',()=>{
+    api.personalGoogleRequest.mockReturnValue(new Promise(()=>{}));
+    const callbacks={...props(),query:'codex'};
+    const view=render(<PersonalAgentConnections {...callbacks} computerStatus="checking"/>);
+    const checking=screen.getByRole('button',{name:'personalComputerTitle personalCodexChecking'});
+    expect(checking).toHaveProperty('disabled',true);
+    fireEvent.click(checking);
+    expect(callbacks.onComputer).not.toHaveBeenCalled();
+    for (const [state,label] of [
+      ['unavailable','personalCodexUnavailable retry'],['denied','personalCodexAccessLost settings'],
+      ['pending','codexConnectionStatusConnecting'],['disconnected','personalAgentConnectCodex'],
+      ['reauth_required','personalAgentConnectCodex'],['connected',''],
+    ] as const) {
+      view.rerender(<PersonalAgentConnections {...callbacks} computerStatus={state}/>);
+      fireEvent.click(screen.getByRole('button',{name:`personalComputerTitle ${label}`.trim()}));
+      expect(callbacks.onComputer).toHaveBeenCalledTimes(1);
+      callbacks.onComputer.mockClear();
+    }
+  });
+  it.each([false,true])('returns keyboard focus to the reconnected computer unless focus moved (%s)',async moved=>{
+    const callbacks=props();
+    const view=render(<PersonalAgentConnections {...callbacks} computerStatus="unavailable"/>);
+    await screen.findByRole('button',{name:'personalGoogleGmail'});
+    const retry=screen.getByRole('button',{name:/retry/});
+    retry.focus();
+    fireEvent.click(retry);
+    view.rerender(<PersonalAgentConnections {...callbacks} computerStatus="checking"/>);
+    const files=screen.getByRole('button',{name:'personalAgentFiles'});
+    if (moved) files.focus();
+    view.rerender(<PersonalAgentConnections {...callbacks} computerStatus="connected"/>);
+    expect(document.activeElement).toBe(moved?files:screen.getByRole('button',{name:'personalComputerTitle'}));
+  });
   it('refreshes app status when returning from authorization',async()=>{
     api.personalGoogleRequest.mockResolvedValue({configured:true,connected:false});
     render(<PersonalAgentConnections {...props()}/>);
@@ -91,6 +123,15 @@ describe('personal app navigation',()=>{
     expect(screen.getByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'})).toBeTruthy();
   });
 
+  it('shows the disabled OpenBot probe as a searchable status without a setup action',async()=>{
+    api.personalGoogleRequest.mockImplementation((_client:string,path:string)=>Promise.resolve(path==='/openbot'?{state:'disabled'}:google));
+    render(<PersonalAgentConnections {...props()} query="openbot"/>);
+    expect(await screen.findByText('personalOpenBot')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:/OpenBot/})).toBeNull();
+    expect(screen.getByText('personalOpenBotDisabled')).toBeTruthy();
+    expect(screen.queryByText('personalAppsNoApps')).toBeNull();
+    expect(screen.queryByText('personalGoogleAvailable')).toBeNull();
+  });
   const manage=async()=>{
     render(<PersonalAgentConnections {...props()}/>);
     fireEvent.click(await screen.findByRole('button',{name:'personalAgentManageConnection: personalGoogleGmail'}));
@@ -98,6 +139,53 @@ describe('personal app navigation',()=>{
   };
   const failure=(status:number,code?:string)=>Object.assign(new Error('Request failed'),{status,code});
   const off={configured:true,connected:false,canSend:false,canEditCalendar:false};
+  it.each([
+    ['refresh',401],['personalGoogleReconnect',403],['personalGoogleDisconnect',401],
+  ] as const)('retires the grant after %s loses access and retries only the read',async(action,code)=>{
+    api.personalGoogleRequest.mockResolvedValue({...google,canSend:true,canEditCalendar:true});
+    const dialog=await manage();
+    let release!:(value:typeof google)=>void;
+    api.personalGoogleRequest.mockReturnValueOnce(new Promise(done=>{release=done;})).mockRejectedValueOnce(failure(code));
+    fireEvent(window,new Event('focus'));
+    await act(async()=>{fireEvent.click(dialog.getByRole('button',{name:action}));});
+    await act(async()=>release(google));
+    expect(dialog.queryByText(google.account)).toBeNull();
+    expect(dialog.queryByText('personalGoogleCanSend')).toBeNull();
+    expect(dialog.queryByRole('button',{name:/personalGoogle/})).toBeNull();
+    expect(dialog.getByRole('alert').textContent).toBe('personalGoogleAccessLost');
+    const before=api.personalGoogleRequest.mock.calls.length;
+    api.personalGoogleRequest.mockResolvedValueOnce({...google,account:'new@example.com',connectionId:'grant-2'});
+    fireEvent.click(dialog.getByRole('button',{name:'refresh'}));
+    await dialog.findByText('new@example.com');
+    expect(api.personalGoogleRequest.mock.calls.slice(before)).toEqual([['owner','/google']]);
+  });
+  it('ignores an authorization URL returned after a background read denied access',async()=>{
+    const open=vi.spyOn(window,'open').mockReturnValue(null);
+    try {
+      const dialog=await manage();
+      let finish!:(value:{url:string})=>void;
+      api.personalGoogleRequest.mockReturnValueOnce(new Promise(done=>{finish=done;})).mockRejectedValueOnce(failure(403));
+      fireEvent.click(dialog.getByRole('button',{name:'personalGoogleReconnect'}));
+      fireEvent(window,new Event('focus'));
+      await dialog.findByRole('alert');
+      expect(dialog.getByRole('button',{name:'refresh'})).toHaveProperty('disabled',false);
+      await act(async()=>finish({url:'https://example.test/stale'}));
+      expect(open).not.toHaveBeenCalled();
+      expect(dialog.queryByText(google.account)).toBeNull();
+      fireEvent.keyDown(document.activeElement!,{key:'Escape',code:'Escape'});
+      await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+      expect(screen.queryByRole('button',{name:/personalGoogle(Gmail|Calendar)/})).toBeNull();
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole('button',{name:'refresh'})));
+    } finally {open.mockRestore();}
+  });
+  it('keeps the last grant visible on a temporary read failure',async()=>{
+    const dialog=await manage();
+    api.personalGoogleRequest.mockRejectedValueOnce(failure(503));
+    fireEvent.click(dialog.getByRole('button',{name:'refresh'}));
+    await dialog.findByRole('alert');
+    expect(dialog.getByText(google.account)).toBeTruthy();
+    expect(dialog.getByRole('button',{name:'personalGoogleDisconnect'})).toHaveProperty('disabled',true);
+  });
   it('marks only the requested permission change as pending',async()=>{
     const dialog=await manage();
     const write=dialog.getByRole('button',{name:'personalGoogleWrite'});

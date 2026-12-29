@@ -40,7 +40,9 @@ vi.mock('@heroui/react', async () => {
     DropdownTrigger: ({ children }: any) => <div>{children}</div>,
     DropdownMenu: ({ children }: any) => <div>{children}</div>,
     DropdownItem: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button>,
-    Modal: ({ children, isOpen, onClose }: Record<string, any>) => isOpen ? <div role="dialog" onKeyDown={event=>{if(event.key==='Escape')onClose?.();}}>{children}</div> : null,
+    Modal: forwardRef<HTMLDivElement, Record<string, any>>(function Modal({ children, isOpen, onClose }, ref) {
+      return isOpen ? <div ref={ref} role="dialog" onKeyDown={event=>{if(event.key==='Escape')onClose?.();}}>{children}</div> : null;
+    }),
     ModalContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     ModalHeader: ({ children }: { children: React.ReactNode }) => <h3>{children}</h3>,
     ModalBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -131,6 +133,42 @@ describe('PersonalAgentView', () => {
       expect(screen.getByLabelText('Composer')).toBe(editor);
       expect((editor as HTMLTextAreaElement).value).toBe('Unsent');
     } finally {hidden.mockRestore();vi.useRealTimers();}
+  });
+
+  it('reads the activity deep link once and refreshes again on later visits', async () => {
+    const original = window.location.href;
+    window.history.replaceState(null, '', '/?personal=1&tab=activity');
+    api.personalGoogleRequest.mockResolvedValue({actions:[],activity:[]});
+    try {
+      render(<PersonalAgentView {...props()}/>);
+      await screen.findByText('personalTaskActivityEmpty');
+      expect(api.getPersonalAgent).toHaveBeenCalledTimes(1);
+      expect(api.getCodexConnectionStatus).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button',{name:'personalAgentGoals'}));
+      await waitFor(()=>expect(api.getPersonalAgent).toHaveBeenCalledTimes(2));
+      fireEvent.click(screen.getByRole('button',{name:'personalAgentActivity'}));
+      await waitFor(()=>expect(api.getPersonalAgent).toHaveBeenCalledTimes(3));
+    } finally {
+      window.history.replaceState(null, '', original);
+    }
+  });
+
+  it('refreshes task status on a socket hint while the wake-up Codex read is pending', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async()=>{render(<PersonalAgentView {...props()} selectedRoomId="main-1"/>);});
+      api.getCodexConnectionStatus.mockReturnValueOnce(new Promise(()=>{}));
+      await act(async()=>{fireEvent.focus(window);});
+      expect(api.getCodexConnectionStatus).toHaveBeenCalledTimes(2);
+      api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[{...snapshot.rooms[0],personalAgentTaskStatus:'waiting_input'}]});
+      signalPersonalAgentUpdate('client-1');
+      await act(async()=>{await vi.advanceTimersByTimeAsync(300);});
+      expect(api.getPersonalAgent).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole('button',{name:'personalSourceNeedsInput'})).toBeTruthy();
+      expect(api.getCodexConnectionStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   const openMemorySettings = () => {
@@ -408,19 +446,36 @@ describe('PersonalAgentView', () => {
     expect(screen.getByTestId('source-task-detail').textContent).toBe(started.acceptedRoomId);
   });
 
-  it('opens the private main chat and provides the connection action when disconnected', async () => {
-    api.getCodexConnectionStatus.mockResolvedValue({status:'disconnected'});
+  it.each([
+    ['disconnected','personalAgentConnectCodex'],
+    ['reauth_required','personalAgentConnectCodex'],
+    ['pending','codexConnectionStatusConnecting'],
+  ])('opens the private main chat and offers settings on the computer row for %s', async (status,label) => {
+    api.getCodexConnectionStatus.mockResolvedValue({status});
     const callbacks = props();
     render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('Muse');
     await waitFor(()=>expect(callbacks.onRoomSelect).toHaveBeenCalledWith(snapshot.rooms[0]));
-    expect(callbacks.onRoomSelect).toHaveBeenCalledWith(snapshot.rooms[0]);
     fireEvent.click(screen.getByRole('button',{name:'personalAgentApps'}));
-    fireEvent.click(screen.getByRole('button',{name:'personalAgentConnectAccount'}));
-    expect(callbacks.onOpenConnections).toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('button',{name:'personalComputerTitle personalGoogleConnect'}));
-    expect(callbacks.onOpenConnections).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('personalAgentConnectAccount')).toBeNull();
+    expect(screen.queryByText('personalAgentConnectionHint')).toBeNull();
+    fireEvent.click(await screen.findByRole('button',{name:'personalComputerTitle '+label}));
+    expect(callbacks.onOpenConnections).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps the computer in the app while checking an already connected account', async () => {
+    let finish!: (value: {status:string}) => void;
+    api.getCodexConnectionStatus.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    const callbacks=props();
+    render(<PersonalAgentView {...callbacks}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalAgentApps'}));
+    fireEvent.click(await screen.findByText('personalCodexChecking'));
+    expect(callbacks.onOpenConnections).not.toHaveBeenCalled();
+    expect(screen.queryByText('personalAgentConnectCodex')).toBeNull();
+    await act(async()=>finish({status:'connected'}));
+    expect(screen.getByRole('button',{name:'personalComputerTitle'})).toBeTruthy();
+    expect(screen.queryByText('personalCodexChecking')).toBeNull();
   });
 
   it('fills an existing default chat title when the conversation menu opens', async () => {
@@ -781,6 +836,80 @@ describe('PersonalAgentView', () => {
     expect(within(screen.getByTestId('personal-agent-profile-summary')).getByText(profile.memory)).toBeTruthy();
   });
 
+  it.each([401,403])('discards private edits on save %i and recovers only fresh data after a failed retry', async status => {
+    const callbacks=props();
+    render(<PersonalAgentView {...callbacks}/>);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    fireEvent.change(screen.getByLabelText('personalAgentAboutYou'),{target:{value:'Private draft'}});
+    let finish!: (value: PersonalAgentSnapshot) => void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    await act(async()=>{fireEvent.focus(window);});
+    api.updatePersonalAgentProfile.mockRejectedValueOnce(Object.assign(new Error('denied'),{status}));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'save'}));});
+    expect(screen.getByText('personalAgentSignInHint')).toBeTruthy();
+    await act(async()=>finish(snapshot));
+    expect(screen.queryByText('Muse')).toBeNull();
+    expect(screen.queryByDisplayValue('Private draft')).toBeNull();
+    api.getPersonalAgent.mockRejectedValueOnce(Object.assign(new Error('offline'),{status:503}));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'retry'}));});
+    expect(screen.getByText('personalAgentSignInHint')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'settings'})).toBeTruthy();
+    api.getPersonalAgent.mockResolvedValue({...snapshot,profile:{...snapshot.profile,name:'Willow',memory:'Fresh preferences'}});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'retry'}));});
+    expect(screen.queryByText('personalAgentSignInHint')).toBeNull();
+    expect(screen.queryByDisplayValue('Private draft')).toBeNull();
+    openMemorySettings();
+    expect(screen.getByDisplayValue('Fresh preferences')).toBeTruthy();
+    expect(screen.getByDisplayValue('Willow')).toBeTruthy();
+    expect(api.updatePersonalAgentProfile).toHaveBeenCalledTimes(1);
+    expect(callbacks.showSuccess).not.toHaveBeenCalled();
+  });
+
+  it('retains a profile draft through a temporary save failure and a background read', async () => {
+    const callbacks=props();
+    api.updatePersonalAgentProfile.mockRejectedValueOnce(Object.assign(new Error('offline'),{status:503}));
+    render(<PersonalAgentView {...callbacks}/>);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    fireEvent.change(screen.getByLabelText('personalAgentAboutYou'),{target:{value:'Unsent preferences'}});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'save'}));});
+    expect(callbacks.showError).toHaveBeenCalledWith('offline');
+    await act(async()=>{fireEvent.focus(window);});
+    expect(screen.getByDisplayValue('Unsent preferences')).toBeTruthy();
+    expect(screen.queryByText('personalAgentSignInHint')).toBeNull();
+    expect(api.updatePersonalAgentProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a late save and Codex status from before access was revoked', async () => {
+    const callbacks=props();
+    render(<PersonalAgentView {...callbacks}/>);
+    await screen.findByText('Muse');
+    openMemorySettings();
+    let finishSave!: (result: unknown) => void;
+    let finishConnection!: (result: unknown) => void;
+    api.updatePersonalAgentProfile.mockReturnValueOnce(new Promise(resolve=>{finishSave=resolve;}));
+    fireEvent.change(screen.getByLabelText('personalAgentName'),{target:{value:'Private edit'}});
+    fireEvent.click(screen.getByRole('button',{name:'save'}));
+    api.getPersonalAgent.mockRejectedValueOnce(Object.assign(new Error('denied'),{status:401}));
+    api.getCodexConnectionStatus.mockReturnValueOnce(new Promise(resolve=>{finishConnection=resolve;}));
+    await act(async()=>{fireEvent.focus(window);});
+    expect(screen.getByText('personalAgentSignInHint')).toBeTruthy();
+    api.getCodexConnectionStatus.mockResolvedValue({status:'disconnected'});
+    api.getPersonalAgent.mockResolvedValue({...snapshot,profile:{...snapshot.profile,name:'Restored'}});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'retry'}));});
+    await act(async()=>{
+      finishSave({profile:{...snapshot.profile,name:'Private edit'}});
+      finishConnection({status:'connected'});
+    });
+    expect(callbacks.showSuccess).not.toHaveBeenCalled();
+    expect(screen.queryByText('Private edit')).toBeNull();
+    expect(screen.queryByDisplayValue('Private edit')).toBeNull();
+    expect(screen.getByRole('button',{name:'personalSourceOpenActivity'}).textContent).toContain('Restored');
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentApps'}));
+    expect(await screen.findByText('personalAgentConnectCodex')).toBeTruthy();
+  });
+
   it('opens an exact memory, returns to the same chat and clears the target on exit', async () => {
     const callbacks = props();
     const entry = {id:'saved-note', clientId:'client-1', kind:'fact', title:'Home', content:'Saved fact', sourceRoomId:'main-1', source:'Source', createdAt:snapshot.profile.createdAt, updatedAt:snapshot.profile.updatedAt};
@@ -879,10 +1008,28 @@ describe('PersonalAgentView', () => {
     render(<PersonalAgentView {...props()} />);
     await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button',{name:'personalAgentApps'}));
-    await screen.findByText('personalAgentConnectAccount');
+    await screen.findByText('personalCodexUnavailable');
+    expect(screen.queryByText('personalAgentConnectCodex')).toBeNull();
+    expect(screen.queryByRole('button',{name:'personalComputerTitle'})).toBeNull();
     expect(screen.queryByText('personalAgentReadyToHelp')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentGoals' }));
     expect(screen.queryByRole('button',{name:'personalAgentRunNow'})).toBeNull();
+  });
+
+  it('retries a failed connection refresh in place without sending a connected user to settings', async () => {
+    const callbacks=props();
+    render(<PersonalAgentView {...callbacks}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'personalAgentApps'}));
+    await screen.findByRole('button',{name:'personalComputerTitle'});
+    api.getCodexConnectionStatus.mockRejectedValueOnce(Object.assign(new Error('unavailable'),{status:503}));
+    await act(async()=>{fireEvent.focus(window);});
+    expect(screen.getByText('personalCodexUnavailable')).toBeTruthy();
+    expect(screen.queryByText('personalAgentConnectCodex')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:/retry/}));
+    expect(await screen.findByRole('button',{name:'personalComputerTitle'})).toBeTruthy();
+    expect(screen.queryByText('personalCodexUnavailable')).toBeNull();
+    expect(api.getCodexConnectionStatus).toHaveBeenCalledTimes(3);
+    expect(callbacks.onOpenConnections).not.toHaveBeenCalled();
   });
 
   it('refreshes clean memory from the agent after a background update', async () => {
@@ -900,6 +1047,12 @@ describe('PersonalAgentView', () => {
     const callbacks = props();
     render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('personalAgentSignInHint');
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(()=>{}));
+    const retry=screen.getByRole('button',{name:'retry'});
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(api.getPersonalAgent).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert').textContent).toBe('personalAgentSignInHint');
     fireEvent.click(screen.getByRole('button',{name:'settings'}));
     expect(callbacks.onOpenConnections).toHaveBeenCalled();
   });

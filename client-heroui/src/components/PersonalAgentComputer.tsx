@@ -3,19 +3,24 @@ import {Button,Input,Modal,ModalBody,ModalContent,ModalHeader} from '@heroui/rea
 import {ChevronDown,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {requestPersonalAgent,readPersonalBrowserPreview,readPersonalAgentFiles,type PersonalAgentFile,type PersonalBrowserFrame} from '../utils/personalAgent';
+import type {CodexConnectionState} from '../utils/codexConnection';
 import type {ComputerSnapshot} from '../utils/personalComputer';
 import {PersonalAgentBrowserControl} from './PersonalAgentBrowser';
 import {ComputerDraftProvider,useComputerDraft} from './personalComputer/drafts';
 import {LinuxWorkspace} from './personalComputer/Workspace';
 
 type DocumentPage = {files: PersonalAgentFile[]; total: number};
+type ComputerProps = {
+  clientId:string; mainRoomId:string; connection:CodexConnectionState; onConnectionAction:()=>void;
+  initialTab?:'Desktop'; isOpen:boolean; onClose:()=>void; onFiles:(file?:PersonalAgentFile)=>void;
+};
 
 // OpenMuse ComputerSheet. Native sheets use the existing web modal; all tabs and
 // workspace controls follow its source. MIT notice is in personalComputer/drafts.tsx.
-export function PersonalAgentComputer(props:{clientId:string;mainRoomId:string;available:boolean;initialTab?:'Desktop';isOpen:boolean;onClose:()=>void;onFiles:(file?:PersonalAgentFile)=>void}){
+export function PersonalAgentComputer(props:ComputerProps){
   return <ComputerDraftProvider key={props.clientId}><ComputerSheet {...props}/></ComputerDraftProvider>;
 }
-function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{clientId:string;mainRoomId:string;available:boolean;initialTab?:'Desktop';isOpen:boolean;onClose:()=>void;onFiles:(file?:PersonalAgentFile)=>void}){
+function ComputerSheet({clientId,connection,onConnectionAction,initialTab,isOpen,onClose,onFiles}:ComputerProps){
   const {t}=useTranslation();const [tab,setTab]=useComputerDraft('tab');
   const [opened,setOpened]=React.useState(false);
   React.useEffect(()=>{
@@ -25,6 +30,7 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   const [desktop,setDesktop]=React.useState<boolean>();
   const [busy,setBusy]=React.useState(false);
   const [url,setUrl]=React.useState('');
+  const address=React.useRef<HTMLInputElement>(null);
   const [browser,setBrowser]=React.useState<{roomId:string;url?:string}>();
   const onSnapshot=React.useCallback((value:ComputerSnapshot)=>{if(value.status!=='error')setDesktop(value.provider==='e2b-desktop' && value.status==='running');},[]);
   const selected=!opened && initialTab ? initialTab : tab;
@@ -109,8 +115,9 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
     return()=>clearInterval(timer);
   },[active,documents,refresh,unavailable]);
 
+  const canOpen=connection==='connected' && !unavailable && Boolean(url.trim());
   const openBrowser=async()=>{
-    if(busy || !url.trim())return;
+    if(busy || !canOpen)return;
     opening.current=true;
     setBusy(true);setOpenError('');
     try{
@@ -138,10 +145,20 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
   }
   const refreshButton = <Button isIconOnly variant="light" className="min-w-11" aria-label={t('refresh')} onPress={()=>void refresh()}><RefreshCw size={16}/></Button>;
   const listStatus=error ? <div className="flex flex-wrap items-center gap-2">
-    <p role="alert" className="text-sm text-danger">{error}</p>
-    {retryable && <Button size="sm" variant="light" onPress={()=>void refresh()}>{t('retry')}</Button>}
+    <p id={id+'-error'} role="alert" className="text-sm text-danger">{error}</p>
+    {retryable && <Button size="sm" variant="light" aria-describedby={id+'-error'} onPress={()=>void refresh()}>{t('retry')}</Button>}
   </div> : loading ?
     <p role="status" className="text-sm text-default-600">{t('personalAgentLoading')}</p> : null;
+  const connectionFailed=connection==='denied' || connection==='unavailable';
+  const hint={
+    connected:'personalComputerBrowserSessionsHint',
+    checking:'personalCodexChecking',
+    pending:'codexConnectionStatusConnecting',
+    unavailable:'personalCodexUnavailable',
+    denied:'personalCodexAccessLost',
+    disconnected:'personalComputerBrowserOfflineHint',
+    reauth_required:'personalComputerBrowserOfflineHint',
+  }[connection];
   return <>
     <Modal isOpen={isOpen && !browser} onClose={onClose} size="4xl" scrollBehavior="inside"
       classNames={{base:'max-h-[90dvh] bg-content1',closeButton:'flex size-11 items-center justify-center rounded-lg'}}>
@@ -173,11 +190,24 @@ function ComputerSheet({clientId,available,initialTab,isOpen,onClose,onFiles}:{c
             </div>
             {shown==='Browser'?<>
               <form className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();void openBrowser();}}>
-                <Input className="min-w-0 basis-full sm:basis-48 sm:flex-1" variant="bordered" labelPlacement="outside" label={t('personalComputerWebsiteAddress')} value={url} onValueChange={setUrl} placeholder="https://example.com" autoCapitalize="none" type="url"/>
-                <Button type="submit" color="secondary" isLoading={busy} isDisabled={!available || !url.trim()}>{t('personalComputerOpenBrowser')}</Button>
+                <Input ref={address} className="min-w-0 basis-full sm:basis-48 sm:flex-1" variant="bordered" labelPlacement="outside" label={t('personalComputerWebsiteAddress')} value={url} onValueChange={setUrl} placeholder="https://example.com" autoCapitalize="none" type="url"/>
+                <Button type="submit" color="secondary" isLoading={busy} isDisabled={!canOpen}>{t('personalComputerOpenBrowser')}</Button>
                 {!retryable && refreshButton}
               </form>
-              <p className="my-3 text-xs text-default-600">{t(available?'personalComputerBrowserSessionsHint':'personalComputerBrowserOfflineHint')}</p>
+              <div className="my-2 flex flex-wrap items-center gap-x-2">
+                <p id={id+'-connection'} role={connectionFailed?'alert':'status'} className="min-w-0 flex-1 basis-32 text-sm text-default-600">
+                  {connection==='pending' && <>{t('codexConnection')} · </>}<span>{t(hint)}</span>
+                </p>
+                {connection!=='connected' && connection!=='checking' &&
+                  <Button size="sm" variant="light" aria-describedby={id+'-connection'} onPress={event=>{
+                    if(connection==='unavailable' && (event.pointerType==='keyboard' || event.pointerType==='virtual')){
+                      address.current?.focus({preventScroll:true});
+                    }
+                    onConnectionAction();
+                  }}>
+                    {t(connection==='unavailable'?'retry':'settings')}
+                  </Button>}
+              </div>
               {listStatus}
               {[...sessions].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(session=><PersonalAgentBrowserSessionCard key={session.id} clientId={clientId} session={session} onOpen={()=>setBrowser({roomId:session.roomId})}/>)}
             </>:null}
