@@ -553,6 +553,66 @@ const signInToPersonalAgent = async (page: Page) => {
   return accountHeaders(clientId,(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!);
 };
 
+test('keeps a second-page idea draft on wake and preserves it for copying after a remote decision', async ({page,request})=>{
+  const headers=await signInToPersonalAgent(page);
+  const base=serverURL+'/api/personal-agent';
+  const title='Weekend trains';
+  const goal=await request.post(base+'/goals',{headers,data:{
+    title,prompt:'Check the Kyoto timetable.',schedule:'manual',time:'09:00',timezone:'UTC',
+  }});
+  expect(goal.status()).toBe(201);
+  const snapshot=await (await request.get(base,{headers})).json();
+  const [idea]=snapshot.ideas;
+  expect(idea.source.title).toBe(title);
+
+  // Seed old dismissed entries ahead of the real suggestion. Decisions and
+  // foreground refreshes still go through the server.
+  const requireServer=createRequire(new URL('../../server/package.json',import.meta.url));
+  const {createPostgresPool}=requireServer('./dist/src/repositories/postgresPool.js');
+  const pool=createPostgresPool(process.env.E2E_DATABASE_URL!,{debug(){},info(){},warn(){},error(){}});
+  try{
+    await pool.query(`INSERT INTO personal_agent_ideas
+      (id,client_id,title,reason,prompt,source_kind,source_id,source_recorded_at,source,status,created_at)
+      SELECT id||'-'||n,client_id,'Earlier idea',reason,prompt,source_kind,source_id||'-'||n,source_recorded_at,
+        source,'dismissed',created_at + n * interval '1 millisecond'
+      FROM personal_agent_ideas, generate_series(1,50) n WHERE id=$1 AND client_id=$2`,[idea.id,headers['X-Client-Id']]);
+  } finally {await pool.end();}
+
+  await page.setViewportSize({width:320,height:568});
+  await page.reload();
+  await page.getByRole('button',{name:'Ideas',exact:true}).click();
+  const more=page.getByRole('button',{name:'Load more',exact:true});
+  await expect(more).toHaveCount(0);
+  await expect(page.getByText('No new ideas',{exact:true})).toHaveCount(0);
+  const row=page.getByTestId('personal-idea-card');
+  await row.getByRole('button',{name:/Weekend trains/}).press('Enter');
+  expect((await row.innerText()).split(title)).toHaveLength(2);
+  const edit=row.getByRole('button',{name:'Edit',exact:true});
+  await edit.press('Enter');
+  const editor=row.getByLabel('What should the agent do?',{exact:true});
+  await expect(editor).toBeFocused();
+  const draft='Saturday morning departures only.';
+  await editor.fill(draft);
+  const readTail=page.waitForResponse(r=>r.url().includes('/ideas?status=all&limit=50&offset=50'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  expect((await (await readTail).json()).ideas[0].id).toBe(idea.id);
+  const find=page.getByRole('button',{name:'Find ideas',exact:true});
+  await expect(find).toBeEnabled();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(draft);
+  await expect(more).toHaveCount(0);
+
+  const other=await request.patch(base+'/ideas/'+idea.id,{headers,data:{action:'dismiss',expectedUpdatedAt:idea.updatedAt}});
+  expect(other.ok()).toBe(true);
+  await find.click();
+  const local=page.getByLabel('Your draft',{exact:true});
+  await expect(local).toHaveValue(draft);
+  await expect(local).not.toBeEditable();
+  await expect(row).toHaveCount(0);
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await expect(local).toHaveCount(0);
+});
+
 test('keeps the loaded memory window in sync when another device deletes, edits, adds or merges notes', async ({page,request}) => {
   test.setTimeout(60000);
   const headers = await signInToPersonalAgent(page);
@@ -1133,6 +1193,8 @@ test('shows a side chat title once while work is starting on mobile',async({page
     expect(layout.menuBottom).toBeLessThanOrEqual(height);
     await page.screenshot({path:`/tmp/roomtalk-composer-${height}-fixed-mobile.png`,fullPage:true});
   }
+  // A refresh triggered by the last focus can still be in route.fetch().
+  await page.unrouteAll({behavior:'wait'});
 });
 
 test('keeps one app entry, searches all tools and opens connected apps directly on mobile',async({page,context})=>{

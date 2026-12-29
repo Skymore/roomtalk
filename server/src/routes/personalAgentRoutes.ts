@@ -84,7 +84,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
       store.readPersonalAgentRooms!(profile.clientId), store.readPersonalAgentGoals!(profile.clientId),
     ]);
     const ideas = await options.ideas?.refresh(profile.clientId, { rooms, goals, status: 'all' });
-    return res.json({ profile, rooms, goals, ideas: ideas?.ideas || [] });
+    return res.json({ profile, rooms, goals, ideas: ideas?.ideas || [], ideasTotal: ideas?.total ?? 0 });
   }));
 
   const wakeReviewedTasks = async () => {

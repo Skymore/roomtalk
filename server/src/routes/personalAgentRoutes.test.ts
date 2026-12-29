@@ -221,6 +221,18 @@ describe('personal agent API', () => {
     assert.deepEqual(reads, { rooms: 1, goals: 1, mail: 0, tasks: 0 });
   });
 
+  it('returns the full idea count with the first page, including dismissed entries', async () => {
+    const ideas = Array.from({ length: 50 }, (_, index) => ({ id: String(index), status: 'dismissed' }));
+    const { request } = await startServer({ ideas: { refresh: async (clientId: string, options: { status: string }) => {
+      assert.equal(clientId, 'owner');
+      assert.equal(options.status, 'all');
+      return { ideas, total: 52 };
+    } } as any });
+    const snapshot = await (await request('/api/personal-agent?clientId=owner')).json();
+    assert.deepEqual(snapshot.ideas, ideas);
+    assert.equal(snapshot.ideasTotal, 52);
+  });
+
   it('loads the conversation list with oversized mail headers while preserving manual validation', async () => {
     const subject = '📅'.repeat(9000);
     const source = { id: 'mail-id', title: subject, excerpt: 'Can we meet?', recordedAt: now, kind: 'mail' as const };
@@ -331,7 +343,9 @@ describe('personal agent API', () => {
     assert.equal((await request('/api/personal-agent?clientId=guest', 'guest')).status, 401);
     const response = await request('/api/personal-agent?clientId=owner');
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).profile.mainRoomId, privateRoom.id);
+    const snapshot = await response.json();
+    assert.equal(snapshot.profile.mainRoomId, privateRoom.id);
+    assert.equal(snapshot.ideasTotal, 0);
   });
 
   it('persists profile and routine edits, while another user cannot edit or run the goal', async () => {

@@ -25,7 +25,7 @@ vi.mock('@heroui/react', async () => {
   const {forwardRef} = await import('react');
   return {
     Button: forwardRef<HTMLButtonElement, Record<string, any>>(function Button({ children, onPress, isDisabled, type = 'button', ...props }, ref) {
-      return <button ref={ref} type={type} disabled={isDisabled} onClick={onPress} aria-label={props['aria-label']}>{children}</button>;
+      return <button ref={ref} type={type} disabled={isDisabled} onClick={onPress} aria-label={props['aria-label']} aria-describedby={props['aria-describedby']}>{children}</button>;
     }),
     Checkbox: ({ children, isSelected, isDisabled, onValueChange }: Record<string, any>) => <label><input type="checkbox" checked={isSelected} disabled={isDisabled} onChange={event => onValueChange(event.target.checked)} />{children}</label>,
     Chip: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
@@ -33,8 +33,8 @@ vi.mock('@heroui/react', async () => {
     Input: forwardRef<HTMLInputElement, Record<string, any>>(function Input({ label, value, onValueChange, type, ...props }, ref) {
       return <label>{label}<input ref={ref} aria-label={label || props['aria-label']} value={value} type={type} onChange={event => onValueChange(event.target.value)} /></label>;
     }),
-    Textarea: forwardRef<HTMLTextAreaElement, Record<string, any>>(function Textarea({ label, value, onValueChange, maxLength }, ref) {
-      return <label>{label}<textarea ref={ref} aria-label={label} value={value} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>;
+    Textarea: forwardRef<HTMLTextAreaElement, Record<string, any>>(function Textarea({ label, value, onValueChange, maxLength, isReadOnly }, ref) {
+      return <label>{label}<textarea ref={ref} aria-label={label} value={value} readOnly={isReadOnly} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>;
     }),
     Dropdown: ({ children }: any) => <div>{children}</div>,
     DropdownTrigger: ({ children }: any) => <div>{children}</div>,
@@ -51,7 +51,7 @@ vi.mock('@heroui/react', async () => {
 });
 
 const snapshot: PersonalAgentSnapshot = {
-  ideas: [],
+  ideas: [], ideasTotal: 0,
   profile: { clientId: 'client-1', name: 'Muse', avatar: 'sky', instructions: '', memory: '', mainRoomId: 'main-1', createdAt: '2026-10-05T12:00:00Z', updatedAt: '2026-10-05T12:00:00Z' },
   rooms: [{ id: 'main-1', name: 'Main chat', type: 'codeAgent', codeAgentBackend: 'codex-app-server', personalAgentOwnerId: 'client-1', personalAgentThreadKind: 'main', createdAt: '2026-10-05T12:00:00Z', creatorId: 'client-1' }],
   goals: [{ id: 'goal-1', clientId: 'client-1', title: 'Morning brief', prompt: 'Review my plan', schedule: 'daily', time: '09:00', timezone: 'America/Los_Angeles', enabled: true, createdAt: '2026-10-05T12:00:00Z', updatedAt: '2026-10-05T12:00:00Z' }],
@@ -311,7 +311,7 @@ describe('PersonalAgentView', () => {
 
   it('keeps failed edits and only opens a task after acceptance succeeds', async () => {
     const idea = suggestion('one'), callbacks = props();
-    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas: [idea] });
+    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas: [idea], ideasTotal: 1 });
     api.acceptPersonalAgentIdea.mockRejectedValueOnce(new Error('Source changed'));
     render(<PersonalAgentView {...callbacks} />); await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentIdeas' }));
@@ -325,18 +325,21 @@ describe('PersonalAgentView', () => {
     fireEvent.change(screen.getByLabelText('personalIdeaSourceInstructions'), { target: { value: 'My revised task' } });
     fireEvent.click(screen.getByRole('button', { name: 'personalIdeaSourceAccept' }));
     await screen.findByText('Source changed');
+    expect(screen.queryByTestId('source-task-detail')).toBeNull();
     expect(callbacks.onRoomSelect).toHaveBeenLastCalledWith(snapshot.rooms[0]);
     expect((screen.getByLabelText('personalIdeaSourceInstructions') as HTMLTextAreaElement).value).toBe('My revised task');
-    api.acceptPersonalAgentIdea.mockResolvedValue({ idea: { ...idea, status: 'accepted' }, room: snapshot.rooms[0] });
+    const room = { ...snapshot.rooms[0], id: 'accepted-task' };
+    api.acceptPersonalAgentIdea.mockResolvedValueOnce({ idea: { ...idea, prompt:'My revised task', status: 'accepted', acceptedRoomId: room.id }, room });
     fireEvent.click(screen.getByRole('button', { name: 'personalIdeaSourceAccept' }));
-    await waitFor(() => expect(callbacks.onRoomSelect).toHaveBeenCalledWith(snapshot.rooms[0]));
+    expect((await screen.findByTestId('source-task-detail')).textContent).toBe(room.id);
+    expect(callbacks.onRoomSelect).toHaveBeenCalledTimes(1);
     expect(api.acceptPersonalAgentIdea).toHaveBeenLastCalledWith('client-1', idea, 'My revised task');
     expect(screen.queryByTestId('personal-idea-card')).toBeNull();
   });
 
   it('preserves both decisions when different cards resolve concurrently', async () => {
     const one = suggestion('one'), two = suggestion('two');
-    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas: [one, two] });
+    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas: [one, two], ideasTotal: 2 });
     let resolveOne!: (value: unknown) => void, resolveTwo!: (value: unknown) => void;
     api.dismissPersonalAgentIdea.mockImplementation((_client: string, idea: typeof one) => new Promise(resolve => {
       if (idea.id === one.id) resolveOne = resolve; else resolveTwo = resolve;
@@ -352,7 +355,7 @@ describe('PersonalAgentView', () => {
 
   it('loads source-backed suggestions beyond the first page', async () => {
     const first = Array.from({ length: 50 }, (_, index) => suggestion(String(index)));
-    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas: first });
+    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas: first, ideasTotal: 51 });
     api.readPersonalAgentIdeas.mockResolvedValue({ ideas: [suggestion('last')], total: 51 });
     render(<PersonalAgentView {...props()} />); await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentIdeas' }));
@@ -360,6 +363,49 @@ describe('PersonalAgentView', () => {
     await screen.findByText('Suggestion last');
     expect(api.readPersonalAgentIdeas).toHaveBeenCalledWith('client-1', 50);
     expect(screen.queryByRole('button', { name: 'loadMore' })).toBeNull();
+  });
+
+  it('does not offer an empty next page for exactly fifty ideas', async () => {
+    const ideas = Array.from({ length: 50 }, (_, index) => ({ ...suggestion(String(index)), status: 'dismissed' as const }));
+    api.getPersonalAgent.mockResolvedValue({ ...snapshot, ideas, ideasTotal: ideas.length });
+    render(<PersonalAgentView {...props()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'personalAgentIdeas' }));
+    expect(screen.getByText('personalIdeaSourceEmpty')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'loadMore' })).toBeNull();
+    expect(api.readPersonalAgentIdeas).not.toHaveBeenCalled();
+  });
+
+  it('keeps a second-page idea draft, focus and task after a new suggestion arrives on wake', async () => {
+    const first = Array.from({ length: 50 }, (_, index) => ({ ...suggestion(String(index)), status: 'dismissed' as const }));
+    const started = { ...suggestion('started'), status: 'accepted' as const, acceptedRoomId: 'existing-task' };
+    const ideas = [...first, suggestion('editing'), started];
+    api.getPersonalAgent.mockImplementation(async () => ({
+      ...snapshot, ideas: ideas.slice(0, 50), ideasTotal: ideas.length,
+    }));
+    api.readPersonalAgentIdeas.mockImplementation(async (_id: string, offset = 0) => ({
+      ideas: ideas.slice(offset, offset + 50), total: ideas.length,
+    }));
+    render(<PersonalAgentView {...props()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'personalAgentIdeas' }));
+    expect(screen.queryByText('personalIdeaSourceEmpty')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'personalIdeaOpen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }));
+    const editor = screen.getByLabelText('personalIdeaSourceInstructions');
+    fireEvent.change(editor, { target: { value: 'Saturday trains only' } });
+    expect(document.activeElement).toBe(editor);
+
+    ideas.unshift(suggestion('latest'));
+    await act(async () => { fireEvent.focus(window); });
+    await screen.findByText('Suggestion latest');
+    expect(screen.getByDisplayValue('Saturday trains only')).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+    expect(screen.queryByRole('button', { name: 'loadMore' })).toBeNull();
+    expect(api.refreshPersonalAgentIdeas).not.toHaveBeenCalled();
+    expect(api.acceptPersonalAgentIdea).not.toHaveBeenCalled();
+    expect(api.dismissPersonalAgentIdea).not.toHaveBeenCalled();
+    const task = screen.getByRole('button', { name: 'personalIdeaViewTask', description: started.title });
+    fireEvent.click(task);
+    expect(screen.getByTestId('source-task-detail').textContent).toBe(started.acceptedRoomId);
   });
 
   it('opens the private main chat and provides the connection action when disconnected', async () => {

@@ -10,6 +10,7 @@ import { PersonalAgentFiles } from './PersonalAgentFiles';
 import React from 'react';
 import { PersonalAgentTracking } from './PersonalAgentTracking';
 import { PersonalAgentInbox } from './PersonalAgentInbox';
+import { usePersonalAgentIdeas } from '../hooks/usePersonalAgentIdeas';
 import { PersonalAgentIdeas } from './PersonalAgentIdeas';
 import { PersonalAgentMemory } from './PersonalAgentMemory';
 import { PersonalAgentGoals } from './PersonalAgentGoals';
@@ -124,6 +125,13 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   React.useEffect(()=>{if(conversationSelection)setTab('chats');},[conversationSelection]);
 
   const refreshVersion = React.useRef(0);
+  const denyAccess = React.useCallback(()=>{
+    refreshVersion.current += 1;
+    setRequiresSignIn(true);
+    setSnapshot(null);
+  },[]);
+  const ideas = usePersonalAgentIdeas(clientId,showError,denyAccess,tab==='ideas');
+  const {receive:receiveIdeas,clear:clearIdeas} = ideas;
   const refresh = React.useCallback(async () => {
     const version = ++refreshVersion.current;
     const isCurrent = () => version === refreshVersion.current;
@@ -137,18 +145,19 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       if (!isCurrent()) return;
       setRequiresSignIn(false);
       setSnapshot(agent);
+      receiveIdeas(agent.ideas,agent.ideasTotal);
       if (!profileDirty.current) setProfileDraft(agent.profile);
     } catch (error) {
       if (!isCurrent()) return;
-      const unauthorized = error instanceof Error && 'status' in error && error.status === 401;
+      const unauthorized = error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403);
       setRequiresSignIn(unauthorized);
-      if (unauthorized) setSnapshot(null);
+      if (unauthorized) {setSnapshot(null);clearIdeas();}
       showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
     } finally {
       if (isCurrent()) setIsLoading(false);
       await connectionRead;
     }
-  }, [clientId, showError, t]);
+  }, [clientId, showError, t, receiveIdeas, clearIdeas]);
 
   React.useEffect(()=>{if(tab === 'goals' || tab === 'activity')void refresh();},[tab,refresh]);
 
@@ -248,12 +257,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           <PersonalAgentInbox clientId={clientId} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
         </header>
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
-        {tab!=='chats' && <div className="mb-4 flex min-h-11 items-center gap-2">
+        {tab!=='chats' && tab!=='ideas' && <div className="mb-4 flex min-h-11 items-center gap-2">
           {(['files','memory','tracking','mail','calendar'] as AgentTab[]).includes(tab) &&
             <Button isIconOnly variant="light" className="-ml-2 size-11" aria-label={t('personalAgentBackToApps')} onPress={()=>setTab('apps')}>
               <ArrowLeft size={20} aria-hidden="true"/>
             </Button>}
-          <h2 className="text-[23px] font-semibold leading-tight [overflow-wrap:anywhere]">{t(tab==='activity'?'personalAgentActivity':tab==='ideas'?'personalAgentIdeas':tab==='goals'?'personalAgentGoals':tab==='apps'?'personalAgentApps':tab==='mail'?'personalGoogleMail':tab==='calendar'?'personalGoogleCalendar':tab==='files'?'personalAgentFiles':tab==='tracking'?'personalAgentTracking':'personalAgentPersonalityMemory')}</h2>
+          <h2 className="text-[23px] font-semibold leading-tight [overflow-wrap:anywhere]">{t(tab==='activity'?'personalAgentActivity':tab==='goals'?'personalAgentGoals':tab==='apps'?'personalAgentApps':tab==='mail'?'personalGoogleMail':tab==='calendar'?'personalGoogleCalendar':tab==='files'?'personalAgentFiles':tab==='tracking'?'personalAgentTracking':'personalAgentPersonalityMemory')}</h2>
         </div>}
         {conversation && <div key={selectedRoomId} hidden={tab!=='chats'} className="h-full min-h-0">{conversation(()=>setThreadsOpen(true),tab=>{setComputerTab(tab);setComputerOpen(true);},(target,detail)=>{
           setInitialMail(target==='mail' && typeof detail!=='string' ? detail : undefined);
@@ -279,11 +288,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
 
         {tab === 'chats' && <div className="flex min-h-48 items-center justify-center"><Spinner label={t('personalAgentLoading')}/></div>}
 
-        {tab === 'ideas' && <PersonalAgentIdeas key={clientId} clientId={clientId} ideas={snapshot.ideas} rooms={rooms} isConnected={isConnected}
-          onRoomSelect={onRoomSelect} onIdeasChange={ideas => setSnapshot(previous => previous ? { ...previous, ideas } : previous)}
-          onIdeaChange={idea => setSnapshot(previous => previous ? { ...previous, ideas: previous.ideas.map(value => value.id === idea.id ? idea : value) } : previous)}
-          onIdeasAppend={ideas => setSnapshot(previous => previous ? { ...previous, ideas: [...previous.ideas, ...ideas.filter(idea => !previous.ideas.some(value => value.id === idea.id))] } : previous)}
-          showSuccess={showSuccess} showError={showError} />}
+        {tab === 'ideas' && <PersonalAgentIdeas clientId={clientId} list={ideas} />}
 
         {tab === 'goals' && <><PersonalAgentTracking key={`${clientId}:goals`} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} /><PersonalAgentGoals clientId={clientId} goals={snapshot.goals} rooms={rooms} isConnected={isConnected}
           onRoomSelect={onRoomSelect} onGoalsChange={update => setSnapshot(previous => previous ? { ...previous, goals:update(previous.goals) } : previous)}

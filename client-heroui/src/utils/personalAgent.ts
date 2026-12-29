@@ -58,6 +58,7 @@ export interface PersonalAgentSnapshot {
   rooms: Room[];
   goals: PersonalAgentGoal[];
   ideas: PersonalAgentIdea[];
+  ideasTotal: number;
 }
 
 export type PersonalAgentGoalInput = Pick<PersonalAgentGoal, 'title' | 'prompt' | 'schedule' | 'time' | 'timezone' | 'weekday' | 'runAt' | 'milestones' | 'category'>;
