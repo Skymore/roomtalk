@@ -605,7 +605,7 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));
     expect(within(screen.getByRole('dialog')).getAllByText(snapshot.goals[0].title)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentPause' }));
-    await screen.findByText('personalAgentPaused');
+    await within(screen.getByRole('dialog')).findByText('personalAgentPaused');
     expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1', 'goal-1', { enabled: false, completed:false }, snapshot.goals[0].updatedAt);
     fireEvent.click(screen.getByRole('button',{name:'personalGoalPlan'}));
     await screen.findByTestId('source-task-detail');
@@ -672,7 +672,7 @@ describe('PersonalAgentView', () => {
     expect(api.cancelPersonalAgentGoal).toHaveBeenCalledWith('client-1',goal.id,goal.updatedAt);
     api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[saved]});
     await act(async()=>finish({goal:saved,cancellationRequested:true}));
-    await screen.findByText('personalAgentPaused');
+    await within(screen.getByRole('dialog')).findByText('personalAgentPaused');
     expect(callbacks.showSuccess).toHaveBeenCalledWith('personalAgentCancellationRequested');
     expect(api.deletePersonalAgentGoal).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'personalGoalPlan'}));

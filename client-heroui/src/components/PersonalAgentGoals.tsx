@@ -44,8 +44,48 @@ const categories=[
 ];
 const rowClass='flex min-h-11 w-full items-center gap-2 px-1 py-2 text-left text-sm [overflow-wrap:anywhere] hover:bg-content2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-secondary';
 const status=(goal:PersonalAgentGoal)=>goal.completedAt?'personalAgentGoalCompleted':goal.enabled?'personalGoalActive':'personalAgentPaused';
+
+function GoalSchedule({goal,detail=false}:{goal:PersonalAgentGoal;detail?:boolean}) {
+  const {t,i18n}=useTranslation();
+  const {schedule,timezone,time,weekday,enabled,completedAt,nextRunAt}=goal;
+  const once=schedule==='once'?goal.runAt:undefined;
+  const language=i18n.language;
+  const date=(value:string)=>new Date(value).toLocaleString(language,{
+    timeZone:timezone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23',
+  });
+  // January 1, 2023 was a Sunday. The weekday is a calendar choice, not an instant.
+  const day=schedule==='weekly' && weekday!==undefined
+    ? new Date(Date.UTC(2023,0,1+weekday)).toLocaleDateString(language,{weekday:language.startsWith('zh')?'short':'long',timeZone:'UTC'})
+    : undefined;
+  const now=Date.now();
+  const zoneName=timezone==='UTC' ? timezone : new Intl.DateTimeFormat(language,{
+    timeZone:timezone,timeZoneName:'longGeneric',
+  }).formatToParts(new Date(once ?? nextRunAt ?? now))
+    .find(part=>part.type==='timeZoneName')?.value;
+  const next=enabled && !completedAt && nextRunAt && Date.parse(nextRunAt)>now?nextRunAt:undefined;
+  const sameSlot=once && next && Date.parse(once)===Date.parse(next);
+  let notice;
+  if (completedAt || !enabled) {
+    notice=t(status(goal));
+    if (!completedAt && once && Date.parse(once)<=now) notice+=' · '+t('personalGoalNeedsReschedule');
+  } else if (!next) {
+    notice=t(nextRunAt?'personalGoalAwaitingRun':'personalGoalNoNextRun');
+  }
+  const summary=<>
+    {day ? t('personalGoalWeeklyOn',{day}) : t(`personalAgentSchedule_${schedule}`)}{' '}
+    {once ? <time dateTime={once}>{date(once)}</time> : time}
+    {' '}<span className="ms-1 inline-block max-w-full" title={timezone}>{zoneName}</span>
+  </>;
+  if (!detail) return <>{summary}{notice && <span className="block">{notice}</span>}</>;
+  return <>
+    <span className="block">{summary}</span>
+    {notice || (next && !sameSlot && <time dateTime={next}>{t('personalAgentNextRun',{date:date(next)})}</time>)}
+  </>;
+}
+
 export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goals,rooms,onGoalsChange,onRefresh,showSuccess,showError})=>{
   const {t}=useTranslation();
+  const scheduleId=React.useId();
   const [category,setCategory]=React.useState<string>();
   const [selected,setSelected]=React.useState<string>();
   const [confirmation,setConfirmation]=React.useState<{action:'cancel'|'delete';goal:PersonalAgentGoal}>();
@@ -111,12 +151,15 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   });
   const renderGoal=(goal:PersonalAgentGoal)=>{
     const GoalIcon=goal.completedAt?CircleCheck:!goal.enabled?CirclePause:categories.find(item=>item.name===goal.category)?.icon ?? Target;
+    const descriptionId=goal.schedule==='manual'?undefined:`${scheduleId}-${goal.id}`;
     return <button key={goal.id} type="button" className={rowClass} aria-label={t('personalGoalOpen',{title:goal.title})}
+      aria-describedby={descriptionId}
       onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setError('');}}>
       <GoalIcon size={18} className="shrink-0 text-default-600" aria-hidden="true"/>
       <span className="min-w-0 flex-1">
         <span className="line-clamp-2 font-medium">{goal.title}</span>
-        {!goal.completedAt && <span className="mt-0.5 line-clamp-2 text-sm text-default-500">{goal.prompt || t(status(goal))}</span>}
+        {descriptionId ? <span id={descriptionId} className="mt-0.5 block text-sm text-default-600"><GoalSchedule goal={goal}/></span>
+          : !goal.completedAt && <span className="mt-0.5 line-clamp-2 text-sm text-default-500">{goal.prompt || t(status(goal))}</span>}
       </span>
       <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden="true"/>
     </button>;
@@ -170,7 +213,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
             </Button>
           </div>
         </div> : goal && <div className="space-y-3">
-      <p className="text-sm font-medium text-default-600">{t(status(goal))}</p>
+      <p className="text-sm font-medium text-default-600">{goal.schedule==='manual'?t(status(goal)):<GoalSchedule goal={goal} detail/>}</p>
       {goal.prompt && <p className="whitespace-pre-wrap text-sm">{goal.prompt}</p>}
       {Boolean(goal.milestones?.length) && <p className="text-xs text-default-500">{t('personalGoalProgress',{done:goal.milestones!.filter(item=>item.done).length,total:goal.milestones!.length})}</p>}
       {goal.milestones?.map(milestone=>{

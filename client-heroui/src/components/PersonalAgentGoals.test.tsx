@@ -4,15 +4,16 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {PersonalAgentGoals} from './PersonalAgentGoals';
 import type {PersonalAgentGoal} from '../utils/personalAgent';
 
-const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn()}));
+const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn(),runPersonalAgentGoal:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
 vi.mock('react-i18next',()=>({useTranslation:()=>({
-  t:(key:string,values?:{title?:string})=>values?.title ? key+' '+values.title : key,
+  i18n:{language:'en-US'},
+  t:(key:string,values?:{title?:string;date?:string;day?:string})=>[key,values?.title,values?.date,values?.day].filter(Boolean).join(' '),
 })}));
 vi.mock('./PersonalAgentActivity',()=>({}));
 vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:()=>null}));
 
-afterEach(()=>{cleanup();vi.resetAllMocks();});
+afterEach(()=>{cleanup();vi.useRealTimers();vi.resetAllMocks();});
 
 const goal:PersonalAgentGoal={
   clientId:'owner',id:'brief',title:'Weekly report',prompt:'Include next steps',schedule:'manual',
@@ -20,13 +21,83 @@ const goal:PersonalAgentGoal={
   milestones:[{id:'draft',title:'Draft report',done:false},{id:'review',title:'Review',done:false}],
 };
 const button=(name:string)=>screen.getByRole('button',{name});
+const page=(item:PersonalAgentGoal)=><HeroUIProvider disableAnimation>
+  <PersonalAgentGoals clientId={item.clientId} goals={[item]} rooms={[]} isConnected
+    onRoomSelect={vi.fn()} onGoalsChange={vi.fn()} onRefresh={vi.fn()} showSuccess={vi.fn()} showError={vi.fn()}/>
+</HeroUIProvider>;
 function openGoal(title=goal.title){
-  render(<HeroUIProvider disableAnimation>
-    <PersonalAgentGoals clientId={goal.clientId} goals={[{...goal,title}]} rooms={[]} isConnected
-      onRoomSelect={vi.fn()} onGoalsChange={vi.fn()} onRefresh={vi.fn()} showSuccess={vi.fn()} showError={vi.fn()}/>
-  </HeroUIProvider>);
+  render(page({...goal,title}));
   fireEvent.click(button('personalGoalOpen '+title));
 }
+
+it('describes a Sunday schedule and shows the server slot after the spring gap',()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2027-03-13T12:00:00Z')});
+  const weekly={...goal,enabled:true,schedule:'weekly' as const,weekday:0,time:'02:30',
+    timezone:'America/Los_Angeles',nextRunAt:'2027-03-21T09:30:00.000Z'};
+  const view=render(page(weekly));
+  const row=screen.getByRole('button',{name:'personalGoalOpen '+goal.title,description:/Sunday/});
+  for(const text of ['personalGoalWeeklyOn Sunday',weekly.time,'Pacific Time']) expect(row.textContent).toContain(text);
+  expect(row.querySelector('[title="America/Los_Angeles"]')).toBeTruthy();
+  fireEvent.click(row);
+  const dialog=screen.getByRole('dialog');
+  for(const text of [goal.prompt,'Draft report','personalAgentNextRun','Pacific Time','Mar 21, 2027','02:30']) {
+    expect(dialog.textContent).toContain(text);
+  }
+  expect(dialog.querySelector('time')?.dateTime).toBe(weekly.nextRunAt);
+  view.rerender(page({...weekly,enabled:false,nextRunAt:undefined}));
+  expect(dialog.textContent).toContain('personalAgentPaused');
+  expect(dialog.textContent).not.toContain('personalAgentNextRun');
+  fireEvent.keyDown(dialog,{key:'Escape',code:'Escape'});
+  for(const action of Object.values(api)) expect(action).not.toHaveBeenCalled();
+});
+
+const runAt='2026-12-31T18:30:00.000Z';
+const once={...goal,schedule:'once' as const,timezone:'Asia/Kathmandu',enabled:true,runAt};
+it('shows the local year and time once, then stops advertising an early claimed slot',()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2026-12-30T00:00:00Z')});
+  const view=render(page({...once,nextRunAt:runAt}));
+  const row=screen.getByRole('button',{name:'personalGoalOpen '+goal.title,description:/Nepal Time/});
+  expect(row.textContent).toContain('personalAgentSchedule_once');
+  expect(row.textContent).toContain('00:15');
+  fireEvent.click(row);
+  const dialog=screen.getByRole('dialog');
+  expect(dialog.querySelector('time')?.dateTime).toBe(runAt);
+  expect(dialog.textContent?.match(/Jan 1, 2027/g)).toHaveLength(1);
+  expect(dialog.textContent?.match(/00:15/g)).toHaveLength(1);
+  expect(dialog.textContent).not.toContain(goal.time);
+  view.rerender(page({...once,lastRun:{status:'queued'}}));
+  expect(dialog.textContent).toContain('personalGoalNoNextRun');
+  expect(dialog.textContent).not.toContain('personalAgentNextRun');
+});
+
+it('distinguishes an overdue slot from a failed run or an expired paused goal',()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2027-01-01T00:00:00Z')});
+  const view=render(page({...once,nextRunAt:runAt}));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  const dialog=screen.getByRole('dialog');
+  expect(dialog.textContent).toContain('personalGoalAwaitingRun');
+  view.rerender(page({...once,lastRun:{status:'error'}}));
+  expect(dialog.textContent).toContain('personalGoalNoNextRun');
+  expect(dialog.textContent).not.toContain('personalAgentGoalCompleted');
+  view.rerender(page({...once,enabled:false}));
+  expect(dialog.textContent).toContain('personalGoalNeedsReschedule');
+  expect(dialog.textContent).not.toContain('personalAgentNextRun');
+  for(const action of Object.values(api)) expect(action).not.toHaveBeenCalled();
+});
+
+it('hides placeholder times for manual goals and gives completion priority over pause',()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2026-12-29T00:00:00Z')});
+  const view=render(page(goal));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  const dialog=screen.getByRole('dialog');
+  expect(dialog.textContent).not.toMatch(/09:00|UTC/);
+  view.rerender(page({...goal,schedule:'daily',enabled:true,nextRunAt:'2026-12-29T09:00:00Z'}));
+  expect(dialog.textContent).toContain('personalAgentSchedule_daily');
+  expect(dialog.textContent).toContain('personalAgentNextRun');
+  view.rerender(page({...goal,schedule:'daily',completedAt:'2026-12-29T00:00:00Z'}));
+  expect(dialog.textContent).toContain('personalAgentGoalCompleted');
+  expect(dialog.textContent).not.toMatch(/personalAgentPaused|personalAgentNextRun/);
+});
 
 it('keeps the full goal name accessible in the list, details and delete confirmation',()=>{
   const title='W'.repeat(160);
