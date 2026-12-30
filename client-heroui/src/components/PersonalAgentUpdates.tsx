@@ -33,8 +33,9 @@ export const PersonalAgentUpdates: React.FC<{
   clientId: string; mode: 'banner'|'list'; enabled: boolean;
   showEmpty?: boolean;
   onUnreadChange: (count: number) => void;
+  accessLost: (error: unknown) => boolean;
   onTask?: (roomId: string)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
-}> = ({clientId,mode,enabled,showEmpty=true,onUnreadChange,onTask,onOpenUpdates,showError})=>{
+}> = ({clientId,mode,enabled,showEmpty=true,onUnreadChange,accessLost,onTask,onOpenUpdates,showError})=>{
   const {t,i18n}=useTranslation();
   const listId=React.useId();
   const [updates,setUpdates]=React.useState<PersonalAgentNotification[]>([]),[unread,setUnread]=React.useState(0);
@@ -42,7 +43,7 @@ export const PersonalAgentUpdates: React.FC<{
   const nextOffset=React.useRef(0);
   const [busy,setBusy]=React.useState<string>();
   const [loading,setLoading]=React.useState(true);
-  const [failed,setFailed]=React.useState(false);
+  const [failed,setFailed]=React.useState<'refresh'|'more'>();
   const receipts=React.useRef(new Map<string,{readAt?:string;removed:boolean}>());
   const pendingRead=React.useRef<{id:string;roomId?:string;remaining:number;navigate:boolean}>();
   React.useLayoutEffect(()=>{
@@ -76,10 +77,12 @@ export const PersonalAgentUpdates: React.FC<{
             pending.remaining=Math.max(0,page.unread-(notice.readAt ? 0 : 1));
           }
         }
-      } while(background && mode==='list' && next<nextOffset.current && next<page.total);
+      } while(!offset && mode==='list' && next<nextOffset.current && next<page.total);
       nextOffset.current=next;
-      setHasMore(page.notifications.length>0 && next<page.total);
-      setFailed(false);
+      const more=page.notifications.length>0 && next<page.total;
+      setHasMore(more);
+      // A refresh of the loaded prefix is not a retry of the missing next page.
+      setFailed(previous=>!offset && previous==='more' && more ? 'more' : undefined);
       // Read status survives a late snapshot, but a deleted task never comes
       // back. A receipt must not replace the notification's current target.
       const notices=Array.from(rows.values(),notice=>{
@@ -97,9 +100,13 @@ export const PersonalAgentUpdates: React.FC<{
         setUnread(page.unread);
         onUnreadChange(page.unread);
       }
-    }catch{if(current===version.current)setFailed(true);}
+    }catch(error){
+      if(current===version.current && !accessLost(error)) {
+        setFailed(previous=>offset || (background && previous==='more') ? 'more' : 'refresh');
+      }
+    }
     finally{if(current===version.current)setLoading(false)}
-  },[clientId,mode,enabled,onUnreadChange]);
+  },[clientId,mode,enabled,onUnreadChange,accessLost]);
   React.useEffect(()=>{
     if(!enabled)return;
     void refresh();
@@ -131,7 +138,14 @@ export const PersonalAgentUpdates: React.FC<{
       // HeroUI keeps the closed inbox mounted during its exit animation.
       if(pending.navigate && (!dialog || (dialog.hasAttribute('data-open') &&
         document.activeElement===focus && !dialog.closest('[aria-hidden="true"]'))))return roomId;
-    }catch(error){if(live.current)showError(error instanceof Error ? error.message : String(error));}
+    }catch(error){
+      if(!live.current || accessLost(error))return;
+      if((error as {status?:number})?.status===404){
+        setUpdates(previous=>previous.filter(item=>item.id!==notice.id));
+        showError(t('personalPendingUnavailable'));
+        void refresh(0,true);
+      }else showError(error instanceof Error ? error.message : String(error));
+    }
     finally{pendingRead.current=undefined;if(live.current)setBusy(undefined)}
   };
   if(!enabled||(mode==='banner'&&!updates.length))return null;
@@ -145,10 +159,6 @@ export const PersonalAgentUpdates: React.FC<{
       {unread>0 && <span className="text-xs text-secondary">{t('personalNotificationsUnread',{count:unread})}</span>}
     </h3>}
     {loading&&!updates.length&&<Spinner size="sm" label={t('personalAgentLoading')}/>}
-    {failed && <div className="flex flex-wrap items-center gap-2 text-sm">
-      <p role="alert" className="text-danger">{t('personalNotificationsLoadFailed')}</p>
-      <Button className="min-h-11 rounded-lg" isLoading={loading} onPress={()=>void refresh()}>{t('retry')}</Button>
-    </div>}
     {mode==='list'&&!loading&&!failed&&!updates.length&&<p className="py-2 text-sm text-default-600">{t('personalNotificationsEmpty')}</p>}
     <div className="divide-y divide-divider">
       {visible.map((notice,index)=>{
@@ -174,6 +184,10 @@ export const PersonalAgentUpdates: React.FC<{
       })}
     </div>
     {mode==='banner'&&unread>1&&<Button className="min-h-11 rounded-lg" variant="light" onPress={onOpenUpdates}>{t('personalUpdateMore',{count:unread-1})}</Button>}
-    {mode==='list'&&hasMore&&<Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={()=>void refresh(nextOffset.current)}>{t('loadMore')}</Button>}
+    {failed ? <div className="flex flex-wrap items-center gap-2 text-sm">
+      <p role="alert" className="text-danger">{t('personalNotificationsLoadFailed')}</p>
+      <Button className="min-h-11 rounded-lg" isLoading={loading}
+        onPress={()=>void refresh(failed==='more'?nextOffset.current:0)}>{t('retry')}</Button>
+    </div> : mode==='list'&&hasMore&&<Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={()=>void refresh(nextOffset.current)}>{t('loadMore')}</Button>}
   </section>;
 };

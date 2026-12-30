@@ -24,6 +24,8 @@ SOFTWARE.
 Ported from OpenMuse TaskDetail in agent-ui.tsx (73a7149).
 */
 import React from 'react';
+import {Check} from 'lucide-react';
+import {HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} from '../utils/accessibility';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Spinner,Textarea} from '@heroui/react';
 import {useTranslation} from 'react-i18next';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
@@ -39,12 +41,13 @@ import {readPersonalInlineSteps} from '../utils/personalToolSteps';
 import {z} from 'openmuse-zod';
 import type {Room, RoomAgentTurn} from '../utils/types';
 type Answer = NonNullable<PersonalAgentInputRequest['answer']>;
-interface SubmitInput { (request:PersonalAgentInputRequest,answer:Answer):Promise<void> }
+interface SubmitInput<Result=void> { (request:PersonalAgentInputRequest,answer:Answer):Promise<Result> }
 
-function AnswerSummary({answer, draft = false, question}: {answer: Answer; draft?: boolean; question?: string}) {
+function AnswerSummary({answer, draft = false, question, inline}: {answer: Answer; draft?: boolean; question?: string; inline?:boolean}) {
   const {t}=useTranslation();
-  return <div data-personal-answer={draft || undefined} data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'} className="select-text space-y-1 whitespace-pre-wrap rounded-xl bg-content1 p-3 text-sm">
-    <h4 className="font-medium">{question || t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>
+  return <div data-personal-answer={draft || undefined} data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'}
+    className={`select-text space-y-1 whitespace-pre-wrap text-sm ${inline ? 'ps-4' : 'rounded-xl bg-content1 p-3'}`}>
+    {!inline && <h4 className="font-medium">{question || t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>}
     {answer.text && <p>{answer.text}</p>}
     {!!Object.keys(answer.fields).length && <dl>{Object.entries(answer.fields).map(([name,value])=>
       <div key={name} className="mt-1"><dt className="text-xs text-default-500">{name}</dt>
@@ -60,15 +63,16 @@ function keepAnswerFocus(form: HTMLFormElement) {
 
 function InputRequest({request,onSubmit,disabled,available,onDraft}: {
   request: PersonalAgentInputRequest;
-  onSubmit: SubmitInput;
+  onSubmit: SubmitInput<Answer | undefined>;
   disabled: boolean;
-  available: boolean;
-  onDraft: () => void;
+  available: boolean | undefined;
+  onDraft: (value:Answer) => void;
 }) {
   const {t}=useTranslation();
   const questionId=React.useId();
   const [draft,setDraft]=React.useState<Answer>();
   const [confirmed,setConfirmed]=React.useState<Answer>();
+  const [attempted,setAttempted]=React.useState(false);
   const [busy,setBusy]=React.useState(false);
   const [error,setError]=React.useState('');
   const form = React.useRef<HTMLFormElement | null>(null);
@@ -77,13 +81,21 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
     if (!node && form.current) keepAnswerFocus(form.current);
     form.current = node;
   }, []);
+  if (available===undefined) return draft ? <AnswerSummary answer={draft} draft/> : null;
   const saved=request.answer || confirmed;
   if (request.answeredAt || saved || !available) {
     const different = draft && saved && !samePersonalAgentAnswer(draft,saved);
     // Once the follow-up read confirms our submission, retire the form.
     // Keep the full receipt for conflicting replies or an offline refresh.
-    if (confirmed && request.answeredAt && !different) {
-      return <p role="status" className="text-sm">{t('personalPendingAnswered')}</p>;
+    if (confirmed && request.answeredAt && saved && !different) {
+      return <details className="text-sm [overflow-wrap:anywhere]">
+        <summary className="min-h-11 cursor-pointer py-3 font-medium">
+          {request.question}
+          <Check aria-hidden className="ms-2 inline size-4 text-success-700"/>
+          <span role="status" className="sr-only">{t('personalPendingAnswered')}</span>
+        </summary>
+        <AnswerSummary answer={saved} inline/>
+      </details>;
     }
     return <section className="space-y-2 text-sm [overflow-wrap:anywhere]">
       <h3 className="font-semibold">{request.question}</h3>
@@ -95,29 +107,43 @@ function InputRequest({request,onSubmit,disabled,available,onDraft}: {
   }
   const answer=draft || {text:'',fields:Object.fromEntries(request.fields.map(field=>[field.name,field.type==='checkbox' ? false : '']))};
   const edit=(next:Answer)=>{
-    if (!draft) onDraft();
+    onDraft(next);
     setDraft(next);
+    setError('');
   };
   const editField=(name:string,value:string|boolean)=>edit({...answer,fields:{...answer.fields,[name]:value}});
-  return <form data-personal-answer ref={attachForm} aria-labelledby={questionId} className="space-y-2.5 [overflow-wrap:anywhere]" onSubmit={event=>{
+  const issue=(value:string,limit:number)=>!value.trim() ? t('personalTaskAnswerRequired')
+    : value.length>limit ? t('personalTaskAnswerTooLong',{limit}) : undefined;
+  const issues=request.fields.length
+    ? request.fields.map(field=>field.type==='text' ? issue(String(answer.fields[field.name] ?? ''),10000) : undefined)
+    : [issue(answer.text,16000)];
+  const validation=(index:number)=>({isInvalid:attempted && !!issues[index],errorMessage:attempted ? issues[index] : undefined});
+  const textError=attempted && !request.fields.length && issues[0];
+  return <form noValidate data-personal-answer ref={attachForm} aria-labelledby={questionId} className="flex flex-col items-start gap-2.5 [overflow-wrap:anywhere]" onSubmit={event=>{
     event.preventDefault();
     if(busy || disabled)return;
+    const invalid=issues.findIndex(Boolean);
+    if(invalid!==-1) {
+      setAttempted(true);
+      event.currentTarget.querySelectorAll<HTMLElement>('input,textarea')[invalid]?.focus();
+      return;
+    }
     keepAnswerFocus(event.currentTarget);
     if(!draft)edit(answer);
     setBusy(true);setError('');
-    void onSubmit(request,answer).then(()=>setConfirmed(answer)).catch(failure=>{
-      if(failure instanceof PersonalAgentAnswerConflict)setConfirmed(failure.savedAnswer);
-      else setError(failure.message);
-    }).finally(()=>setBusy(false));
+    void onSubmit(request,answer).then(setConfirmed).catch(failure=>setError(failure.message)).finally(()=>setBusy(false));
   }}>
     <div className="flex items-baseline gap-1 text-sm font-semibold">
       <h3 id={questionId}>{request.question}</h3>
       {!request.fields.length && <span aria-hidden className="text-danger">*</span>}
     </div>
-    {request.fields.map(field=>field.type==='checkbox'
-      ? <Checkbox key={field.name} isDisabled={busy} isSelected={answer.fields[field.name] === true} onValueChange={value=>editField(field.name,value)}>{field.name}</Checkbox>
-      : <Input variant="bordered" labelPlacement="outside" key={field.name} label={field.name} isReadOnly={busy} isRequired value={String(answer.fields[field.name] ?? '')} onValueChange={value=>editField(field.name,value)} />)}
-    {!request.fields.length && <Textarea variant="bordered" radius="sm" minRows={2} aria-label={t('personalTaskAnswer')} aria-describedby={questionId}
+    {request.fields.map((field,index)=>field.type==='checkbox'
+      ? <Checkbox key={field.name} className="min-h-11" isDisabled={busy} isSelected={answer.fields[field.name] === true} onValueChange={value=>editField(field.name,value)}>{field.name}</Checkbox>
+      : <Input variant="bordered" labelPlacement="outside" key={field.name} label={field.name}
+        aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} {...validation(index)} isReadOnly={busy} isRequired value={String(answer.fields[field.name] ?? '')} onValueChange={value=>editField(field.name,value)} />)}
+    {!request.fields.length && <Textarea variant="bordered" radius="sm" minRows={2} aria-label={t('personalTaskAnswer')}
+      aria-describedby={textError ? questionId+' '+questionId+'-error' : questionId} isInvalid={!!textError}
+      errorMessage={textError && <span role="alert" id={questionId+'-error'}>{textError}</span>}
       isReadOnly={busy} value={answer.text} onValueChange={text=>edit({...answer,text})} isRequired />}
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     <Button type="submit" color="secondary" size="sm" className="min-h-11 rounded-lg" aria-describedby={questionId}
@@ -159,7 +185,8 @@ interface TaskDetailProps {
   isOpen: boolean;
   onClose: () => void;
   onLoaded?: () => void;
-  onUnavailable?: () => void;
+  onUnavailable?: (keepDraftOpen?:boolean,status?:number) => void;
+  onAnswered?: () => void;
   onSnapshot?: (task:PersonalAgentTaskDetail) => void;
   onSubmit: SubmitInput;
 }
@@ -178,17 +205,22 @@ function refreshHistory(current: PersonalAgentTaskDetail | undefined, latest: Pe
   return {...latest, messages:[...current.messages.slice(0,start), ...latest.messages], hasMore:current.hasMore};
 }
 
-function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable, onSnapshot }: TaskDetailProps) {
+function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable, onSnapshot, onAnswered }: TaskDetailProps) {
   const {t,i18n}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
   const [before,setBefore]=React.useState<string>();
   const readVersion = React.useRef(0);
+  // Ordinary refreshes and other questions must not invalidate a pending answer.
+  const accessVersion = React.useRef(0);
+  React.useLayoutEffect(()=>()=>{accessVersion.current++;},[]);
   const reading = React.useRef(false);
   const controlling = React.useRef(false);
   const [readError, setReadError] = React.useState<{key:string;message?:string}>();
   const [checking, setChecking] = React.useState(false);
+  const [answerChecks,setAnswerChecks]=React.useState<string[]>();
   const [draftRequests, setDraftRequests] = React.useState<PersonalAgentInputRequest[]>([]);
+  const unsaved=React.useRef(new Map<string,Answer>());
   const dialog = React.useRef<HTMLElement>(null);
   const title = React.useRef<HTMLElement>(null);
   React.useLayoutEffect(() => {
@@ -211,16 +243,22 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     const status = (failure as {status?:number})?.status;
     if (status !== 401 && status !== 403 && status !== 404) return false;
     // An older-page request can lose access while a snapshot is still in flight.
+    accessVersion.current++;
     readVersion.current += 1;
     reading.current = false;
     setChecking(false);
     setDetail(undefined);
     setReview(undefined);
     setBefore(undefined);
-    if (status !== 404) setDraftRequests([]);
+    // Only local, unsaved answers survive a missing question. A confirmed
+    // answer or an untouched form must not keep an inaccessible receipt open.
+    if (status!==404) unsaved.current.clear();
+    const drafts=new Set(unsaved.current.keys());
+    setDraftRequests(previous=>previous.filter(item=>drafts.has(item.id)));
     setError('');
     setReadError({key:'personalPendingUnavailable'});
-    onUnavailable?.();
+    setAnswerChecks(undefined);
+    onUnavailable?.(drafts.size>0,status);
     return true;
   }, [onUnavailable]);
   const load = React.useCallback(async () => {
@@ -230,7 +268,12 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     try {
       const value = await readPersonalAgentTask(clientId, roomId, undefined, requestId);
       if (version !== readVersion.current) return;
+      for (const {id,answer} of value.requests) {
+        const local=unsaved.current.get(id);
+        if (answer && local && samePersonalAgentAnswer(local,answer)) unsaved.current.delete(id);
+      }
       setDetail(current => refreshHistory(current, value));
+      setAnswerChecks(undefined);
       // A decision read can lag the task failure. Retire the old confirmation immediately.
       if (value.room.personalAgentTaskStatus === 'error' || value.turns.at(-1)?.status === 'error') setReview(undefined);
       setReadError(undefined);
@@ -380,14 +423,30 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     if (queued?.personalAgentContinuation || (latestTurn && queued && queued.state !== 'started')) return false;
     return message.messageType === 'text' && (!requestId || message.turnId === selected?.turnId);
   })?.content;
-  const answer: SubmitInput = async (request, value) => {
+  const answer: SubmitInput<Answer | undefined> = async (request, value) => {
+    const version=accessVersion.current;
     try {
       await onSubmit(request, value);
     } catch (failure) {
-      if (failure instanceof PersonalAgentAnswerConflict) void load();
+      if (version!==accessVersion.current || clearUnavailable(failure)) return;
+      if (failure instanceof PersonalAgentAnswerConflict) {
+        void load();
+        return failure.savedAnswer;
+      }
+      if ((failure as {status?:number})?.status===409) {
+        // Only a current snapshot can unlock this question. Another answer
+        // may start a newer read while this one is still in flight.
+        setAnswerChecks(previous=>[...(previous ?? []),request.id]);
+        void load();
+        return;
+      }
       throw failure;
     }
-    await load();
+    if (version!==accessVersion.current) return;
+    unsaved.current.delete(request.id);
+    onAnswered?.();
+    void load();
+    return value;
   };
   const controls = detail && status && !requestId && <div className="flex flex-wrap gap-2 empty:hidden [&_button]:min-h-11 [&_button]:rounded-lg">
     {['scheduled','queued','running','waiting_input','waiting_review'].includes(status) && <Button size="sm" variant="flat" isDisabled={locked} onPress={()=>act('pause')}>{t('personalAgentPause')}</Button>}
@@ -410,8 +469,11 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     </div>}
     {!detail && !readError && <Spinner size="sm" label={t('personalAgentLoading')}/>}
     {requestId && detail && !requests.length && <p role="status" className="text-sm">{t('personalPendingUnavailable')}</p>}
-    {requests.map(request=><InputRequest key={request.id} request={request} disabled={locked} available={active.has(request.id)}
-      onDraft={()=>setDraftRequests(previous=>[...previous,request])} onSubmit={answer}/>)}
+    {requests.map(request=><InputRequest key={request.id} request={request} disabled={locked || !!answerChecks?.includes(request.id)} available={detail && active.has(request.id)}
+      onDraft={value=>{
+        if (!unsaved.current.has(request.id)) setDraftRequests(previous=>[...previous,request]);
+        unsaved.current.set(request.id,value);
+      }} onSubmit={answer}/>)}
     {detail && !status && <p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p>}
     {detail && status && <>
       <p className="text-xs text-default-600"><span role="status">{t(taskStatusKey)}</span>{updatedAt && <> · <time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString(i18n.language)}</time></>}</p>

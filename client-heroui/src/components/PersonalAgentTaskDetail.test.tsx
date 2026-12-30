@@ -324,6 +324,168 @@ describe('task controls and confirmation reads',()=>{
   });
 });
 
+describe('task answer revalidation',()=>{
+  const question={id:'station',roomId:'task',turnId:'run',question:'Which station?',fields:[],createdAt:now};
+  const waiting=detail();
+  waiting.room.personalAgentTaskStatus='waiting_input';
+  waiting.requests=[question];
+  const failure=(status:number)=>Object.assign(new Error('Request rejected'),{status});
+  const submit=()=>act(async()=>{fireEvent.click(screen.getByText('personalTaskContinue'));});
+  async function start(requestId?:string,task=waiting) {
+    api.readPersonalAgentTask.mockResolvedValue(task);
+    const props={clientId:'owner',roomId:'task',requestId,isOpen:true,onClose:vi.fn(),onSubmit:vi.fn(),onUnavailable:vi.fn(),onAnswered:vi.fn()};
+    const view=render(<PersonalAgentTaskDetailView {...props}/>);
+    const input=within(await screen.findByRole('form',{name:question.question})).getByLabelText('personalTaskAnswer');
+    fireEvent.change(input,{target:{value:'North'}});
+    return {props,view,input};
+  }
+
+  it.each([401,403,404])('withdraws an answer after POST %i and keeps only a missing question’s draft',async status=>{
+    const {props}=await start(question.id);
+    props.onSubmit.mockRejectedValueOnce(failure(status));
+    await submit();
+    expect(screen.queryByText(waiting.room.name)).toBeNull();
+    expect(screen.queryByText('personalTaskContinue')).toBeNull();
+    expect(screen.queryByTestId('saved-result')).toBeNull();
+    expect(screen.queryByDisplayValue('North')).toBeNull();
+    if (status===404) {
+      expect(props.onUnavailable).toHaveBeenCalledWith(true,404);
+      expect(screen.getByTestId('personal-answer-draft').textContent).toContain('North');
+    }
+    else {
+      expect(props.onUnavailable).toHaveBeenCalledExactlyOnceWith(false,status);
+      expect(screen.queryByText(question.question)).toBeNull();
+      expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
+    }
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+    expect(props.onAnswered).not.toHaveBeenCalled();
+  });
+
+  it('keeps only the local draft after a refresh loses the question, then clears it on denial',async()=>{
+    const {props}=await start();
+    api.readPersonalAgentTask.mockRejectedValueOnce(failure(404)).mockRejectedValue(failure(403));
+    await act(async()=>{fireEvent.focus(window);});
+    expect(props.onUnavailable).toHaveBeenCalledWith(true,404);
+    expect(screen.getByTestId('personal-answer-draft').textContent).toContain('North');
+    expect(screen.queryByText(waiting.room.name)).toBeNull();
+    await act(async()=>{fireEvent.click(screen.getByText('retry'));});
+    expect(props.onUnavailable).toHaveBeenLastCalledWith(false,403);
+    expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
+    expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each(['close','room','account','denial','restored'])('ignores a late successful answer after %s',async action=>{
+    const {props,view}=await start();
+    let finish!:()=>void;
+    props.onSubmit.mockReturnValueOnce(new Promise<void>(resolve=>{finish=resolve;}));
+    await submit();
+    if (action==='denial' || action==='restored') {
+      api.readPersonalAgentTask.mockRejectedValueOnce(failure(403));
+      await act(async()=>{fireEvent.focus(window);});
+      expect(props.onUnavailable).toHaveBeenCalledOnce();
+      if (action==='restored') await act(async()=>{fireEvent.click(screen.getByText('retry'));});
+    } else {
+      const next=action==='close'?{isOpen:false}:action==='room'?{roomId:'other'}:{clientId:'other'};
+      await act(async()=>{view.rerender(<PersonalAgentTaskDetailView {...props} {...next}/>);});
+    }
+    const reads=api.readPersonalAgentTask.mock.calls.length;
+    await act(async()=>finish());
+    expect(props.onAnswered).not.toHaveBeenCalled();
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(reads);
+    expect(screen.queryByDisplayValue('North')).toBeNull();
+    expect(screen.queryByText('personalPendingAnswered')).toBeNull();
+  });
+
+  it('still confirms an answer across an ordinary refresh',async()=>{
+    const {props}=await start();
+    let finish!:()=>void;
+    props.onSubmit.mockReturnValueOnce(new Promise<void>(resolve=>{finish=resolve;}));
+    await submit();
+    await act(async()=>{fireEvent.focus(window);});
+    await act(async()=>finish());
+    expect(props.onAnswered).toHaveBeenCalledOnce();
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('personal-saved-answer').textContent).toContain('North');
+  });
+
+  it('checks a 409 once, then keeps a copy of the answer when the task was paused elsewhere',async()=>{
+    const {props,input}=await start();
+    props.onSubmit.mockRejectedValueOnce(failure(409));
+    let finish!:(data:PersonalAgentTaskDetail)=>void;
+    api.readPersonalAgentTask.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+    await submit();
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(2);
+    fireEvent.submit(input.closest('form')!);
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+    await act(async()=>finish({...waiting,room:{...waiting.room,personalAgentTaskStatus:'paused',personalAgentTaskControl:'paused'}}));
+    expect(screen.getByTestId('personal-answer-draft').textContent).toContain('North');
+    expect(screen.queryByText('personalTaskContinue')).toBeNull();
+    expect(screen.queryByText('Request rejected')).toBeNull();
+  });
+
+  it('keeps the conflicted form locked until the latest read without blocking a second question',async()=>{
+    const other={...question,id:'date',question:'Which day?'};
+    const task={...waiting,requests:[question,other]};
+    const {props,input}=await start(undefined,task);
+    const second=screen.getByRole('form',{name:other.question});
+    fireEvent.change(within(second).getByLabelText('personalTaskAnswer'),{target:{value:'Friday'}});
+    props.onSubmit.mockRejectedValueOnce(failure(409)).mockResolvedValueOnce(undefined);
+    let earlier!:()=>void,latest!:()=>void;
+    api.readPersonalAgentTask.mockReturnValueOnce(new Promise(resolve=>{earlier=()=>resolve(task);}))
+      .mockReturnValueOnce(new Promise(resolve=>{latest=()=>resolve(waiting);}));
+    await act(async()=>{fireEvent.submit(input.closest('form')!);});
+    await act(async()=>{fireEvent.submit(second);});
+    expect(props.onSubmit).toHaveBeenLastCalledWith(other,{text:'Friday',fields:{}});
+    await act(async()=>earlier());
+    expect(within(input.closest('form')!).getByRole('button')).toHaveProperty('disabled',true);
+    fireEvent.submit(input.closest('form')!);
+    expect(props.onSubmit).toHaveBeenCalledTimes(2);
+    await act(async()=>latest());
+    expect(within(input.closest('form')!).getByRole('button')).toHaveProperty('disabled',false);
+    expect(screen.getByDisplayValue('North')).toBe(input);
+    expect(screen.getByTestId('personal-saved-answer').textContent).toContain('Friday');
+    expect(props.onAnswered).toHaveBeenCalledOnce();
+  });
+
+  it.each(['accepted','different'])('preserves only unsaved drafts when the answer is %s and the task goes missing',async response=>{
+    const other={...question,id:'date',question:'Which day?'};
+    const {props,input}=await start(undefined,{...waiting,requests:[question,other]});
+    const second=screen.getByRole('form',{name:other.question});
+    fireEvent.change(within(second).getByLabelText('personalTaskAnswer'),{target:{value:'Friday'}});
+    if (response==='different') {
+      const {PersonalAgentAnswerConflict}=await import('../utils/personalAgent');
+      props.onSubmit.mockRejectedValueOnce(new PersonalAgentAnswerConflict({text:'South',fields:{}}));
+    }
+    api.readPersonalAgentTask.mockRejectedValue(failure(404));
+    await act(async()=>{fireEvent.submit(input.closest('form')!);});
+    expect(screen.getByText('Friday')).toBeTruthy();
+    expect(Boolean(screen.queryByText('North'))).toBe(response==='different');
+    expect(screen.queryByText('South')).toBeNull();
+    expect(screen.queryByText('personalTaskContinue')).toBeNull();
+    expect(props.onUnavailable).toHaveBeenCalledWith(true,404);
+  });
+
+  it('requires a successful read after a conflict, but keeps an ordinary offline answer editable',async()=>{
+    const {props,input}=await start(question.id);
+    props.onSubmit.mockRejectedValueOnce(failure(503)).mockRejectedValueOnce(failure(409));
+    await submit();
+    expect(screen.getByDisplayValue('North')).toBe(input);
+    expect(screen.getByText('Request rejected')).toBeTruthy();
+    expect(api.readPersonalAgentTask).toHaveBeenCalledOnce();
+    api.readPersonalAgentTask.mockRejectedValue(failure(503));
+    await submit();
+    expect(screen.getByRole('button',{name:'personalTaskContinue'})).toHaveProperty('disabled',true);
+    expect(screen.getByRole('alert').textContent).toBe('personalPendingLoadFailed');
+    api.readPersonalAgentTask.mockResolvedValue(waiting);
+    await act(async()=>{fireEvent.click(screen.getByText('refresh'));});
+    expect(screen.getByDisplayValue('North')).toBe(input);
+    expect(screen.getByRole('button',{name:'personalTaskContinue'})).toHaveProperty('disabled',false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(props.onSubmit).toHaveBeenCalledTimes(2);
+    expect(api.readPersonalAgentTask).toHaveBeenLastCalledWith('owner','task',undefined,question.id);
+  });
+});
+
 describe('OpenMuse task detail layout',()=>{
   it('calls onLoaded once per displayed task and never for an obsolete response or load error', async () => {
     const onLoaded=vi.fn(),onClose=vi.fn(),onSubmit=vi.fn();
@@ -341,6 +503,48 @@ describe('OpenMuse task detail layout',()=>{
     expect(onLoaded).toHaveBeenCalledTimes(1);
     await act(async()=>{fireEvent.focus(window);});
     expect(onLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false,true])('validates the selected answer without losing the original text (fields %s)', async pdf=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='waiting_input';
+    const request:PersonalAgentTaskDetail['requests'][number]={id:'q',roomId:'task',turnId:'run',question:'Departure',createdAt:now,
+      fields:pdf ? [{name:'Express',type:'checkbox'},{name:'Station',type:'text'}] : []};
+    data.requests=[request];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    const onSubmit=vi.fn().mockResolvedValue(undefined);
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={onSubmit}/>);
+    const form=await screen.findByRole('form',{name:'Departure'});
+    const input=within(form).getByRole('textbox') as HTMLInputElement;
+    const send=()=>act(async()=>{fireEvent.submit(form);});
+    fireEvent.change(input,{target:{value:'   '}});
+    await send();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(within(form).getByText('personalTaskAnswerRequired')).toBeTruthy();
+    expect(input.getAttribute('aria-describedby')?.split(' ').map(id=>document.getElementById(id)?.textContent)).toContain('personalTaskAnswerRequired');
+    if (pdf) expect(within(form).getByRole('textbox',{name:/^Station\*?$/})).toBe(input);
+    const limit=pdf?10000:16000;
+    const valid=' '+'駅'.repeat(limit-4)+'🚆 ';
+    fireEvent.change(input,{target:{value:valid+'X'}});
+    await send();
+    expect(input.value).toBe(valid+'X');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(within(form).getByText('personalTaskAnswerTooLong')).toBeTruthy();
+    fireEvent.change(input,{target:{value:valid}});
+    expect(within(form).queryByText('personalTaskAnswerTooLong')).toBeNull();
+    const answer=pdf?{text:'',fields:{Express:false,Station:valid}}:{text:valid,fields:{}};
+    api.readPersonalAgentTask.mockResolvedValue({...data,requests:[{...request,answer,answeredAt:now}]});
+    await send();
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(request,answer);
+    const receipt=screen.getByTestId('personal-saved-answer');
+    const group=receipt.closest('details')!;
+    expect(group.open).toBe(false);
+    expect(group.querySelector('summary')?.textContent).toContain('Departure');
+    expect(receipt.textContent).toContain(valid);
+    if(pdf)expect(within(receipt).getByText('personalTaskUnchecked')).toBeTruthy();
+    expect(screen.queryByRole('form')).toBeNull();
   });
 
   it('identifies each required answer by question and submits only the selected form', async () => {

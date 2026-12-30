@@ -280,7 +280,6 @@ export const PersonalAgentConversation: React.FC<{
       if(!canSend)throw new Error(t('errorSendingMessage'));
       await ensureRoomSessionReady(room.id);
       await answerPersonalAgentTaskInput(clientId,room.id,request.id,answer);
-      list.current?.scrollToBottom();
-    }} />
+    }} onAnswered={()=>list.current?.scrollToBottom()} />
   </section>;
 };

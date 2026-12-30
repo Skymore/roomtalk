@@ -63,13 +63,17 @@ function SavedTask({clientId,roomId}:{clientId:string;roomId:string}) {
   const [reading,setReading]=React.useState(false);
   const current=React.useRef<Promise<PersonalAgentTaskDetail> | null>(null);
 
-  const loseAccess=React.useCallback(()=>{
+  const loseAccess=React.useCallback((keepDraftOpen=false)=>{
     current.current=null;
     setReading(false);
     setDetail(undefined);
-    setOpen(false);
+    if (!keepDraftOpen) setOpen(false);
     setError(undefined);
     setUnavailable(true);
+  },[]);
+  const receiveDetail=React.useCallback((task:PersonalAgentTaskDetail)=>{
+    setDetail(task);
+    setUnavailable(false);
   },[]);
   const refresh=React.useCallback(async()=>{
     if (current.current) return;
@@ -117,13 +121,13 @@ function SavedTask({clientId,roomId}:{clientId:string;roomId:string}) {
       }}/>
       <PersonalAgentTaskArtifacts clientId={clientId} detail={detail} turnId={detail.turns.at(-1)?.id} newestFileOnly/>
     </> : !message && <p role="status" className="text-sm text-default-600">{t('personalTaskReading')}</p>}
-    {message && <div className="flex flex-wrap items-center gap-x-2">
+    {!open && message && <div className="flex flex-wrap items-center gap-x-2">
       <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{message}</p>
       <Button size="sm" variant="light" className="h-auto min-h-11 max-w-full whitespace-normal" isDisabled={reading}
         onPress={()=>void refresh()}>{t('personalTaskReloadResults')}</Button>
     </div>}
-    {open && <PersonalAgentTaskDetailView clientId={clientId} roomId={roomId} isOpen onUnavailable={loseAccess} onSnapshot={setDetail}
-      onClose={()=>{setOpen(false);void refresh();}}
+    {open && <PersonalAgentTaskDetailView clientId={clientId} roomId={roomId} isOpen onUnavailable={loseAccess} onSnapshot={receiveDetail}
+      onClose={()=>{setOpen(false);if(!unavailable)void refresh();}}
       onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,roomId,request.id,answer);}}/>}
   </div>;
 }

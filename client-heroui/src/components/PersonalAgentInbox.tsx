@@ -31,22 +31,47 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
   const dialog = React.useRef<HTMLElement>(null);
   const trigger = React.useRef<HTMLButtonElement | null>(null);
   const [loading, setLoading] = React.useState(false);
-  const [failed, setFailed] = React.useState(false);
+  const [failed, setFailed] = React.useState<'refresh'|'more'|'denied'>();
+  const denied = failed === 'denied';
+  const blocked = React.useRef(false);
   const version = React.useRef(0);
   const nextOffset = React.useRef(0);
   const reading = React.useRef(false);
 
+  // A denial belongs to the account, not just the list that learned about it.
+  // Invalidate the other list's callbacks before React unmounts its dialog.
+  const accessLost = React.useCallback((error: unknown) => {
+    const status = (error as {status?:number})?.status;
+    if (status !== 401 && status !== 403) return false;
+    blocked.current = true;
+    version.current++;
+    reading.current = false;
+    nextOffset.current = 0;
+    trigger.current = null;
+    setSelected(undefined);
+    setItems([]);
+    setTotal(0);
+    setUnread(0);
+    setLoading(false);
+    setFailed('denied');
+    return true;
+  }, []);
+  const updateUnread = React.useCallback((count: number) => {
+    if (!blocked.current) setUnread(count);
+  }, []);
+  const taskUnavailable = React.useCallback((_keepDraftOpen?:boolean, status?:number) => {
+    accessLost({status});
+  }, [accessLost]);
+
   const load = React.useCallback(async (more = false, background = false) => {
+    if (blocked.current) return;
     const current = ++version.current;
     reading.current = true;
-    if (!background) {
-      setLoading(true);
-      setFailed(false);
-    }
+    if (!background) setLoading(true);
+    let offset = more ? nextOffset.current : 0;
     try {
       // A new question can move the page boundary. Advance by rows read,
       // independently of how many duplicates were removed from the display.
-      let offset = more ? nextOffset.current : 0;
       const loaded = nextOffset.current;
       let page = await readPersonalAgentPending(clientId, offset, open ? 20 : 1);
       if (version.current !== current) return;
@@ -63,7 +88,7 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
         if (version.current !== current) return;
         rows.push(...page.items);
       }
-      setFailed(false);
+      setFailed(previous => !offset && previous==='more' && rows.length < page.total ? 'more' : undefined);
       setTotal(page.total);
       if (open) {
         nextOffset.current = offset + rows.length;
@@ -73,27 +98,30 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
           return [...unique.values()];
         });
       }
-    } catch {
-      if (version.current === current) setFailed(true);
+    } catch (error) {
+      if (version.current === current && !accessLost(error)) {
+        setFailed(previous => offset || (background && previous==='more') ? 'more' : 'refresh');
+      }
     } finally {
       if (version.current === current) {
         reading.current = false;
         setLoading(false);
       }
     }
-  }, [clientId, open]);
+  }, [clientId, open, accessLost]);
 
   React.useEffect(() => {
+    if (denied) return;
     let badgeVersion = 0;
     const refresh = async () => {
-      if (document.hidden) return;
+      if (document.hidden || blocked.current) return;
       const pending = load(false, true);
       // While open, only the notification list owns its unread count.
       if (open) return pending;
       const request = ++badgeVersion;
       const badge = readPersonalAgentNotifications(clientId, true).then(
-        result => { if (request === badgeVersion) setUnread(result.unread); },
-        () => {},
+        result => { if (request === badgeVersion) updateUnread(result.unread); },
+        error => { if (request === badgeVersion) accessLost(error); },
       );
       await Promise.all([pending,badge]);
     };
@@ -108,7 +136,7 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
       window.clearInterval(timer);
       unsubscribe();
     };
-  }, [clientId, load, open, revision]);
+  }, [clientId, load, open, revision, denied, accessLost, updateUnread]);
 
   React.useEffect(() => {
     // HeroUI restores the original trigger unless the answered item disappeared.
@@ -124,6 +152,7 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
     void load();
   };
   const changed = () => {
+    if (blocked.current) return;
     void load();
     onChange();
   };
@@ -132,6 +161,7 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
     setOpen(false);
     setSelected(undefined);
     setItems([]);
+    if (!blocked.current) setFailed(undefined);
     nextOffset.current = 0;
   };
 
@@ -148,6 +178,14 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
       <ModalContent className="personal-agent-theme rounded-xl shadow-none">
         <ModalHeader className="pe-14">{t('personalUpdates')}</ModalHeader>
         <ModalBody className="gap-5 pb-5 [overflow-wrap:anywhere]">
+          {denied ? <div className="flex flex-wrap items-center gap-2 text-sm">
+            <p role="alert" className="text-danger">{t('personalAgentSignInHint')}</p>
+            <Button className="min-h-11 rounded-lg" onPress={()=>{
+              blocked.current=false;
+              setLoading(true);
+              setFailed(undefined);
+            }}>{t('retry')}</Button>
+          </div> : <>
           {(items.length > 0 || failed || loading) && <section className="space-y-1" aria-label={t('personalPending')}>
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               {t('personalPending')}
@@ -169,20 +207,20 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
             {loading && !items.length && <Spinner size="sm" label={t('personalAgentLoading')}/>}
             {failed ? <div className="flex flex-wrap items-center gap-2 text-sm">
               <p role="alert" className="text-danger">{t('personalPendingLoadFailed')}</p>
-              <Button className="min-h-11 rounded-lg" onPress={() => void load()}>{t('retry')}</Button>
+              <Button className="min-h-11 rounded-lg" isLoading={loading} onPress={() => void load(failed==='more')}>{t('retry')}</Button>
             </div> : items.length > 0 && nextOffset.current < total &&
               <Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={() => void load(true)}>{t('loadMore')}</Button>}
           </section>}
-          <PersonalAgentUpdates clientId={clientId} mode="list" enabled={open}
-            showEmpty={!loading && !failed && total === 0} onUnreadChange={setUnread}
-            onTask={selected ? undefined : roomId => { close(); onTask(roomId); }} onOpenUpdates={() => {}} showError={showError}/>
+          <PersonalAgentUpdates clientId={clientId} mode="list" enabled={open} accessLost={accessLost}
+            showEmpty={!loading && !failed && total === 0} onUnreadChange={updateUnread}
+            onTask={selected ? undefined : roomId => { if (!blocked.current) { close(); onTask(roomId); } }} onOpenUpdates={() => {}} showError={showError}/>
+          </>}
         </ModalBody>
       </ModalContent>
     </Modal>
     {selected?.kind === 'input' && <PersonalAgentTaskDetailView clientId={clientId} roomId={selected.roomId}
-      requestId={selected.id} isOpen onClose={closeDetail} onSubmit={async (request, answer) => {
+      requestId={selected.id} isOpen onClose={closeDetail} onUnavailable={taskUnavailable} onAnswered={changed} onSubmit={async (request, answer) => {
         await answerPersonalAgentTaskInput(clientId, selected.roomId, request.id, answer);
-        changed();
       }}/>}
     {selected?.kind === 'review' && <PersonalAgentGoogleReview clientId={clientId} actionId={selected.id}
       onClose={closeDetail} onDone={changed}/>}

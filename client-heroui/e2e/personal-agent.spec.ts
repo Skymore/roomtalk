@@ -2762,9 +2762,15 @@ test.describe('personal updates across devices', () => {
     const time = dialog.getByRole('form', {name:'What time?',exact:true});
     const draft = station.getByRole('textbox');
     await draft.fill('Union Station');
-    await time.getByRole('textbox').fill('8:00 am');
+    const answer = time.getByRole('textbox');
+    await answer.fill('   ');
     const submit = time.getByRole('button', {name:'Continue task',exact:true});
     await expectTouchHeight(submit);
+    await submit.click();
+    await expect(answer).toBeFocused();
+    await expect(answer).toHaveAccessibleDescription('What time? Enter a value.');
+    await answer.fill('8:00 am');
+    await expect(answer).toHaveAccessibleDescription('What time?');
     expect(await dialog.evaluate(node=>node.scrollWidth <= node.clientWidth)).toBe(true);
     // press() skips actionability checks. Revalidation can disable the button as the sheet opens.
     await submit.click({trial:true});
@@ -2773,6 +2779,10 @@ test.describe('personal updates across devices', () => {
     await submit.press('Enter');
     expect((await sent).status()).toBe(200);
     await expect(time).toHaveCount(0);
+    const receipt = dialog.locator('summary').filter({hasText:'What time?'});
+    await expectTouchHeight(receipt);
+    await receipt.click();
+    await expect(dialog.getByTestId('personal-saved-answer').getByText('8:00 am',{exact:true})).toBeVisible();
     await expect(draft).toHaveValue('Union Station');
     const detail = await (await request.get(`${root}/tasks/${roomId}`,{headers})).json();
     expect(detail.requests.filter((row:{answeredAt?:string})=>row.answeredAt)).toEqual([

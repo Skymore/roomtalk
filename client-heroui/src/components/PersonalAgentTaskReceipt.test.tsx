@@ -6,8 +6,9 @@ vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
 vi.mock('./PersonalAgentGoogleActivity',()=>({PersonalAgentGoogleActivity:()=>null}));
 vi.mock('./PersonalAgentTaskArtifacts',()=>({PersonalAgentTaskArtifacts:()=> <input aria-label="Draft"/>}));
 vi.mock('./PersonalAgentTaskDetail',()=>({
-  PersonalAgentTaskDetailView:({onClose,onUnavailable,onSnapshot}:{onClose:()=>void;onUnavailable:()=>void;onSnapshot:(task:unknown)=>void})=>
-    <div role="dialog"><button onClick={onClose}>Close</button><button onClick={onUnavailable}>Access lost</button>
+  PersonalAgentTaskDetailView:({onClose,onUnavailable,onSnapshot}:{onClose:()=>void;onUnavailable:(keepDraftOpen?:boolean)=>void;onSnapshot:(task:unknown)=>void})=>
+    <div role="dialog"><button onClick={onClose}>Close</button><button onClick={()=>onUnavailable()}>Access lost</button>
+      <button onClick={()=>onUnavailable(true)}>Missing with draft</button>
       <button onClick={()=>onSnapshot({room:{id:'child',name:'Rail times',personalAgentTaskStatus:'cancelled'},turns:[]})}>Cancel task</button>
     </div>,
 }));
@@ -115,6 +116,22 @@ describe('inline task receipts',()=>{
     await screen.findByRole('alert');
     expect(screen.getByText('personalAgentStopped')).toBeTruthy();
     expect(screen.getByDisplayValue('Tokyo')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the old card but leaves the draft open without a second retry',async()=>{
+    render(receipt);
+    fireEvent.click(await screen.findByText('Rail times'));
+    fireEvent.click(screen.getByText('Missing with draft'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText('Rail times')).toBeNull();
+    expect(screen.queryByLabelText('Draft')).toBeNull();
+    expect(screen.queryByText('personalTaskReloadResults')).toBeNull();
+    fireEvent.click(screen.getByText('Close'));
+    await tick(30);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(retry());
+    await screen.findByText('Rail times');
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 

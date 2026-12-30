@@ -284,7 +284,9 @@ describe('Personal Agent pending items', () => {
     submit.focus();
     fireEvent.click(submit);
     await screen.findByText('personalPendingAnswered');
-    await waitFor(()=>expect(screen.queryByText('Which library should I visit?')).toBeNull());
+    expect(screen.queryByRole('form',{name:'Which library should I visit?'})).toBeNull();
+    await waitFor(()=>expect(screen.getByTestId('personal-saved-answer').closest('details')?.querySelector('summary')?.textContent).toContain('Which library should I visit?'));
+    expect(screen.getByTestId('personal-saved-answer').textContent).toContain('North branch');
     expect(api.answerPersonalAgentTaskInput).toHaveBeenCalledWith('owner','main','question',{text:'North branch',fields:{}});
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onTask).not.toHaveBeenCalled();
@@ -625,6 +627,170 @@ describe('Personal Agent pending items', () => {
     expect(screen.queryByText('personalNotificationEmptyHint')).toBeNull();
     expect(screen.queryByText('notifications')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['pending','notifications'])('retries the failed third page of %s without losing earlier pages',async kind=>{
+    const pending=kind==='pending', size=pending?20:50;
+    const rows=Array.from({length:size*2+1},(_,i)=>({...input,id:String(i),title:'Row '+i,roomId:'task-'+i,readAt:time}));
+    const offsets:number[]=[];
+    let offline=true;
+    const page=(offset:number)=>{
+      offsets.push(offset);
+      if(offset===size*2 && offline)throw {status:503};
+      return {[pending?'items':'notifications']:rows.slice(offset,offset+size),total:rows.length,unread:0};
+    };
+    if(pending)api.readPersonalAgentPending.mockImplementation(async(_owner,offset,limit)=>limit===1?list(rows[0]):page(offset));
+    else api.readPersonalAgentNotifications.mockImplementation(async(_owner,badge,offset)=>badge?{unread:0}:page(offset));
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
+    fireEvent.click(await screen.findByText('loadMore'));
+    await screen.findByText('Row '+(size*2-1));
+    fireEvent.click(screen.getByText('loadMore'));
+    await screen.findByText('retry');
+    const count=()=>screen.queryAllByTestId(pending?'personal-pending-item':'personal-update-card').length;
+    expect(count()).toBe(size*2);
+    expect(screen.queryByText('loadMore')).toBeNull();
+    offline=false;
+    await act(async()=>{fireEvent.focus(window);});
+    expect(count()).toBe(size*2);
+    const before=offsets.length;
+    await act(async()=>{fireEvent.click(screen.getByText('retry'));});
+    expect(offsets.slice(before)).toEqual([size*2]);
+    expect(count()).toBe(rows.length);
+    const last=rows[rows.length-1];
+    const target=screen.getByText(last.title);
+    if(pending){
+      fireEvent.click(target);
+      expect(api.readPersonalAgentTask).toHaveBeenCalledWith('owner',last.roomId,undefined,last.id);
+    } else {
+      await act(async()=>{fireEvent.click(target.closest('article')!.querySelector('button')!);});
+      expect(onTask).toHaveBeenCalledExactlyOnceWith(last.roomId);
+    }
+  });
+
+  const inboxNotice={id:'trip',title:'Private trip',roomId:'trip-room',createdAt:time,body:'Flight details'};
+  const inboxPage={notifications:[inboxNotice],total:1,unread:1};
+  it('rebuilds the whole open window when retrying a failed refresh',async()=>{
+    const later={...inboxNotice,id:'later',title:'Later'};
+    const offsets:number[]=[];
+    let offline=false;
+    api.readPersonalAgentNotifications.mockImplementation(async(_owner,badge,offset)=>{
+      if(badge)return {unread:1};
+      offsets.push(offset);
+      if(offset && offline)throw {status:503};
+      return {notifications:[offset?later:inboxNotice],total:2,unread:1};
+    });
+    fireEvent.click(mount().bell);
+    fireEvent.click(await screen.findByText('loadMore'));
+    await screen.findByText('Later');
+    offline=true;
+    await act(async()=>{fireEvent.focus(window);});
+    expect(screen.getByText('Later')).toBeTruthy();
+    offline=false;
+    later.title='Updated';
+    await act(async()=>{fireEvent.click(screen.getByText('retry'));});
+    expect(offsets).toEqual([0,1,0,1,0,1]);
+    expect(screen.getByText('Updated')).toBeTruthy();
+  });
+
+  it.each(['pending','notifications'])('withdraws both lists after %s access loss and ignores a late receipt',async kind=>{
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    api.readPersonalAgentNotifications.mockResolvedValue(inboxPage);
+    let finish!:()=>void;
+    api.markPersonalAgentNotificationRead.mockReturnValueOnce(new Promise(resolve=>{
+      finish=()=>resolve({notification:{...inboxNotice,readAt:time}});
+    }));
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
+    fireEvent.click(await screen.findByText('personalUpdateViewTask'));
+    const denied=kind==='pending'?api.readPersonalAgentPending:api.readPersonalAgentNotifications;
+    denied.mockRejectedValueOnce({status:403});
+    await act(async()=>{fireEvent.focus(window);});
+    await act(async()=>finish());
+    expect(onTask).not.toHaveBeenCalled();
+    expect(screen.queryByText(input.title)).toBeNull();
+    expect(screen.queryByText(inboxNotice.body)).toBeNull();
+    expect(bell.nextElementSibling).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('personalAgentSignInHint');
+    await act(async()=>{fireEvent.click(screen.getByText('retry'));});
+    expect(screen.getByText(input.title)).toBeTruthy();
+    expect(api.markPersonalAgentNotificationRead).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401,403,404])('distinguishes account access loss from a single missing question on submit (%i)',async status=>{
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    api.readPersonalAgentNotifications.mockResolvedValue(inboxPage);
+    api.answerPersonalAgentTaskInput.mockRejectedValueOnce({status});
+    const {bell,onChange}=await openQuestion();
+    fireEvent.change(screen.getByLabelText('personalTaskAnswer'),{target:{value:'Private draft'}});
+    await act(async()=>{fireEvent.click(screen.getByText('personalTaskContinue'));});
+    expect(onChange).not.toHaveBeenCalled();
+    expect(api.answerPersonalAgentTaskInput).toHaveBeenCalledTimes(1);
+    if(status===404){
+      expect(screen.getByTestId('personal-answer-draft').textContent).toContain('Private draft');
+      expect(screen.getByText(inboxNotice.title)).toBeTruthy();
+      expect(screen.queryByText('personalAgentSignInHint')).toBeNull();
+    }else{
+      expect(screen.getByText('personalAgentSignInHint')).toBeTruthy();
+      expect(screen.queryByDisplayValue('Private draft')).toBeNull();
+      expect(screen.queryByTestId('personal-answer-draft')).toBeNull();
+      expect(screen.queryByText(inboxNotice.title)).toBeNull();
+      expect(bell.nextElementSibling).toBeNull();
+    }
+  });
+
+  it('rejects late reads and independent polls until the user retries after denial',async()=>{
+    vi.useFakeTimers({toFake:['setInterval','clearInterval']});
+    try{
+      api.readPersonalAgentPending.mockResolvedValue(list(input));
+      api.readPersonalAgentNotifications.mockResolvedValue(inboxPage);
+      const {bell}=mount();
+      fireEvent.click(bell);
+      const action=await screen.findByText('personalUpdateViewTask');
+      let release!:()=>void;
+      const pending=new Promise<void>(done=>{release=done;});
+      api.readPersonalAgentPending.mockReturnValueOnce(pending.then(()=>list(input)));
+      api.readPersonalAgentNotifications.mockReturnValueOnce(pending.then(()=>inboxPage));
+      api.markPersonalAgentNotificationRead.mockRejectedValueOnce({status:401});
+      fireEvent.focus(window);
+      await act(async()=>{fireEvent.click(action);});
+      const reads=api.readPersonalAgentNotifications.mock.calls.length;
+      await act(async()=>{release();await vi.advanceTimersByTimeAsync(31000);});
+      expect(api.readPersonalAgentNotifications).toHaveBeenCalledTimes(reads);
+      expect(screen.getByRole('alert').textContent).toBe('personalAgentSignInHint');
+      expect(bell.nextElementSibling).toBeNull();
+    }finally{vi.useRealTimers();}
+  });
+
+  it('retains the open answer on a temporary error but closes it after access is denied',async()=>{
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    const {bell}=await openQuestion();
+    fireEvent.change(screen.getByLabelText('personalTaskAnswer'),{target:{value:'Private draft'}});
+    api.readPersonalAgentNotifications.mockRejectedValueOnce({status:503});
+    await act(async()=>{fireEvent.focus(window);});
+    expect(screen.getByDisplayValue('Private draft')).toBeTruthy();
+    api.readPersonalAgentNotifications.mockRejectedValueOnce({status:401});
+    signalPersonalAgentUpdate('owner');
+    await screen.findByText('personalAgentSignInHint');
+    await waitFor(()=>expect(screen.queryByDisplayValue('Private draft')).toBeNull());
+    expect(screen.queryByText(input.title)).toBeNull();
+    expect(bell.nextElementSibling).toBeNull();
+    expect(api.answerPersonalAgentTaskInput).not.toHaveBeenCalled();
+  });
+
+  it.each([401,404])('distinguishes a rejected receipt (%i) from a missing notification',async status=>{
+    api.readPersonalAgentPending.mockResolvedValue(list(input));
+    api.readPersonalAgentNotifications.mockResolvedValue(inboxPage);
+    api.markPersonalAgentNotificationRead.mockRejectedValueOnce({status});
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
+    const action=await screen.findByText('personalUpdateViewTask');
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[],total:0,unread:0});
+    await act(async()=>{fireEvent.click(action);});
+    expect(screen.queryByText(inboxNotice.title)).toBeNull();
+    expect(Boolean(screen.queryByText(input.title))).toBe(status===404);
+    expect(Boolean(screen.queryByText('personalAgentSignInHint'))).toBe(status===401);
+    expect(onTask).not.toHaveBeenCalled();
   });
 
   it('returns to the bell after opening the full task from a notification', async()=>{
