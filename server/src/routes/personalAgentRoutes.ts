@@ -179,6 +179,11 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
 
   app.get('/api/personal-agent/tasks/:roomId',withProfile(async(req,res,profile)=>{
     if(!options.tasks)return res.status(503).json({error:'Tasks are unavailable'});
+    if(req.query.view==='answers'){
+      if(req.query.requestId!==undefined || req.query.beforeMessageId!==undefined)throw new RangeError('Invalid answer page');
+      return res.json(await options.tasks.answers(profile.clientId,req.params.roomId,req.query.beforeAnswerId));
+    }
+    if(req.query.beforeAnswerId!==undefined)throw new RangeError('Invalid answer page');
     if(req.query.view==='history')return res.json(await options.tasks.history(profile.clientId,req.params.roomId,req.query.beforeMessageId,req.query.requestId));
     return res.json(await options.tasks.detail(profile.clientId,req.params.roomId,req.query.beforeMessageId,req.query.requestId));
   }));

@@ -348,9 +348,17 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
              ($1 || '-anchor', $1, $2, 'Follow-up', now(), 'ai', $1 || '-t102', 205)`, [roomId, owner]);
     await pool.query(`INSERT INTO media_assets(id, room_id, message_id, object_key, kind, mime_type, byte_size, created_at)
       VALUES ($1 || '-asset', $1, $1 || '-photo', $1 || '/private', 'image', 'image/png', 14, now())`, [roomId]);
-    await pool.query(`INSERT INTO personal_agent_input_requests(id, client_id, room_id, turn_id, question, fields, created_at, answered_at)
-      SELECT $1 || '-q' || n, $2, $1, $1 || '-t' || n, 'Ready?', '[]', now(), CASE WHEN n = 1 THEN now() END
+    await pool.query(`INSERT INTO personal_agent_input_requests(id, client_id, room_id, turn_id, question, fields, created_at, answered_at, answer)
+      SELECT $1 || '-q' || n, $2, $1, $1 || '-t' || n, 'Ready?', '[]', now(), CASE WHEN n = 1 THEN now() END,
+        CASE WHEN n = 1 THEN '{"text":"yes","fields":{}}'::jsonb END
       FROM generate_series(1, 102) n`, [roomId, owner]);
+    // The saved answer falls outside the 100-row window occupied by unanswered
+    // questions, of which only the latest turn's question is still actionable.
+    const detail = await tasks.detail(owner, roomId);
+    assert.deepEqual(detail.requests.map(row => row.id), [roomId + '-q102']);
+    assert.ok('savedAnswerCount' in detail);
+    assert.equal(detail.savedAnswerCount, 1);
+    assert.equal((await tasks.answers(owner, roomId)).answers[0].answer.text, 'yes');
     const anchor = roomId + '-anchor';
     const page = await tasks.history(owner, roomId, anchor, roomId + '-q1');
     const full = await tasks.detail(owner, roomId, anchor, roomId + '-q1');
@@ -369,6 +377,50 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
     assert.equal((await tail()).hasMore, false);
     await pool.query('DELETE FROM room_messages WHERE id = $1', [anchor]);
     await assert.rejects(tasks.history(owner, roomId, anchor), {code:'PAGINATION_BOUNDARY_EXPIRED'});
+  });
+
+  it('pages saved answers by the exact answer time through ties and late replies', async () => {
+    await store.ensurePersonalAgentProfile(owner);
+    const {id} = await store.createPersonalAgentThread(owner, 'Saved answers');
+    const tasks = new PersonalAgentTaskService(store as any);
+    await pool.query(`INSERT INTO room_agent_turns(id, room_id, status, started_at, backend, assistant_name, updated_at)
+      VALUES ($1, $1, 'complete', now(), 'codex-app-server', 'Agent', now())`, [id]);
+    await pool.query(`INSERT INTO personal_agent_input_requests(id, client_id, room_id, turn_id, question, fields, created_at, answered_at, answer)
+      SELECT $1 || '-' || lpad(n::text,3,'0'), $2, $1, $1, 'City?', '[]', now() + n * interval '1 second',
+        CASE WHEN n > 0 THEN $3::timestamptz + CASE WHEN n = 1 THEN interval '1 microsecond' ELSE interval '0' END END,
+        CASE WHEN n > 0 THEN '{"text":"Tokyo","fields":{}}'::jsonb END FROM generate_series(0,100) n`, [id, owner, now]);
+    const detail = await tasks.detail(owner, id);
+    assert.ok('savedAnswerCount' in detail);
+    assert.equal(detail.savedAnswerCount, 100);
+    assert.equal(detail.requests.filter(r => r.answeredAt).length, 99);
+    assert.equal('savedAnswerCount' in detail.requests[0], false);
+    assert.deepEqual(detail.requests.slice(0,3).map(row => row.id), [id+'-000', id+'-100', id+'-099']);
+    const first = await tasks.answers(owner, id);
+    assert.equal(first.total, 100);
+    assert.equal(first.answers.length, 20);
+    assert.deepEqual(first.answers[0], {id:id+'-001', question:'City?', answeredAt:now, answer:{text:'Tokyo', fields:{}}});
+    const other = await store.createPersonalAgentThread(owner, 'Other task');
+    await assert.rejects(tasks.answers(owner, id, id+'-000'), {statusCode:409});
+    await assert.rejects(tasks.answers(owner, other.id, id+'-001'), {statusCode:409});
+    await assert.rejects(tasks.answers('other', id, id+'-001'), {statusCode:404});
+
+    await pool.query(`UPDATE personal_agent_input_requests SET answer='{"text":"Paris","fields":{}}',
+      answered_at=$2::timestamptz + interval '2 microseconds' WHERE id=$1`, [id+'-000', now]);
+    const refreshed = await tasks.detail(owner, id);
+    assert.ok('savedAnswerCount' in refreshed);
+    assert.equal(refreshed.savedAnswerCount, 101);
+    assert.deepEqual(refreshed.requests.slice(0,20).map(row => row.id), first.answers.map(row => row.id));
+    assert.equal((await tasks.answers(owner, id)).answers[0].id, id+'-000');
+    const seen = first.answers.map(row => row.id);
+    for (let i=1; i<=4; i++) {
+      const page = await tasks.answers(owner, id, seen.at(-1));
+      assert.equal(page.hasMore, i<4);
+      seen.push(...page.answers.map(row => row.id));
+    }
+    assert.deepEqual(seen, [id+'-001', ...Array.from({length:99}, (_,i) => id+'-'+String(100-i).padStart(3,'0'))]);
+    assert.deepEqual(await tasks.answers(owner, id, seen.at(-1)), {answers:[],total:101,hasMore:false});
+    await pool.query('DELETE FROM personal_agent_input_requests WHERE id=$1', [seen[0]]);
+    await assert.rejects(tasks.answers(owner, id, seen[0]), {statusCode:409});
   });
 
   it('pages newest task results across turns, timestamp ties and inserts without losing microseconds', async () => {

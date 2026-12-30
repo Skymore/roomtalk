@@ -37,7 +37,8 @@ export interface PersonalAgentRound {
   turnId: string;
 }
 export type PersonalAgentRoundResult = { room: Room } | { notification: PersonalAgentNotification } | null;
-export type PersonalAgentRoundInput = PersonalAgentInputRequest & { continuationPending?: boolean };
+export type PersonalAgentRoundInput = PersonalAgentInputRequest & { continuationPending?: boolean; savedAnswerCount?: number };
+export type PersonalAgentSavedAnswer = Required<Pick<PersonalAgentInputRequest, 'id' | 'question' | 'answer' | 'answeredAt'>>;
 export interface PersonalAgentResultPageOptions {
   roomId: string;
   limit: number;
@@ -867,6 +868,7 @@ export interface DurableRoomStore {
   savePersonalAgentInputRequest?(input: PersonalAgentInputRequest): Promise<PersonalAgentInputRequest | null>;
   readPersonalAgentInputRequest?(clientId: string,roomId: string,id: string): Promise<PersonalAgentInputRequest|null>;
   readPersonalAgentInputRequests?(clientId: string, roomId: string): Promise<PersonalAgentRoundInput[]>;
+  readPersonalAgentAnswers?(clientId: string, roomId: string, beforeAnswerId?: string): Promise<{answers: PersonalAgentSavedAnswer[]; total: number; hasMore: boolean} | null>;
   answerPersonalAgentInputRequest?(clientId: string, id: string, answer: NonNullable<PersonalAgentInputRequest['answer']>, continuation: Message): Promise<{ request: PersonalAgentInputRequest; outcome: PersonalAgentRoundResult; changed: boolean } | null>;
   savePersonalAgentFile?(file: PersonalAgentFile, claim?: { roomId: string; turnId: string }): Promise<PersonalAgentFile | null>;
   // 'missing' permits a first download. A null result rejects a stale connection or turn.
@@ -1229,6 +1231,9 @@ export class CompositeRoomStore implements RoomStore {
   }
   readPersonalAgentInputRequest(clientId: string,roomId: string,id: string) { return this.durableStore.readPersonalAgentInputRequest!(clientId,roomId,id); }
   readPersonalAgentInputRequests(clientId: string,roomId: string) { return this.durableStore.readPersonalAgentInputRequests!(clientId,roomId); }
+  readPersonalAgentAnswers(clientId: string, roomId: string, beforeAnswerId?: string) {
+    return this.durableStore.readPersonalAgentAnswers!(clientId,roomId,beforeAnswerId);
+  }
   async answerPersonalAgentInputRequest(clientId:string,id:string,answer:NonNullable<PersonalAgentInputRequest['answer']>,continuation:Message){
     const saved=await this.durableStore.answerPersonalAgentInputRequest!(clientId,id,answer,continuation);
     if(saved?.outcome && 'room' in saved.outcome)await this.invalidateRoomMessagesCache(continuation.roomId);

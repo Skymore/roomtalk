@@ -94,6 +94,29 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('keeps saved answers separate from message and single-question reads', async () => {
+    const page = {answers:[{id:'first', question:'City?', answer:{text:'Osaka',fields:{}}, answeredAt:now}], total:21, hasMore:false};
+    const tasks = new PersonalAgentTaskService({
+      readRoomByIdStrict: async () => privateRoom,
+      readPersonalAgentWatches: async () => ({watches:[]}),
+      readPersonalAgentAnswers: async (owner:string, room:string, before?:string) => {
+        assert.equal(owner, 'owner');
+        assert.equal(room, privateRoom.id);
+        if (before === 'offline') throw new Error('offline');
+        return before === 'second' ? page : null;
+      },
+    } as any);
+    const {request} = await startServer({tasks});
+    const url = '/api/personal-agent/tasks/private-main?clientId=owner&view=answers';
+    for (const invalid of ['beforeAnswerId=', 'beforeAnswerId=a&beforeAnswerId=b', 'beforeMessageId=m', 'requestId=q']) {
+      assert.equal((await request(url + '&' + invalid)).status, 400);
+    }
+    assert.equal((await request(url + '&beforeAnswerId=missing')).status, 409);
+    assert.equal((await request(url + '&beforeAnswerId=offline')).status, 500);
+    assert.equal((await request(url, 'other')).status, 401);
+    assert.deepEqual(await (await request(url + '&beforeAnswerId=second')).json(), page);
+  });
+
   it('requires a task history boundary and separates expired, unavailable and failed reads', async () => {
     const tasks = new PersonalAgentTaskService({
       readRoomByIdStrict: async () => privateRoom,

@@ -1837,12 +1837,37 @@ export class PostgresStore implements DurableRoomStore {
     return result.rows[0] ? this.mapPersonalAgentInputRequest(result.rows[0]) : null;
   }
   async readPersonalAgentInputRequests(clientId: string, roomId: string): Promise<PersonalAgentRoundInput[]> {
+    // Count before the mixed window, where unanswered inputs can displace every saved answer.
     const rows = await this.pool.query(`SELECT * FROM (
-      SELECT * FROM personal_agent_input_requests WHERE client_id = $1 AND room_id = $2
+      SELECT *, count(*) FILTER (WHERE answered_at IS NOT NULL AND answer IS NOT NULL) OVER () AS saved_answer_count
+      FROM personal_agent_input_requests WHERE client_id = $1 AND room_id = $2
       ORDER BY (turn_id = (SELECT id FROM room_agent_turns WHERE room_id = $2 ORDER BY started_at DESC, id DESC LIMIT 1)
         AND (answered_at IS NULL OR continuation_pending)) DESC, (answered_at IS NULL) DESC, created_at DESC, id DESC LIMIT 100
-    ) recent ORDER BY created_at, id`, [clientId, roomId]);
-    return rows.rows.map(row => ({ ...this.mapPersonalAgentInputRequest(row), continuationPending: row.continuation_pending }));
+    ) recent ORDER BY answered_at DESC NULLS FIRST, CASE WHEN answered_at IS NOT NULL THEN id END DESC,
+        created_at, id`, [clientId, roomId]);
+    return rows.rows.map(row => ({ ...this.mapPersonalAgentInputRequest(row), continuationPending: row.continuation_pending,
+      savedAnswerCount: Number(row.saved_answer_count) }));
+  }
+
+  async readPersonalAgentAnswers(clientId: string, roomId: string, beforeAnswerId?: string) {
+    const limit = 20;
+    // Keep the cursor at database precision. An invalid anchor yields no rows,
+    // while an exhausted page still yields its total through the left join.
+    const {rows} = await this.pool.query(`WITH saved AS NOT MATERIALIZED (
+        SELECT id, question, answer, answered_at FROM personal_agent_input_requests
+        WHERE client_id = $1 AND room_id = $2 AND answered_at IS NOT NULL AND answer IS NOT NULL
+      )
+      SELECT page.*, (SELECT count(*) FROM saved) AS total FROM (
+        SELECT id, answered_at FROM saved WHERE id = $3
+        UNION ALL SELECT NULL, NULL WHERE $3::text IS NULL
+      ) anchor
+      LEFT JOIN saved page ON anchor.id IS NULL OR (page.answered_at, page.id) < (anchor.answered_at, anchor.id)
+      ORDER BY page.answered_at DESC, page.id DESC LIMIT $4`, [clientId, roomId, beforeAnswerId ?? null, limit + 1]);
+    if (!rows.length) return null;
+    const answers = rows[0].id ? rows.slice(0, limit).map(row => ({
+      id:row.id, question:row.question, answer:row.answer, answeredAt:toIsoString(row.answered_at),
+    })) : [];
+    return {answers, total:Number(rows[0].total), hasMore:rows.length > limit};
   }
 
   async answerPersonalAgentInputRequest(clientId: string, id: string, answer: NonNullable<PersonalAgentInputRequest['answer']>, continuation: Message) {

@@ -279,7 +279,14 @@ export interface PersonalAgentInputRequest {
   id:string; roomId:string; turnId:string; question:string; fields:{name:string;type:'text'|'checkbox'}[];
   fileId?:string; answer?:{text:string;fields:Record<string,string|boolean>}; createdAt:string; answeredAt?:string;
 }
+export type PersonalAgentSavedAnswer = Required<Pick<PersonalAgentInputRequest,'id'|'question'|'answeredAt'|'answer'>>;
+export interface PersonalAgentAnswerPage {
+  answers: PersonalAgentSavedAnswer[];
+  total: number;
+  hasMore: boolean;
+}
 export interface PersonalAgentTaskDetail {
+  savedAnswerCount?: number;
   queueIssue?: 'unavailable' | 'limit' | 'credits' | 'membership';
   canRetry: boolean;
   task?:{prompt:string;kind:'plan'|'document'|'finance'|'agent'|'monitor'};
@@ -298,6 +305,11 @@ export const readPersonalAgentTaskHistory = (clientId:string,roomId:string,befor
   const query = new URLSearchParams({view:'history',beforeMessageId});
   if (requestId) query.set('requestId',requestId);
   return request<Pick<PersonalAgentTaskDetail,'messages'|'hasMore'>>(clientId,`/tasks/${encodeURIComponent(roomId)}?${query}`);
+};
+export const readPersonalAgentTaskAnswers = (clientId:string,roomId:string,beforeAnswerId?:string) => {
+  const query = new URLSearchParams({view:'answers'});
+  if (beforeAnswerId) query.set('beforeAnswerId',beforeAnswerId);
+  return request<PersonalAgentAnswerPage>(clientId,`/tasks/${encodeURIComponent(roomId)}?${query}`);
 };
 export const controlPersonalAgentTask=(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry')=>request<{room:Room}>(clientId,`/tasks/${encodeURIComponent(roomId)}/control`,'POST',{action});
 type PersonalAnswer = NonNullable<PersonalAgentInputRequest['answer']>;

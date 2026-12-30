@@ -30,6 +30,7 @@ import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Spinner,T
 import {useTranslation} from 'react-i18next';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 import {controlPersonalAgentTask,readPersonalAgentTask,readPersonalAgentTaskHistory,PersonalAgentAnswerConflict,samePersonalAgentAnswer,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
+import {usePersonalTaskAnswers} from '../hooks/usePersonalTaskAnswers';
 import {PersonalAgentGoogleReview} from './PersonalAgentGoogleReview';
 import {personalTaskStatusKey} from './PersonalAgentActivity';
 import {formatGoalRunTime} from '../utils/personalGoalTime';
@@ -47,7 +48,7 @@ interface SubmitInput<Result=void> { (request:PersonalAgentInputRequest,answer:A
 function AnswerSummary({answer, draft = false, question, inline}: {answer: Answer; draft?: boolean; question?: string; inline?:boolean}) {
   const {t}=useTranslation();
   return <div data-personal-answer={draft || undefined} data-testid={draft ? 'personal-answer-draft' : 'personal-saved-answer'}
-    className={`select-text space-y-1 whitespace-pre-wrap text-sm ${inline ? 'ps-4' : 'rounded-xl bg-content1 p-3'}`}>
+    className={`select-text space-y-1 whitespace-pre-wrap text-sm ${inline ? 'ps-4' : question ? 'py-3' : 'rounded-xl bg-content1 p-3'}`}>
     {!inline && <h4 className="font-medium">{question || t(draft ? 'personalTaskLocalDraft' : 'personalTaskSavedAnswer')}</h4>}
     {answer.text && <p>{answer.text}</p>}
     {!!Object.keys(answer.fields).length && <dl>{Object.entries(answer.fields).map(([name,value])=>
@@ -451,18 +452,25 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
     (!requestId || request.id === requestId)).map(request=>request.id));
   // Keep a keyed form alive when another device resolves the question or it
   // leaves the latest page. Only drafts for this open account and task survive.
+  const saved=usePersonalTaskAnswers(clientId,roomId,requestId || detail?.watch ? undefined : detail,clearUnavailable);
   const retained = new Map(draftRequests.map(request=>[request.id,request]));
   const requests: PersonalAgentInputRequest[] = [];
-  const savedAnswers: React.ReactNode[] = [];
+  const receipts=new Map(saved.answers.map(answer=>[answer.id,answer]));
   for (const request of detail?.requests ?? []) {
-    if (active.has(request.id) || retained.has(request.id) || (request.id === requestId && request.answeredAt)) {
-      requests.push(request);
+    // The answer page may already have the other device's reply while
+    // the latest mixed snapshot still shows the question as pending.
+    const receipt=receipts.get(request.id);
+    if ((active.has(request.id) && !receipt) || retained.has(request.id) || (request.id === requestId && request.answeredAt)) {
+      requests.push(receipt ? {...request,...receipt} : request);
       retained.delete(request.id);
-    } else if (!requestId && request.answeredAt && request.answer) {
-      savedAnswers.push(<AnswerSummary key={request.id} question={request.question} answer={request.answer}/>);
     }
   }
-  requests.push(...retained.values());
+  for (const request of retained.values()) {
+    const receipt=receipts.get(request.id);
+    requests.push(receipt ? {...request,...receipt} : request);
+  }
+  const compared=new Set(requests.filter(request=>request.answer).map(request=>request.id));
+  const answerCount=saved.total-compared.size;
   const prompt = detail?.task?.prompt || messages.find(message => {
     const queued = message.codeAgentQueuedInput;
     if (queued?.personalAgentContinuation || (latestTurn && queued && queued.state !== 'started')) return false;
@@ -557,9 +565,17 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
           onReview={canContinue && !locked && !requestId ? setReview : undefined}/>)}</div>
       </section>}
       {reviewFirst && controls}
-      {savedAnswers.length>0 && <details className="space-y-2 [overflow-wrap:anywhere]">
-        <summary className="cursor-pointer py-2 text-sm">{t('personalTaskSavedAnswer')} ({savedAnswers.length})</summary>
-        {savedAnswers}
+      {!requestId && !detail.watch && answerCount>0 && <details className="[overflow-wrap:anywhere]" onToggle={event=>saved.setOpen(event.currentTarget.open)}>
+        <summary ref={saved.summary} className="min-h-11 cursor-pointer py-3 text-sm">{t('personalTaskSavedAnswer')} ({answerCount})</summary>
+        <div className="divide-y divide-default-200" aria-busy={saved.busy}>
+          {saved.answers.filter(row=>!compared.has(row.id)).map(row=>
+            <AnswerSummary key={row.id} question={row.question} answer={row.answer}/>)}
+        </div>
+        {saved.failed && <p id={saved.errorId} role="alert" className="mb-2 text-sm text-danger">{t('personalTaskAnswersFailed')}</p>}
+        {(saved.hasMore || saved.failed || saved.busy) && <Button ref={saved.button} size="sm" className="min-h-11 h-auto max-w-full whitespace-normal rounded-lg" variant="light"
+          aria-disabled={saved.busy} aria-busy={saved.busy} aria-describedby={saved.failed ? saved.errorId : undefined} onPress={saved.load}>
+          {t(saved.busy?'personalAgentLoading':saved.failed?'retry':'personalTaskMoreAnswers')}
+        </Button>}
       </details>}
       {previousActions.length>0 && <details className="space-y-2">
         <summary className="cursor-pointer py-2 text-sm text-default-500">{t('personalTaskPreviousReceipts')} ({previousActions.length})</summary>

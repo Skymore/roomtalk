@@ -13,7 +13,10 @@ function fixture(overrides:Partial<RoomStore>={}){
     readPersonalAgentFiles:async(owner:string)=>({files:owner==='owner' ? [{id:'pdf',fields:[{name:'Name',type:'text'},{name:'Confirm',type:'checkbox'},{name:'Dropdown',type:'unsupported'}]}] : []}),
     savePersonalAgentInputRequest:async(input:PersonalAgentInputRequest)=>{if(!active)return null;requests.push(input);return input;},
     readPersonalAgentInputRequest:async(owner:string,roomId:string,id:string)=>requests.find(row=>row.clientId===owner && row.roomId===roomId && row.id===id) || null,
-    readPersonalAgentInputRequests:async(owner:string)=>owner==='owner' ? requests : [],
+    readPersonalAgentInputRequests:async(owner:string)=>{
+      const savedAnswerCount=requests.filter(row=>row.answeredAt && row.answer).length;
+      return owner==='owner' ? requests.map(row=>({...row,savedAnswerCount})) : [];
+    },
     answerPersonalAgentInputRequest:async(_owner:string,id:string,answer:PersonalAgentInputRequest['answer'])=>{const row=requests.find(row=>row.id===id)!;row.answer=answer;row.answeredAt=new Date().toISOString();return {request:row,outcome:null};},
     ...overrides,
   } as any,{create:(clientId,roomId,content)=>({id:'answer',clientId,roomId,content,messageType:'text',timestamp:new Date().toISOString(),codeAgentQueuedInput:{state:'queued'}} as Message),wake:async()=>{}});return {service,source,requests,end(){active=false;}};
@@ -85,6 +88,8 @@ describe('durable task input requests',()=>{
       readPersonalAgentTaskMessages:async()=>assert.fail('monitor history should not be queried'),
     });
     assert.deepEqual(await service.history('owner','task','cursor'),{messages:[],hasMore:false});
+    assert.deepEqual(await service.answers('owner','task'),{answers:[],total:0,hasMore:false});
+    await assert.rejects(service.answers('other','task'),{statusCode:404});
     await assert.rejects(service.history('owner','task','cursor','question'),{statusCode:404});
     await assert.rejects(service.history('other','task','cursor'),{statusCode:404});
   });
@@ -95,7 +100,10 @@ describe('durable task input requests',()=>{
     await assert.rejects(service.answer('owner','task',saved.request.id,{fields:{Name:'User',Confirm:'true'}}),/Confirm/);
     const answered=await service.answer('owner','task',saved.request.id,{fields:{Name:'User',Confirm:true}});
     assert.ok(answered.request.answeredAt);assert.deepEqual(answered.request.answer,{text:'',fields:{Name:'User',Confirm:true}});
-    assert.deepEqual((await service.detail('owner','task')).requests[0].answer,answered.request.answer);
+    const detail=await service.detail('owner','task');
+    assert.ok('savedAnswerCount' in detail);
+    assert.equal(detail.savedAnswerCount,1);
+    assert.deepEqual(detail.requests[0].answer,answered.request.answer);
     const repeated=await service.answer('owner','task',saved.request.id,{fields:{Name:'Different',Confirm:false}});
     assert.deepEqual(repeated.request.answer,answered.request.answer);
   });

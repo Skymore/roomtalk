@@ -11,7 +11,7 @@ import { AI_MODEL_ACCESS_ERRORS } from './accountEntitlements';
 const delegationSchema=z.object({kind:z.enum(['plan','document','finance','agent']).default('agent'),title:z.string().trim().min(1).max(160).optional(),goalId:z.string().min(1).max(100).optional(),prompt:z.string().trim().min(1).max(12000),input:z.object({csv:z.string().max(500000).optional(),messageId:z.string().max(1024).optional()}).default({})});
 export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task';
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
-const metadata = ({ clientId: _owner, continuationPending: _pending, ...request }: PersonalAgentRoundInput) => request;
+const metadata = ({ clientId: _owner, continuationPending: _pending, savedAnswerCount: _count, ...request }: PersonalAgentRoundInput) => request;
 const activeTurnId = (room: Room, latest?: RoomAgentTurn) => latest && (latest.status === 'running' || latest.status === 'complete'
   || (latest.status === 'cancelled' && room.personalAgentResumedTurnId === latest.id)) ? latest.id : undefined;
 const queueIssues = new Map<string, 'unavailable' | 'limit' | 'credits' | 'membership'>([
@@ -68,6 +68,14 @@ export class PersonalAgentTaskService {
       }
     }
     return this.store.readPersonalAgentTaskMessages!(roomId,beforeMessageId);
+  }
+  async answers(clientId:string,roomId:string,beforeAnswerId?:unknown){
+    if(beforeAnswerId!==undefined && (typeof beforeAnswerId!=='string' || !beforeAnswerId.trim() || beforeAnswerId.length>100))throw new RangeError('Invalid answer page');
+    const {watch}=await this.openTask(clientId,roomId,undefined,undefined);
+    const page=watch ? (beforeAnswerId ? null : {answers:[],total:0,hasMore:false})
+      : await this.store.readPersonalAgentAnswers!(clientId,roomId,beforeAnswerId);
+    if(!page)throw new PersonalAgentTaskError('Task answers changed',409);
+    return page;
   }
   async detail(clientId:string,roomId:string,before?:unknown,questionId?:unknown){
     const {room,watch,beforeMessageId,requestId}=await this.openTask(clientId,roomId,before,questionId);
@@ -136,7 +144,8 @@ export class PersonalAgentTaskService {
     const head = queue.find(input => input.personalAgentContinuation) ?? queue[0];
     const queueIssue = !beforeMessageId && room.personalAgentTaskStatus === 'queued' && !pendingOutcome
       && head?.state === 'queued' && head.lastError ? queueIssues.get(head.lastError) : undefined;
-    return {room,canRetry,...(queueIssue ? {queueIssue} : {}),task,turns,files:files.files.map(personalFileMetadata),fileTotal:files.total,browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
+    const savedAnswerCount=requests[0]?.savedAnswerCount ?? 0;
+    return {room,canRetry,...(queueIssue ? {queueIssue} : {}),...(requestId ? {} : {savedAnswerCount}),task,turns,files:files.files.map(personalFileMetadata),fileTotal:files.total,browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
   }
   async control(clientId:string,roomId:string,input:Record<string,unknown>){
     const action=input.action;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskAnswers, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -32,6 +32,24 @@ describe('personalAgent API', () => {
       {view:'history',beforeMessageId:'before &2',requestId:'q/1+2'},
       {beforeMessageId:'m+1'},
     ]);
+  });
+
+  it('keeps the saved answer cursor independent of messages and single questions', async () => {
+    const page = {answers:[],total:20,hasMore:false};
+    const fetchMock = vi.fn(async (_url:string) => Response.json(page));
+    vi.stubGlobal('fetch', fetchMock);
+    await readPersonalAgentTaskAnswers('owner','room/1');
+    await expect(readPersonalAgentTaskAnswers('owner','room/1','q+2 &/3')).resolves.toEqual(page);
+    const urls = fetchMock.mock.calls.map(([url])=>new URL(url,location.href));
+    expect(urls.every(url=>url.pathname.endsWith('/tasks/room%2F1'))).toBe(true);
+    expect(urls.map(url=>Object.fromEntries(url.searchParams))).toEqual([
+      {view:'answers'}, {view:'answers',beforeAnswerId:'q+2 &/3'},
+    ]);
+  });
+
+  it.each([401,403,404,409,503])('keeps the status of an unsuccessful answer read (%i)', async status => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Unavailable', { status })));
+    await expect(readPersonalAgentTaskAnswers('owner','room','boundary')).rejects.toMatchObject({status});
   });
 
   it.each([404,409,503])('keeps the status of an unsuccessful history read (%i)', async status => {
