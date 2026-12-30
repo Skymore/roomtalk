@@ -910,6 +910,7 @@ export interface DurableRoomStore {
     message: Message;
     nextRunAt?: string;
     expectedNextRunAt?: string;
+    expectedUpdatedAt?: string;
   }): Promise<{ goal: PersonalAgentGoal; room: Room } | null>;
   generateUniqueRoomId(): Promise<string>;
   appendMessage(message: Message): Promise<Room | null>;
@@ -1365,7 +1366,7 @@ export class CompositeRoomStore implements RoomStore {
   readPersonalAgentTaskTurns(roomId: string, latestOnly?: boolean) {
     return this.durableStore.readPersonalAgentTaskTurns!(roomId, latestOnly);
   }
-  startPersonalAgentGoalRun(input: { clientId: string; goalId: string; room: Room; message: Message; nextRunAt?: string; expectedNextRunAt?: string }) {
+  startPersonalAgentGoalRun(input: { clientId: string; goalId: string; room: Room; message: Message; nextRunAt?: string; expectedNextRunAt?: string; expectedUpdatedAt?: string }) {
     if (!this.durableStore.startPersonalAgentGoalRun) throw new Error('Personal agents require PostgreSQL');
     return this.durableStore.startPersonalAgentGoalRun(input);
   }

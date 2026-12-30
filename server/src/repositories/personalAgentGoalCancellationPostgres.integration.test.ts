@@ -306,6 +306,38 @@ describe('personal goal cancellation', {skip: !url}, () => {
     }
   });
 
+  it('rejects an outdated manual run without consuming a changed occurrence or waking the queue', async () => {
+    const runAt = '2027-01-10T09:00:00.000Z', moved = '2027-01-11T12:00:00.000Z';
+    const opened = await store.savePersonalAgentGoal({ ...goal, schedule: 'once', runAt, nextRunAt: runAt }, goal.updatedAt);
+    const peer = new PostgresStore(pool, logger as any);
+    let wakes = 0;
+    const client = new PersonalAgentScheduler(new CompositeRoomStore(store, {} as RealtimeRoomStore),
+      { resumeQueuedTurns: async () => { wakes++; } }, logger as any, {
+        selectedModel: {id:'test', apiModel:'test', provider:'openai', label:'Test', description:''},
+      });
+    const changed = await peer.savePersonalAgentGoal({ ...opened, runAt:moved, nextRunAt:moved }, opened.updatedAt);
+    await assert.rejects(client.startGoal(opened), PersonalAgentGoalConflictError);
+    assert.deepEqual(await currentGoal(), changed);
+    const paused = await peer.pausePersonalAgentGoal({ ...changed, enabled:false, nextRunAt:undefined }, changed.updatedAt);
+    await assert.rejects(client.startGoal(changed), PersonalAgentGoalConflictError);
+    const stopped = await cancelPersonalAgentGoal(peer as any, paused.goal, execution, paused.goal.updatedAt);
+    await assert.rejects(client.startGoal(paused.goal), PersonalAgentGoalConflictError);
+    await cancelPersonalAgentGoal(peer as any, stopped, execution, stopped.updatedAt, true);
+    await assert.rejects(client.startGoal(stopped), PersonalAgentGoalConflictError);
+    assert.equal(wakes, 0);
+    assert.equal((await store.readPersonalAgentRooms(owner)).length, 1);
+    assert.equal((await pool.query('SELECT id FROM room_messages WHERE client_id=$1', [owner])).rows.length, 0);
+  });
+
+  it('reuses one queued or active task when two manual runs read the same goal', async () => {
+    const [first, second] = await Promise.all([scheduler.startGoal(goal), scheduler.startGoal(goal)]);
+    assert.equal(first.room.id, second.room.id);
+    assert.equal((await store.readMessagesByRoom(first.room.id)).length, 1);
+    const active = await turn(first.room.id, 'running');
+    assert.ok(await store.acquireCodeAgentRoomLease(first.room.id, active, 'worker', new Date().toISOString(), 60000));
+    assert.equal((await scheduler.startGoal(goal)).room.id, first.room.id);
+  });
+
   it('does not return a paused queue or an already finished turn for an explicit new run', async () => {
     const first = (await scheduler.startGoal(goal)).room;
     goal = (await store.readPersonalAgentGoals(owner))[0];
@@ -318,7 +350,8 @@ describe('personal goal cancellation', {skip: !url}, () => {
     const done = await turn(next.id, 'complete');
     assert.ok(await store.acquireCodeAgentRoomLease(next.id, done, 'post-turn-cleanup', new Date().toISOString(), 60000));
     assert.equal((await store.readPersonalAgentGoals(owner))[0].lastRun?.status, 'complete');
-    assert.notEqual((await scheduler.startGoal(paused)).room.id, next.id);
+    await assert.rejects(scheduler.startGoal(paused), PersonalAgentGoalConflictError);
+    assert.notEqual((await scheduler.startGoal(await currentGoal())).room.id, next.id);
   });
 
   it('reports committed deletion when the runner belongs to a different App', async () => {

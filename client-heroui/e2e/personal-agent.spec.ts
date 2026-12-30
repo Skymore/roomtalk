@@ -489,7 +489,7 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   const completed=page.getByTestId('personal-completed-goals');
   await expect(completed).not.toHaveAttribute('open','');
   await completed.locator('summary').click();await goalRow.click();
-  await expect(sheet.getByText('Completed',{exact:true})).toBeVisible();
+  await expect(sheet.getByRole('paragraph').filter({hasText:/^Completed$/})).toBeVisible();
   await expect(sheet.getByRole('checkbox',{name:'Prepare a weekly plan',exact:true})).toBeChecked();
   await expect(sheet.getByRole('checkbox',{name:'Prepare a weekly plan',exact:true})).toBeDisabled();
   await expect(sheet.getByRole('button',{name:'Resume',exact:true})).toHaveCount(0);
@@ -1907,13 +1907,15 @@ test('uses the source goal categories, read-only list and milestone-preserving c
   await expect(sheet.getByRole('banner').filter({hasText:'Plan: Emergency fund'})).toBeVisible();
   const token=(await page.evaluate(()=>localStorage.getItem('clientAuthToken')))!;await expectCompletedTurn(request,clientId,token,task.id);
   await sheet.getByRole('button',{name:'Close',exact:true}).click();await page.reload();await page.getByRole('button',{name:'Goals',exact:true}).click();await row.click();
-  await expect(sheet.getByRole('button').filter({hasText:'Plan: Emergency fund'})).toBeVisible();
+  const planRun=sheet.getByRole('button').filter({hasText:'Plan: Emergency fund'});
+  await expect(planRun.getByText('Completed',{exact:true})).toBeVisible();
+  await expect(planRun.locator('time')).toHaveAttribute('datetime',task.createdAt);
   const snapshot=await (await request.get(`${serverURL}/api/personal-agent`,{headers:accountHeaders(clientId,token)})).json();
   expect(snapshot.goals[0].category).toBe('Finances');expect(snapshot.goals[0].prompt).toBe(description);expect(snapshot.goals[0].milestones[0].done).toBe(false);expect(task.personalAgentGoalId).toBe(snapshot.goals[0].id);
   await sheet.getByRole('button',{name:'Complete goal',exact:true}).click();await expect(sheet).toHaveCount(0);
   const completed=page.getByTestId('personal-completed-goals');
   await expect(row).not.toBeVisible();await completed.locator('summary').click();await row.click();
-  await expect(sheet.getByText('Completed',{exact:true})).toBeVisible();
+  await expect(sheet.getByRole('paragraph').filter({hasText:/^Completed$/})).toBeVisible();
   await expect(sheet.getByRole('checkbox',{name:'Review my budget',exact:true})).not.toBeChecked();
   await expect(sheet.getByRole('checkbox',{name:'Review my budget',exact:true})).toBeDisabled();
   await expect(sheet.getByRole('button',{name:'Resume',exact:true})).toHaveCount(0);
@@ -1921,9 +1923,9 @@ test('uses the source goal categories, read-only list and milestone-preserving c
   await sheet.getByRole('button',{name:'Close',exact:true}).click();await page.reload();
   await page.getByRole('button',{name:'Goals',exact:true}).click();await expect(row).not.toBeVisible();
   await completed.locator('summary').click();await row.click();
-  await expect(sheet.getByText('Completed',{exact:true})).toBeVisible();
+  await expect(sheet.getByRole('paragraph').filter({hasText:/^Completed$/})).toBeVisible();
   await expect(sheet.getByRole('checkbox',{name:'Review my budget',exact:true})).not.toBeChecked();
-  await expect(sheet.getByRole('button').filter({hasText:'Plan: Emergency fund'})).toBeVisible();
+  await expect(planRun.getByText('Completed',{exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:'/tmp/roomtalk-openmuse-goal-detail-mobile.png',fullPage:true});
 });
 

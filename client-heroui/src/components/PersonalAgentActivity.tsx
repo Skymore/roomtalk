@@ -64,7 +64,9 @@ export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;pausing?
       {plan.length>0 && <span className="mt-2 block h-1 overflow-hidden rounded-full bg-default-200" aria-hidden="true">
         <span className="block h-full bg-secondary" style={{width:`${Math.round(done/plan.length*100)}%`}}/>
       </span>}
-      {room.personalAgentTaskSummary && <span className={`mt-2 whitespace-pre-wrap text-default-600 ${compact?'line-clamp-2':'line-clamp-4'}`}>{room.personalAgentTaskSummary}</span>}
+      {room.personalAgentTaskSummary && <span className={`mt-2 whitespace-pre-wrap text-default-600 ${compact?'line-clamp-2':'line-clamp-4'}`}>
+        {status==='error' && room.personalAgentTaskSummary==='Response interrupted.' ? t('personalTaskInterrupted') : room.personalAgentTaskSummary}
+      </span>}
     </span>
     <ChevronRight size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-default-500"/>
   </button>;

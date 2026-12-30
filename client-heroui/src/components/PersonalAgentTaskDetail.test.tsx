@@ -900,6 +900,38 @@ describe('OpenMuse task detail layout',()=>{
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));});
     expect(api.controlPersonalAgentTask).toHaveBeenCalledWith('owner','task','pause');
   });
+  it('translates a confirmed interruption before retry and keeps partial output in the timeline',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='error';
+    data.turns[0].status='error';
+    data.canRetry=true;
+    const failure=data.messages.at(-1)!;
+    failure.content='Response interrupted.';
+    failure.status='error';
+    failure.isError=true;
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    const alert=await screen.findByRole('alert');
+    expect(alert.textContent).toBe('personalTaskInterrupted');
+    expect(alert.compareDocumentPosition(screen.getByText('personalTaskRetry')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(failure.content)).toBeNull();
+    const partial={...failure,content:'My unfinished report'};
+    api.readPersonalAgentTask.mockResolvedValue({...data,turns:[{...data.turns[0],finalMessageId:undefined}],messages:[partial]});
+    await act(async()=>{fireEvent.focus(window);});
+    expect(within(screen.getByTestId('personal-task-timeline')).getByText(partial.content)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByTestId('personal-task-outcome')).toBeNull();
+    expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+  });
+  it('retains the exact original text when the final message lacks an error marker',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='error';
+    data.turns[0].status='error';
+    data.messages.at(-1)!.content='Response interrupted.';
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    expect((await screen.findByRole('alert')).textContent).toBe('Response interrupted.');
+  });
   it('shows failed execution as an error instead of a completed result, while retaining retry',async()=>{
     const data=detail();data.room.personalAgentTaskStatus='error';data.canRetry=true;data.turns[0].status='error';data.messages.at(-1)!.content='Could not save the result';
     data.turns[0].startedAt='2026-10-07T11:55:00Z';

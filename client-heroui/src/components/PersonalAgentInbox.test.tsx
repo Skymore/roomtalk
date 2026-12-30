@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MotionGlobalConfig } from 'framer-motion';
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PersonalAgentPendingItem, PersonalAgentTaskDetail, PersonalGoogleAction } from '../utils/personalAgent';
@@ -425,6 +426,23 @@ describe('Personal Agent pending items', () => {
     expect(screen.queryByTestId('personal-pending-item')).toBeNull();
   });
 
+  it('localizes only the interrupted error notice and opens its original task',async()=>{
+    const notice={id:'task:m5',kind:'task_error',title:'Train times',body:'Response interrupted.',roomId:'daily-5',createdAt:time};
+    const notifications=[notice,{...notice,id:'done',kind:'task_complete',roomId:'done'},
+      {...notice,id:'other',body:'Response interrupted. Check your file.',roomId:'other'}];
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications,total:3,unread:3});
+    api.markPersonalAgentNotificationRead.mockResolvedValue({notification:{...notice,readAt:time}});
+    const {bell,onTask}=mount();
+    fireEvent.click(bell);
+    const [first,second,third]=await screen.findAllByTestId('personal-update-card');
+    expect(within(first).getByText('personalTaskInterrupted')).toBeTruthy();
+    expect(within(second).getByText(notice.body)).toBeTruthy();
+    expect(within(third).getByText(notifications[2].body)).toBeTruthy();
+    fireEvent.click(within(first).getByRole('button',{name:'personalUpdateViewTask',description:notice.title}));
+    await waitFor(()=>expect(onTask).toHaveBeenCalledWith(notice.roomId));
+    expect(api.markPersonalAgentNotificationRead.mock.calls).toEqual([['owner',notice.id]]);
+  });
+
   it('shows one action per pending item and formats both lists in the interface language',async()=>{
     const notice={id:'notice',title:'Trip',body:'Which station?',roomId:'main',createdAt:time};
     api.readPersonalAgentPending.mockResolvedValue(list(input,review));
@@ -793,7 +811,11 @@ describe('Personal Agent pending items', () => {
     expect(onTask).not.toHaveBeenCalled();
   });
 
-  it('returns to the bell after opening the full task from a notification', async()=>{
+  it('returns to the bell after opening the full task from a notification', async({onTestFinished})=>{
+    // Keep both focus scopes mounted through the handoff. Only skip the animation frames.
+    const previous=MotionGlobalConfig.skipAnimations;
+    MotionGlobalConfig.skipAnimations=true;
+    onTestFinished(()=>{MotionGlobalConfig.skipAnimations=previous;});
     const notice={id:'earlier',roomId:'main',title:'Earlier update',body:'Done',createdAt:time};
     api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice],unread:1,total:1});
     let reply!: ()=>void;
@@ -817,8 +839,7 @@ describe('Personal Agent pending items', () => {
     expect(document.activeElement === screen.getByRole('dialog')).toBe(true);
     await act(async()=>reply());
     await screen.findByText('Main chat');
-    // Keep HeroUI’s exit animation so focus transfers through both dialogs.
-    await waitFor(()=>expect(screen.queryByText(notice.title)).toBeNull(), {timeout:3000});
+    await waitFor(()=>expect(screen.queryByText(notice.title)).toBeNull());
     expect(screen.getAllByLabelText('personalTaskAnswer')).toHaveLength(2);
     fireEvent.keyDown(document.activeElement!,{key:'Escape'});
     await waitFor(()=>expect(document.activeElement === bell).toBe(true));

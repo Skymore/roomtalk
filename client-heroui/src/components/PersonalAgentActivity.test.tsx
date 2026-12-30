@@ -33,3 +33,15 @@ it('distinguishes an empty filter from a workspace without tasks', () => {
   expect(screen.getByText('personalTaskActivityEmpty')).toBeTruthy();
   expect(screen.queryByText('personalTaskActivityEmptyHint')).toBeNull();
 });
+
+it('translates only the exact interrupted task error summary',()=>{
+  const interrupted={...room,personalAgentTaskStatus:'error' as const,personalAgentTaskSummary:'Response interrupted.'};
+  render(<PersonalAgentActivity clientId="owner" onTask={vi.fn()} rooms={[
+    interrupted,
+    {...interrupted,id:'done',personalAgentTaskStatus:'complete'},
+    {...interrupted,id:'other',personalAgentTaskSummary:'Response interrupted. Check your file.'},
+  ]}/>);
+  expect(screen.getByText('personalTaskInterrupted').closest('button')?.dataset.roomId).toBe('task');
+  expect(screen.getByText('Response interrupted.').closest('button')?.dataset.roomId).toBe('done');
+  expect(screen.getByText('Response interrupted. Check your file.')).toBeTruthy();
+});

@@ -86,7 +86,7 @@ function GoalSchedule({goal,detail=false}:{goal:PersonalAgentGoal;detail?:boolea
 }
 
 export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goals,rooms,onGoalsChange,onRefresh,showSuccess,showError})=>{
-  const {t}=useTranslation();
+  const {t,i18n}=useTranslation();
   const scheduleId=React.useId();
   const [category,setCategory]=React.useState<string>();
   const [selected,setSelected]=React.useState<string>();
@@ -109,6 +109,10 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const busy=!!pending;
   const [error,setError]=React.useState('');
   const goal=goals.find(item=>item.id===selected);
+  const runTimeZone=goal?.schedule==='manual'?undefined:goal?.timezone;
+  const runDate=React.useMemo(()=>new Intl.DateTimeFormat(i18n.language,{
+    timeZone:runTimeZone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23',
+  }),[i18n.language,runTimeZone]);
   const stale=editing && (editing.conflict || editing.base.updatedAt!==goal?.updatedAt);
   const enable=editing && !editing.base.enabled && draft.schedule!=='manual';
   const activeGoals=goals.filter(item=>!item.completedAt);
@@ -296,15 +300,24 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
         <Button size="sm" variant="light" color="danger" isDisabled={busy} onPress={()=>confirm('delete')}>{t('personalGoalDelete')}</Button>
       </div>
       <div className="divide-y divide-divider empty:hidden">
-        {rooms.filter(room=>room.personalAgentGoalId===goal.id).map(room=>
-          <button key={room.id} type="button" disabled={busy} className={rowClass}
+        {rooms.filter(room=>room.personalAgentGoalId===goal.id).map(room=>{
+          const created=Date.parse(room.createdAt);
+          const hasTime=Number.isFinite(created);
+          const showName=!hasTime || room.name!==goal.title;
+          return <button key={room.id} type="button" disabled={busy} className={rowClass}
             onClick={()=>{setSelected(undefined);setTaskId(room.id);}}>
-            <span className="min-w-0 flex-1">{room.name}
-              <span className="mt-1 block text-xs text-default-500">{t('personalAgentViewWork')}
-                {room.personalAgentTaskStatus && ` · ${t(personalTaskStatusKey(room))}`}</span>
+            <span className="min-w-0 flex-1">
+              {showName && <span className="block font-medium">{room.name}</span>}
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                {hasTime && <time dateTime={room.createdAt} className={showName?'text-xs text-default-600':'font-medium'}>{runDate.format(created)}</time>}
+                {room.personalAgentTaskStatus && <span className={room.personalAgentTaskStatus==='error'?'text-xs text-danger':'text-xs text-default-600'}>
+                  {t(personalTaskStatusKey(room))}
+                </span>}
+              </span>
             </span>
             <ChevronRight size={16} className="shrink-0 text-default-500" aria-hidden="true"/>
-          </button>)}
+          </button>;
+        })}
       </div>
     </div>}</ModalBody></ModalContent></Modal>
     {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} isOpen onClose={()=>setTaskId(undefined)} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}

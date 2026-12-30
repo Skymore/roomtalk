@@ -645,6 +645,55 @@ describe('personal agent round continuations', { skip: !url }, () => {
     return { ...source, fail };
   }
 
+  for (const kind of ['goal', 'task'] as const) {
+    it('records one interruption for an unanswered ' + kind + ' without restarting it', async () => {
+      const { roomId, turn, tasks, fail } = await interruptible(kind);
+      await tasks.request({ clientId: owner, roomId, turnId: turn.id }, { question: 'Which ticket?' });
+      assert.equal(await store.failOrphanedStreamingMessages('Response interrupted.'), 0);
+      assert.equal((await tasks.detail(owner, roomId)).messages[0].status, 'streaming');
+      await fail('crash');
+      const detail = await tasks.detail(owner, roomId);
+      assert.equal(detail.room.personalAgentTaskStatus, 'error');
+      assert.equal(detail.canRetry, true);
+      assert.equal(detail.requests.length, 0);
+      assert.equal(detail.messages.length, 1);
+      assert.equal(detail.messages[0].content, 'Response interrupted.');
+      assert.equal(detail.turns[0].finalMessageId, detail.messages[0].id);
+      const room = (await store.readPersonalAgentRooms(owner)).find(item => item.id === roomId);
+      assert.equal(room?.personalAgentTaskSummary, 'Response interrupted.');
+      const { notifications } = await store.readPersonalAgentNotifications(owner);
+      assert.deepEqual(notifications.map(n => [n.roomId, n.kind]), [[roomId, 'task_error']]);
+      await store.markPersonalAgentNotificationRead(owner, notifications[0].id);
+      await store.failInterruptedRoomAgentTurns();
+      const notices = await store.readPersonalAgentNotifications(owner);
+      assert.equal(notices.total, 1);
+      assert.equal(notices.unread, 0);
+      assert.equal(await store.claimNextCodeAgentQueuedMessage(roomId), null);
+    });
+  }
+
+  it('preserves partial text across both recovery scans without labeling it as a failure reason', async () => {
+    const { roomId, turn, tasks } = await interruptible('goal');
+    const partial = 'North station 04:15';
+    await pool.query('UPDATE room_messages SET content=$2 WHERE turn_id=$1', [turn.id, partial]);
+    await expireLease(roomId);
+    assert.equal(await store.failOrphanedStreamingMessages('Response interrupted.'), 0);
+    assert.equal(await store.failInterruptedRoomAgentTurns(), 1);
+    const detail = await tasks.detail(owner, roomId);
+    assert.equal(detail.messages[0].content, partial);
+    assert.equal(detail.messages[0].status, 'error');
+    assert.equal(detail.turns[0].finalMessageId, undefined);
+    assert.equal((await store.readPersonalAgentNotifications(owner)).total, 1);
+  });
+
+  for (const kind of ['main','side'] as const) {
+    it('does not turn a lost ' + kind + ' chat into a task update', async () => {
+      const { fail } = await interruptible(kind);
+      await fail('crash');
+      assert.equal((await store.readPersonalAgentNotifications(owner)).total, 0);
+    });
+  }
+
   for (const kind of ['goal', 'task'] as const) for (const mode of ['error', 'crash'] as const) {
     it('keeps a reviewed ' + kind + ' stopped after ' + mode + ' despite a queued follow-up', async () => {
       const { roomId, turn, tasks, review, messages, fail } = await interruptible(kind);

@@ -169,7 +169,9 @@ export const PersonalAgentUpdates: React.FC<{
               <h4 id={titleId} className="min-w-0 font-medium">{notice.title}</h4>
               {!notice.readAt && <span className="shrink-0 text-xs font-medium text-secondary">{t('personalNotificationNew')}</span>}
             </div>
-            {notice.body && <p className="select-text whitespace-pre-wrap text-default-600">{notice.body}</p>}
+            {notice.body && <p className="select-text whitespace-pre-wrap text-default-600">
+              {notice.kind==='task_error' && notice.body==='Response interrupted.' ? t('personalTaskInterrupted') : notice.body}
+            </p>}
             <time dateTime={notice.createdAt} className="block text-xs text-default-600">{new Date(notice.createdAt).toLocaleString(i18n.language)}</time>
           </div>
           {notice.readAt && !notice.roomId

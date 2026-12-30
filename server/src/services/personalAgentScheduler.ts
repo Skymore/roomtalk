@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { Logger } from '../logger';
-import { PersonalAgentIdeaConflictError, RoomStore } from '../repositories/store';
+import { PersonalAgentGoalConflictError, PersonalAgentIdeaConflictError, RoomStore } from '../repositories/store';
 import { AIModelOption, CodeAgentMode, PersonalAgentGoal, Room, Message, PersonalAgentNotification } from '../types';
 import { CodeAgentSessionService } from './codeAgentSessionService';
 import { CodexRunSettings, normalizeCodexRunSettings } from './codexRunSettings';
@@ -58,7 +58,7 @@ export class PersonalAgentScheduler {
 
   async startGoal(goal: PersonalAgentGoal): Promise<{ room: Room }> {
     const result = await this.queueGoal(goal);
-    if (!result) throw new Error('Personal agent goal no longer exists');
+    if (!result) throw new PersonalAgentGoalConflictError('This goal changed. Refresh and try again.');
     return result;
   }
 
@@ -113,7 +113,7 @@ export class PersonalAgentScheduler {
     const result = await this.store.startPersonalAgentGoalRun({
       clientId: goal.clientId, goalId: goal.id, room, message,
       nextRunAt: nextPersonalAgentGoalRunAt(goal, new Date(message.timestamp)),
-      ...(expectedNextRunAt ? { expectedNextRunAt } : {}),
+      ...(expectedNextRunAt ? { expectedNextRunAt } : { expectedUpdatedAt: goal.updatedAt }),
     });
     if (!result) return null;
     // Queue admission has already committed. A wake/notification failure must

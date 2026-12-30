@@ -516,7 +516,10 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
         {detail.watch.lastExcerpt && <p className="select-text whitespace-pre-wrap pt-2 text-sm">{detail.watch.lastExcerpt}</p>}
         {detail.watch.error && <p role="alert" className="text-sm text-danger">{detail.watch.error}</p>}
       </section> : prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
-      {failureMessage && <p role="alert" className="select-text whitespace-pre-wrap text-sm text-danger">{failureMessage.content}</p>}
+      {failureMessage && <p role="alert" className="select-text whitespace-pre-wrap text-sm text-danger">
+        {failureMessage.messageType==='ai' && failureMessage.isError && failureMessage.status==='error' && failureMessage.content==='Response interrupted.'
+          ? t('personalTaskInterrupted') : failureMessage.content}
+      </p>}
       {!reviewFirst && controls}
       {currentActions.length>0 && <section aria-label={t('personalTaskReviewsReceipts')}>
         <h3 className="text-sm font-semibold">{t('personalTaskReviewsReceipts')}</h3>

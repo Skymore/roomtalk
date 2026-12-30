@@ -2081,7 +2081,13 @@ export class PostgresStore implements DurableRoomStore {
         COALESCE(watch.updated_at,room.updated_at) AS updated_at,
         review.executing AND NOT review.awaiting AS personal_agent_action_executing,
         (SELECT tool_args->'plan' FROM room_messages WHERE room_id=room.id AND turn_id=turn.id AND tool_name='update_plan' AND jsonb_typeof(tool_args->'plan')='array' ORDER BY position DESC LIMIT 1) AS personal_agent_task_plan,
-        COALESCE(watch.error,left(watch.last_text,1000),(SELECT question FROM personal_agent_input_requests WHERE room_id=room.id AND turn_id=turn.id AND answered_at IS NULL ORDER BY created_at DESC LIMIT 1),(SELECT content FROM room_messages WHERE room_id=room.id AND message_type='ai' ORDER BY position DESC LIMIT 1)) AS personal_agent_task_summary,
+        COALESCE(watch.error,left(watch.last_text,1000),
+          CASE WHEN turn.status='error' THEN (
+            SELECT content FROM room_messages WHERE room_id=room.id AND turn_id=turn.id AND id=turn.final_message_id
+          ) ELSE COALESCE(
+            (SELECT question FROM personal_agent_input_requests WHERE room_id=room.id AND turn_id=turn.id AND answered_at IS NULL ORDER BY created_at DESC LIMIT 1),
+            (SELECT content FROM room_messages WHERE room_id=room.id AND message_type='ai' ORDER BY position DESC LIMIT 1)
+          ) END) AS personal_agent_task_summary,
         CASE WHEN watch.id IS NOT NULL THEN CASE watch.status WHEN 'stopped' THEN 'cancelled' WHEN 'paused' THEN 'paused' ELSE 'scheduled' END
           WHEN room.personal_agent_task_control IS NOT NULL THEN room.personal_agent_task_control
           WHEN turn.status='running' THEN 'running'
@@ -2097,7 +2103,7 @@ export class PostgresStore implements DurableRoomStore {
           ELSE turn.status END AS personal_agent_task_status
       FROM rooms room
       LEFT JOIN personal_agent_watches watch ON watch.room_id=room.id AND watch.client_id=room.personal_agent_owner_id
-      LEFT JOIN LATERAL(SELECT id,status FROM room_agent_turns WHERE room_id=room.id ORDER BY started_at DESC,id DESC LIMIT 1) turn ON TRUE
+      LEFT JOIN LATERAL(SELECT id,status,final_message_id FROM room_agent_turns WHERE room_id=room.id ORDER BY started_at DESC,id DESC LIMIT 1) turn ON TRUE
       LEFT JOIN (
         SELECT data->>'sourceRoomId' AS room_id, data->>'sourceTurnId' AS turn_id,
           bool_or(${AWAITING_TASK_REVIEW}) AS awaiting,
@@ -2488,18 +2494,20 @@ export class PostgresStore implements DurableRoomStore {
           ELSE GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') END
       WHERE client_id=$1 AND kind='action' AND id IN (SELECT id FROM affected)`,
       [clientId, roomId, turnId]);
-    if (!reviews.rowCount || room.personal_agent_task_control || !(room.personal_agent_goal_id || room.personal_agent_task_kind)) return;
-
-    const updated = await client.query<RoomRow>(`UPDATE rooms SET personal_agent_task_control='error', updated_at=clock_timestamp()
-      WHERE id=$1 RETURNING ${ROOM_COLUMNS}`, [roomId]);
+    if (room.personal_agent_task_control || !(room.personal_agent_goal_id || room.personal_agent_task_kind)) return;
     // Normal final messages already create their own task notification.
     if (!hasFinalMessage) {
       const id = 'task:' + turnId;
       await this.insertPersonalNotification(client, {
-        id, clientId, roomId, eventKey: id, kind: 'task_error', title: 'Task needs attention',
-        body: 'This task stopped. Check its action receipts before starting again.', createdAt: completedAt,
+        id, clientId, roomId, eventKey: id, kind: 'task_error', title: reviews.rowCount ? 'Task needs attention' : room.name,
+        body: reviews.rowCount ? 'This task stopped. Check its action receipts before starting again.' : 'Response interrupted.',
+        createdAt: completedAt,
       });
     }
+    // Only reviewed actions need a permanent stop against automatic replay.
+    if (!reviews.rowCount) return;
+    const updated = await client.query<RoomRow>(`UPDATE rooms SET personal_agent_task_control='error', updated_at=clock_timestamp()
+      WHERE id=$1 RETURNING ${ROOM_COLUMNS}`, [roomId]);
     return updated.rows[0];
   }
 
@@ -2601,7 +2609,7 @@ export class PostgresStore implements DurableRoomStore {
     const row=found.rows[0];return row?{roomId:row.room_id,clientId:row.client_id,kind:row.kind,prompt:row.prompt,input:row.input,createdAt:toIsoString(row.created_at)}:null;
   }
 
-  async startPersonalAgentGoalRun(input: { clientId: string; goalId: string; room: Room; message: Message; nextRunAt?: string; expectedNextRunAt?: string }): Promise<{ goal: PersonalAgentGoal; room: Room } | null> {
+  async startPersonalAgentGoalRun(input: { clientId: string; goalId: string; room: Room; message: Message; nextRunAt?: string; expectedNextRunAt?: string; expectedUpdatedAt?: string }): Promise<{ goal: PersonalAgentGoal; room: Room } | null> {
     if (input.room.creatorId !== input.clientId || input.room.personalAgentOwnerId !== input.clientId
       || input.message.clientId !== input.clientId || input.message.roomId !== input.room.id
       || input.message.codeAgentQueuedInput?.state !== 'queued') throw new Error('Invalid personal agent goal run');
@@ -2621,6 +2629,9 @@ export class PostgresStore implements DurableRoomStore {
           )`, [goal.lastRunRoomId, input.clientId]);
         if (pending.rows[0]) return { goal, room: mapRoom(pending.rows[0]) };
       }
+      // A second click can reuse work admitted by the first. Starting new work
+      // requires the version read by the manual request before it prepared the room.
+      if (!input.expectedNextRunAt && goal.updatedAt !== input.expectedUpdatedAt) return null;
       const room = await this.insertPersonalAgentRoom(client, { ...input.room, name: goal.title, personalAgentThreadKind: 'task', personalAgentGoalId: goal.id });
       await client.query(INSERT_MESSAGE_ROW_SQL, messageParams({ ...input.message, content: personalAgentGoalPrompt(goal) }, 0));
       const updated = await client.query(
@@ -5268,10 +5279,13 @@ export class PostgresStore implements DurableRoomStore {
           id: string;
           room_id: string;
           personal_agent_owner_id: string | null;
+          is_active_task: boolean;
           lease_owner: string | null;
           lease_fence: number | string | null;
         }>(
-          `SELECT turn.id, turn.room_id, turn.lease_owner, turn.lease_fence, room.personal_agent_owner_id
+          `SELECT turn.id, turn.room_id, turn.lease_owner, turn.lease_fence, room.personal_agent_owner_id,
+            room.personal_agent_task_control IS NULL AND (room.personal_agent_goal_id IS NOT NULL
+              OR EXISTS (SELECT 1 FROM personal_agent_tasks task WHERE task.room_id = room.id)) AS is_active_task
           FROM rooms room JOIN room_agent_turns turn ON turn.room_id = room.id
           WHERE turn.status = 'running' AND NOT EXISTS (
             SELECT 1 FROM code_agent_room_leases live
@@ -5316,9 +5330,17 @@ export class PostgresStore implements DurableRoomStore {
               candidate.lease_fence === null ? null : Number(candidate.lease_fence),
             ],
           );
+          // Only an empty placeholder will be replaced by the interruption
+          // message below. Partial output belongs in history, not the error.
           const recovered = await client.query<{ id: string }>(
             `UPDATE room_agent_turns
             SET status = 'error',
+              final_message_id = CASE WHEN $3::boolean AND final_message_id IS NULL THEN (
+                SELECT CASE WHEN btrim(content) = '' THEN id END
+                FROM room_messages WHERE room_id = room_agent_turns.room_id AND turn_id = $1
+                  AND message_type = 'ai' AND status = 'streaming'
+                ORDER BY position DESC LIMIT 1
+              ) ELSE final_message_id END,
               completed_at = $2::timestamptz,
               phase = NULL,
               phase_message = NULL,
@@ -5327,7 +5349,7 @@ export class PostgresStore implements DurableRoomStore {
             WHERE id = $1
               AND status = 'running'
             RETURNING id`,
-            [candidate.id, completedAt],
+            [candidate.id, completedAt, candidate.is_active_task],
           );
           if (!recovered.rows[0]) continue;
           turnIds.push(candidate.id);
@@ -9193,6 +9215,11 @@ export class PostgresStore implements DurableRoomStore {
         ai_stream_owner_id = NULL
       FROM recovery_clock
       WHERE message.status = 'streaming'
+        AND NOT EXISTS (
+          SELECT 1 FROM room_agent_turns AS turn
+          WHERE message.message_type = 'ai' AND turn.room_id = message.room_id
+            AND turn.id = message.turn_id AND turn.status = 'running'
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM assistant_runs AS run

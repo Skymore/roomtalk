@@ -1,8 +1,9 @@
 import {HeroUIProvider} from '@heroui/react';
-import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import {PersonalAgentGoals} from './PersonalAgentGoals';
 import type {PersonalAgentGoal} from '../utils/personalAgent';
+import type {Room} from '../utils/types';
 
 const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn(),runPersonalAgentGoal:vi.fn(),createPersonalAgentGoal:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
@@ -10,8 +11,9 @@ vi.mock('react-i18next',()=>({useTranslation:()=>({
   i18n:{language:'en-US'},
   t:(key:string,values?:{title?:string;date?:string;day?:string})=>[key,values?.title,values?.date,values?.day].filter(Boolean).join(' '),
 })}));
-vi.mock('./PersonalAgentActivity',()=>({}));
-vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:()=>null}));
+vi.mock('./PersonalAgentGoogleActivity',()=>({PersonalAgentGoogleActivity:()=>null}));
+vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:({clientId,roomId,onClose}:{clientId:string;roomId:string;onClose:()=>void})=>
+  <button onClick={onClose}>{clientId} {roomId}</button>}));
 
 afterEach(()=>{cleanup();vi.useRealTimers();vi.resetAllMocks();});
 
@@ -21,14 +23,46 @@ const goal:PersonalAgentGoal={
   milestones:[{id:'draft',title:'Draft report',done:false},{id:'review',title:'Review',done:false}],
 };
 const button=(name:string)=>screen.getByRole('button',{name});
-const page=(item:PersonalAgentGoal)=><HeroUIProvider disableAnimation>
-  <PersonalAgentGoals clientId={item.clientId} goals={[item]} rooms={[]} isConnected
+const page=(item:PersonalAgentGoal,rooms:Room[]=[]) => <HeroUIProvider disableAnimation>
+  <PersonalAgentGoals clientId={item.clientId} goals={[item]} rooms={rooms} isConnected
     onRoomSelect={vi.fn()} onGoalsChange={vi.fn()} onRefresh={vi.fn()} showSuccess={vi.fn()} showError={vi.fn()}/>
 </HeroUIProvider>;
 function openGoal(title=goal.title){
   render(page({...goal,title}));
   fireEvent.click(button('personalGoalOpen '+title));
 }
+
+it('distinguishes failed runs by creation time and opens the selected room in the supplied order',async()=>{
+  const first:Room={id:'first',creatorId:'owner',personalAgentOwnerId:'owner',personalAgentGoalId:goal.id,
+    name:goal.title,personalAgentTaskStatus:'error',createdAt:'2026-12-31T18:30:00Z',updatedAt:'2027-01-09T05:30:00Z'};
+  const second={...first,id:'second',createdAt:'2027-01-01T18:30:00Z'};
+  const custom={...first,id:'custom',name:'Weekly report PDF',personalAgentTaskStatus:'complete' as const,createdAt:'2027-01-01T21:30:00Z'};
+  render(page({...goal,schedule:'daily',timezone:'Asia/Kathmandu'},[first,second,custom,{...first,id:'other',personalAgentGoalId:'other'}]));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  const dialog=within(screen.getByRole('dialog'));
+  const failures=dialog.getAllByRole('button',{name:/personalAgentTaskFailed/});
+  expect(failures.map(row=>row.querySelector('time')?.dateTime)).toEqual([first.createdAt,second.createdAt]);
+  expect(failures[0]).toBe(dialog.getByRole('button',{name:/Jan 1, 2027.*00:15.*personalAgentTaskFailed/}));
+  expect(failures[1]).toBe(dialog.getByRole('button',{name:/Jan 2, 2027.*00:15.*personalAgentTaskFailed/}));
+  expect(dialog.getByRole('button',{name:/Weekly report PDF.*03:15.*personalTaskSucceeded/})).toBeTruthy();
+  expect(dialog.getAllByText(goal.title)).toHaveLength(1);
+  expect(dialog.queryByText(/personalAgentViewWork/)).toBeNull();
+  act(()=>failures[1].focus());
+  expect(document.activeElement).toBe(failures[1]);
+  fireEvent.click(failures[1]);
+  const task=await screen.findByRole('button',{name:'owner second'});
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(task);
+  expect(screen.queryByRole('button',{name:'owner second'})).toBeNull();
+  for(const action of Object.values(api)) expect(action).not.toHaveBeenCalled();
+});
+
+it('keeps the room name when an execution has no creation time',()=>{
+  render(page(goal,[{id:'missing',name:goal.title,personalAgentGoalId:goal.id,creatorId:'owner',createdAt:''}]));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  const row=within(screen.getByRole('dialog')).getByRole('button',{name:goal.title});
+  expect(row.querySelector('time')).toBeNull();
+});
 
 it('describes a Sunday schedule and shows the server slot after the spring gap',()=>{
   vi.useFakeTimers({toFake:['Date'],now:new Date('2027-03-13T12:00:00Z')});

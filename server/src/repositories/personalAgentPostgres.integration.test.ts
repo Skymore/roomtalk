@@ -134,10 +134,10 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
     const room = { ...main, id: randomUUID(), personalAgentThreadKind: 'task' as const };
     const message = { id: randomUUID(), clientId: owner, roomId: room.id, content: goal.prompt, timestamp: now,
       messageType: 'text' as const, codeAgentQueuedInput: { state: 'queued' as const, queuedAt: now, updatedAt: now, selectedModel: model } };
-    const admission = (await store.startPersonalAgentGoalRun({ clientId: owner, goalId: saved.id, room, message }))!;
+    const admission = (await store.startPersonalAgentGoalRun({ clientId: owner, goalId: saved.id, expectedUpdatedAt: saved.updatedAt, room, message }))!;
     assert.equal((await store.readPersonalAgentGoals(owner)).find(item => item.id === goal.id)!.lastRun!.status, 'queued');
     const otherRoom = { ...room, id: randomUUID() };
-    const repeated = await store.startPersonalAgentGoalRun({ clientId: owner, goalId: saved.id, room: otherRoom, message: { ...message, id: randomUUID(), roomId: otherRoom.id } });
+    const repeated = await store.startPersonalAgentGoalRun({ clientId: owner, goalId: saved.id, expectedUpdatedAt: saved.updatedAt, room: otherRoom, message: { ...message, id: randomUUID(), roomId: otherRoom.id } });
     assert.equal(repeated!.room.id, admission.room.id); assert.equal(await store.getRoomById(otherRoom.id), null);
     await store.deleteCodeAgentQueuedMessage(room.id, message.id, 'queued');
     const turnId = randomUUID();
@@ -148,7 +148,7 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
     assert.deepEqual(current.milestones, goal.milestones); assert.equal(current.enabled, true);
     const done = await store.savePersonalAgentGoal({ ...current, enabled: false, nextRunAt: undefined, completedAt: now,
       milestones: current.milestones!.map(item => ({ ...item, done: true })) }, current.updatedAt);
-    await assert.rejects(store.startPersonalAgentGoalRun({ clientId: owner, goalId: done.id, room: otherRoom, message: { ...message, roomId: otherRoom.id } }));
+    await assert.rejects(store.startPersonalAgentGoalRun({ clientId: owner, goalId: done.id, expectedUpdatedAt: done.updatedAt, room: otherRoom, message: { ...message, roomId: otherRoom.id } }));
     assert.equal(await store.deletePersonalAgentGoal(owner, done.id, saved.updatedAt), false);
     assert.equal(await store.deletePersonalAgentGoal(owner, done.id, done.updatedAt), true);
     assert.equal((await store.getRoomById(room.id))!.personalAgentGoalId, undefined);
@@ -251,20 +251,23 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
           messageType: 'text' as const, codeAgentQueuedInput: { state: 'queued' as const, queuedAt: now, updatedAt: now, selectedModel: model } },
       };
     };
+    // An edit after the due scan keeps the same occurrence but changes the work.
+    const edited = await store.savePersonalAgentGoal({ ...savedGoal, title: 'Updated report', prompt: 'Updated instructions' }, savedGoal.updatedAt);
     const results = await Promise.all([store.startPersonalAgentGoalRun(createInput()), store.startPersonalAgentGoalRun(createInput())]);
     assert.equal(results.filter(Boolean).length, 1);
     const admitted = results.find(Boolean)!;
     const restarted = new PostgresStore(pool, logger as any);
     assert.ok((await restarted.findRoomsWithQueuedCodeAgentMessages()).includes(admitted.room.id));
     const messages = await restarted.readMessagesByRoom(admitted.room.id);
-    assert.equal(messages.length, 1); assert.equal(messages[0].content, goal.prompt);
+    assert.equal(admitted.room.name, edited.title);
+    assert.equal(messages.length, 1); assert.equal(messages[0].content, edited.prompt);
     assert.equal(messages[0].codeAgentQueuedInput!.state, 'queued');
     assert.equal(messages[0].position, 0);
     const events = await restarted.readRoomEvents(admitted.room.id, { afterSeq: 0 });
     assert.ok(events.events.some(event => event.payload.messages?.[0]?.id === messages[0].id));
     assert.equal((await restarted.readPersonalAgentGoals(owner)).find(item => item.id === goal.id)!.lastRunRoomId, admitted.room.id);
     assert.equal((await restarted.readDuePersonalAgentGoals(now)).some(item => item.id === goal.id), false);
-    await assert.rejects(store.savePersonalAgentGoal({ ...savedGoal, prompt: 'Stale edit' }, savedGoal.updatedAt));
+    await assert.rejects(store.savePersonalAgentGoal({ ...edited, prompt: 'Stale edit' }, edited.updatedAt));
     assert.equal((await store.readPersonalAgentGoals(owner)).find(item => item.id === goal.id)!.nextRunAt, '2026-10-06T12:00:00.000Z');
   });
 
@@ -273,13 +276,13 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
       id: randomUUID(), clientId: owner, title: 'Rollback', prompt: 'Run it', schedule: 'manual',
       time: '09:00', timezone: 'UTC', enabled: true, createdAt: now, updatedAt: now,
     };
-    await store.savePersonalAgentGoal(goal);
+    const saved = await store.savePersonalAgentGoal(goal);
     const profile = await store.ensurePersonalAgentProfile(owner);
     const duplicateId = randomUUID();
     await store.appendMessage({ id: duplicateId, clientId: owner, roomId: profile.mainRoomId, content: 'Existing message', timestamp: now, messageType: 'text' });
     const room: Room = { id: randomUUID(), name: 'Rollback', description: '', creatorId: owner, personalAgentOwnerId: owner, createdAt: now };
     await assert.rejects(store.startPersonalAgentGoalRun({
-      clientId: owner, goalId: goal.id, room,
+      clientId: owner, goalId: goal.id, expectedUpdatedAt: saved.updatedAt, room,
       message: { id: duplicateId, clientId: owner, roomId: room.id, content: goal.prompt, timestamp: now,
         messageType: 'text', codeAgentQueuedInput: { state: 'queued', queuedAt: now, updatedAt: now, selectedModel: model } },
     }));

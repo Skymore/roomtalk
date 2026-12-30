@@ -945,7 +945,7 @@ describe('PersonalAgentView', () => {
     expect(within(dialog).queryByRole('button',{name:'personalAgentResume'})).toBeNull();
     expect(within(dialog).queryByRole('button',{name:'personalGoalPlan'})).toBeNull();
     expect(within(dialog).queryByText('personalGoalProgress')).toBeNull();
-    fireEvent.click(within(dialog).getByText('personalAgentViewWork'));
+    fireEvent.click(within(dialog).getByText(room.name));
     await screen.findByTestId('source-task-detail');
     expect(api.updatePersonalAgentGoal).not.toHaveBeenCalled();
     expect(api.delegatePersonalAgentTask).not.toHaveBeenCalled();
