@@ -33,6 +33,7 @@ import {
 } from '../utils/personalAgent';
 import { getRoomById } from '../utils/socket';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
+import { HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE } from '../utils/accessibility';
 import type { Room } from '../utils/types';
 
 interface MemoryProps {
@@ -45,13 +46,14 @@ interface MemoryProps {
   showSuccess: (message: string) => void;
 }
 
-const firstLine = (content: string) => content.trim().split('\n', 1)[0].slice(0, 200).trimEnd();
+// The API counts UTF-16 units. Drop a high surrogate split at the title boundary.
+const firstLine = (content: string) => content.trim().split('\n', 1)[0].slice(0, 200).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
 const ownsRoom = (room: Room, clientId: string) => room.personalAgentOwnerId === clientId && room.creatorId === clientId;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const duplicateTitle = (error: unknown) => error instanceof Error && 'status' in error && error.status === 409 &&
   'code' in error && error.code === 'personal_memory_duplicate';
 
-function useDuplicateFocus(invalid: boolean, field: React.RefObject<HTMLInputElement | HTMLTextAreaElement>,
+function useSaveErrorFocus(invalid: boolean, field: React.RefObject<HTMLInputElement | HTMLTextAreaElement>,
   notice?: React.RefObject<HTMLElement>) {
   const submit = React.useRef<HTMLButtonElement>(null);
   React.useLayoutEffect(() => {
@@ -119,16 +121,20 @@ function Correction({entry, busy, changed, focusTitle, duplicate, clearDuplicate
   const [title, setTitle] = React.useState(entry.title === firstLine(entry.content) ? '' : entry.title);
   const titleInput = React.useRef<HTMLInputElement>(null);
   const contentInput = React.useRef<HTMLTextAreaElement>(null);
+  const contentId = React.useId();
   const manual = !!title.trim();
-  const saveButton = useDuplicateFocus(duplicate && !busy, manual ? titleInput : contentInput);
+  const saveButton = useSaveErrorFocus(duplicate && !busy, manual ? titleInput : contentInput);
   return <>
     <Input ref={titleInput} variant="bordered" labelPlacement="outside" autoFocus={focusTitle}
-      label={t('personalMemoryTitle')} description={!duplicate && t('personalMemoryTitleHint')}
+      label={t('personalMemoryTitle')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} description={!duplicate && t('personalMemoryTitleHint')}
       isInvalid={duplicate && manual} errorMessage={duplicate && manual && <span role="alert">{t('personalMemoryDuplicateTitle')}</span>}
       value={title} onValueChange={value=>{setTitle(value);clearDuplicate();}} placeholder={firstLine(text)} isReadOnly={busy || changed} maxLength={200}/>
-    <Textarea ref={contentInput} variant="bordered" labelPlacement="outside" label={t('personalAgentMemory')}
-      isInvalid={duplicate && !manual} errorMessage={duplicate && !manual && <span role="alert">{t('personalMemoryDuplicateFirstLine')}</span>}
-      value={text} onValueChange={value=>{setText(value);if(!manual)clearDuplicate();}} isReadOnly={busy || changed} maxLength={8000}/>
+    <div className="space-y-1">
+      <label htmlFor={contentId} className="block text-sm">{t('personalAgentMemory')}</label>
+      <Textarea ref={contentInput} id={contentId} variant="bordered" aria-label={t('personalAgentMemory')}
+        isInvalid={duplicate && !manual} errorMessage={duplicate && !manual && <span role="alert">{t('personalMemoryDuplicateFirstLine')}</span>}
+        value={text} onValueChange={value=>{setText(value);if(!manual)clearDuplicate();}} isReadOnly={busy || changed} maxLength={8000}/>
+    </div>
     <div className="flex flex-wrap gap-2">
       {!changed && <Button ref={saveButton} size="sm" variant="light" isLoading={busy} isDisabled={!text.trim()}
         onPress={() => onSave({title: title.trim() || firstLine(text), content:text.trim()})}>{t('personalMemorySaveCorrection')}</Button>}
@@ -142,15 +148,16 @@ export const PersonalAgentMemory = (props: MemoryProps) =>
 
 function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, showError, showSuccess}: MemoryProps) {
   const {t,i18n} = useTranslation();
-  const [query, setQuery] = React.useState('');
+  // Once used, keep search mounted through empty results and clearing the query.
+  const [query, setQuery] = React.useState<string>();
   const [{entries,total}, setWindow] = React.useState(emptyWindow);
   const sync = React.useRef({page:emptyWindow, paused:false, reading:0, pending:undefined as ReadMode | undefined}).current;
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<{message?:string; denied?:boolean; mode:ReadMode}>();
   const [text, setText] = React.useState('');
-  const [duplicate, setDuplicate] = React.useState<'new'|'edit'>();
-  const newInput = React.useRef<HTMLInputElement>(null);
-  const duplicateId = React.useId();
+  const [notice, setNotice] = React.useState<'newDuplicate'|'editDuplicate'|'saved'|{message:string}>();
+  const newInput = React.useRef<HTMLTextAreaElement>(null);
+  const noticeId = React.useId();
   const [editingId, setEditingId] = React.useState<string>();
   const [keyboardTarget, setKeyboardTarget] = React.useState<string>();
   const editButton = React.useRef<HTMLButtonElement>(null);
@@ -160,13 +167,19 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
   const [error, setError] = React.useState<{id:string; message:string}>();
   const [busy, setBusy] = React.useState(false);
   const newNotice = React.useRef<HTMLParagraphElement>(null);
-  const rememberButton = useDuplicateFocus(duplicate === 'new' && !busy, newInput, newNotice);
+  const addError = notice === 'newDuplicate' ? t('personalMemoryDuplicateStart') :
+    typeof notice === 'object' ? notice.message : undefined;
+  const rememberButton = useSaveErrorFocus(!!addError && !busy, newInput, newNotice);
   const [opening, setOpening] = React.useState<string>();
   const [unavailable, setUnavailable] = React.useState<string[]>([]);
   const generation = React.useRef(0);
   const current = React.useCallback((version: number) =>
     version === generation.current && localStorage.getItem('clientId') === clientId, [clientId]);
-  const search = query.trim();
+  const search = query?.trim() ?? '';
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    if (notice === 'saved') setNotice(undefined);
+  };
   const dates = React.useMemo(() => new Intl.DateTimeFormat(i18n.language, {dateStyle:'medium', timeStyle:'short'}), [i18n.language]);
   const sourceId = React.useId();
   // A missing room may be newer than the home snapshot. Only null means unavailable.
@@ -183,7 +196,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     sync.pending = undefined;
     publish(emptyWindow);
     setText('');
-    setDuplicate(undefined);
+    setNotice(undefined);
     setEditingId(undefined);
     setConflict(undefined);
     setOpening(undefined);
@@ -253,7 +266,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     if (!keyboardTarget || locked || loading || (search && sync.reading)) return;
     // A correction may stop matching the current filter, or the other device may have removed it.
     if (document.activeElement === document.body) {
-      (editButton.current ?? searchInput.current ?? showAllButton.current)?.focus();
+      (editButton.current ?? searchInput.current ?? showAllButton.current ?? newInput.current)?.focus();
     }
     setKeyboardTarget(undefined);
   }, [entries, keyboardTarget, loadError, loading, locked, search, sync]);
@@ -261,7 +274,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
   const startWrite = () => {
     // A socket read started before this write cannot replace its response.
     if (sync.reading) sync.pending = 'refresh';
-    setDuplicate(undefined);
+    setNotice(undefined);
     setBusy(true);
     return ++generation.current;
   };
@@ -290,7 +303,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
 
   const cancel = () => {
     if (conflict) replace(conflict.id, conflict.latest);
-    setDuplicate(undefined);
+    setNotice(undefined);
     setConflict(undefined);
     setEditingId(undefined);
     setError(undefined);
@@ -316,7 +329,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     } catch (failure) {
       if (!current(version) || denied(failure)) return;
       if (draft && duplicateTitle(failure)) {
-        setDuplicate('edit');
+        setNotice('editDuplicate');
         return;
       }
       if (failure instanceof Error && 'status' in failure && failure.status === 409) {
@@ -348,11 +361,10 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
       if (search) sync.pending = 'refresh';
       else publish({entries:[memory,...entries],total:total+1});
       setText('');
-      showSuccess(t('personalMemorySaved'));
+      setNotice('saved');
     } catch (failure) {
       if (!current(version) || denied(failure)) return;
-      if (duplicateTitle(failure)) setDuplicate('new');
-      else showError(message(failure));
+      setNotice(duplicateTitle(failure) ? 'newDuplicate' : {message:message(failure)});
     } finally {
       setBusy(false);
     }
@@ -363,13 +375,13 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
       <h3 className="text-base font-semibold">{t('personalAgentMemory')}</h3>
       {memoryId && <Button ref={showAllButton} size="sm" variant="light" isDisabled={editing} onPress={onShowAll}>{t('personalMemoryShowAll')}</Button>}
     </div>
-    {!memoryId &&
+    {!memoryId && !loadError?.denied && (entries.length > 0 || query !== undefined) &&
       <Input ref={searchInput} variant="bordered" aria-label={t('personalMemorySearch')} placeholder={t('personalMemorySearch')}
         startContent={<Search className="shrink-0 text-default-500" size={17} aria-hidden="true"/>}
-        value={query} maxLength={500} isDisabled={editing} onValueChange={setQuery}
+        value={query ?? ''} maxLength={500} isDisabled={editing} onValueChange={changeQuery}
         endContent={query && <button type="button" className="grid min-w-11 place-items-center" aria-label={t('personalMemoryClearSearch')}
-          disabled={editing} onClick={() => setQuery('')}><X size={16} aria-hidden="true"/></button>}/>}
-    {!loading && !loadError && !entries.length && <p className="text-sm text-default-500">
+          disabled={editing} onClick={() => {changeQuery('');searchInput.current?.focus();}}><X size={16} aria-hidden="true"/></button>}/>}
+    {!loading && !loadError && !entries.length && <p role="status" className={memoryId || search ? 'text-sm text-default-500' : 'sr-only'}>
       {t(memoryId ? 'personalPendingUnavailable' : search ? 'personalMemoryNoResults' : 'personalMemoryEmpty')}
     </p>}
     {entries.map((entry,entryIndex) => {
@@ -388,7 +400,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
           {correcting && <p className="text-xs text-default-500">{t('personalTaskLocalDraft')}</p>}
         </>}
         {correcting ? <Correction entry={entry} busy={busy} changed={changed} focusTitle={keyboardTarget===entry.id}
-          duplicate={duplicate === 'edit'} clearDuplicate={()=>setDuplicate(undefined)}
+          duplicate={notice === 'editDuplicate'} clearDuplicate={()=>setNotice(undefined)}
           onSave={draft => void mutate(entry,draft)} onCancel={cancel}/>
           : !changed && <MemoryText entry={entry}/>}
         {!changed && <ul className="space-y-1 text-xs text-default-500">
@@ -418,6 +430,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
               onPress={event => {
                 setError(undefined);
                 setKeyboardTarget(event.pointerType === 'keyboard' ? entry.id : undefined);
+                setNotice(undefined);
                 setEditingId(entry.id);
               }}>{t('edit')}</Button>
             <Button size="sm" variant="light" color="danger" isDisabled={locked || loading} onPress={() => void mutate(entry)}>{t('personalMemoryForget')}</Button>
@@ -433,13 +446,18 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
     </div> : entries.length < total && <Button variant="light" isDisabled={locked || loading} onPress={() => void load('more')}>{t('loadMore')}</Button>}
     {!memoryId && <div className="space-y-1">
       <div className="flex items-end gap-2">
-        <Input ref={newInput} className="min-w-0 flex-1" variant="bordered" labelPlacement="outside" label={t('personalMemoryRememberAboutMe')} value={text}
-          isInvalid={duplicate === 'new'} aria-describedby={duplicate === 'new' ? duplicateId : undefined}
-          onValueChange={value=>{setText(value);if(duplicate==='new')setDuplicate(undefined);}} isDisabled={busy} placeholder={t('personalMemoryExample')} maxLength={8000}/>
+        <Textarea ref={newInput} className="min-w-0 flex-1" variant="bordered" radius="sm" minRows={1} maxRows={6}
+          classNames={{label:'whitespace-normal pe-0',inputWrapper:'min-h-11 shadow-none'}}
+          labelPlacement="outside" label={t('personalMemoryRememberAboutMe')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} value={text}
+          isInvalid={notice === 'newDuplicate'} aria-describedby={addError ? noticeId : undefined}
+          onValueChange={value=>{setText(value);if(notice!=='editDuplicate')setNotice(undefined);}} isDisabled={busy} placeholder={t('personalMemoryExample')} maxLength={8000}/>
         <Button ref={rememberButton} color="secondary" className="h-[45px] min-w-16 rounded-lg px-3"
           isDisabled={locked || loading || !text.trim()} onPress={() => void remember()}>{t('personalMemoryRemember')}</Button>
       </div>
-      {duplicate === 'new' && <p ref={newNotice} role="alert" id={duplicateId} className="scroll-mb-2 text-sm text-danger">{t('personalMemoryDuplicateStart')}</p>}
+      <p role="status" className={notice === 'saved' && (search || entries.length > 1) ? 'text-sm text-default-600' : 'sr-only'}>
+        {notice === 'saved' && t('personalMemorySaved')}
+      </p>
+      {addError && <p ref={newNotice} role="alert" id={noticeId} className="scroll-mb-2 text-sm text-danger">{addError}</p>}
     </div>}
   </section>;
 }

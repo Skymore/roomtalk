@@ -33,8 +33,8 @@ vi.mock('@heroui/react', async () => {
     Input: forwardRef<HTMLInputElement, Record<string, any>>(function Input({ label, value, onValueChange, type, ...props }, ref) {
       return <label>{label}<input ref={ref} aria-label={label || props['aria-label']} value={value} type={type} onChange={event => onValueChange(event.target.value)} /></label>;
     }),
-    Textarea: forwardRef<HTMLTextAreaElement, Record<string, any>>(function Textarea({ label, value, onValueChange, maxLength, isReadOnly }, ref) {
-      return <label>{label}<textarea ref={ref} aria-label={label} value={value} readOnly={isReadOnly} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>;
+    Textarea: forwardRef<HTMLTextAreaElement, Record<string, any>>(function Textarea({ id, label, value, onValueChange, maxLength, isReadOnly }, ref) {
+      return <label>{label}<textarea id={id} ref={ref} aria-label={label} value={value} readOnly={isReadOnly} maxLength={maxLength} onChange={event => onValueChange(event.target.value)} /></label>;
     }),
     Dropdown: ({ children }: any) => <div>{children}</div>,
     DropdownTrigger: ({ children }: any) => <div>{children}</div>,
@@ -499,6 +499,7 @@ describe('PersonalAgentView', () => {
     await screen.findByText('Muse');
     fireEvent.click(screen.getByRole('button',{name:'personalAgentConversations'}));
     expect(screen.getByRole('button',{name:'personalAgentMainChat'})).toBeTruthy();
+    expect(screen.queryByLabelText('personalAgentSearchChats')).toBeNull();
     expect(screen.queryByText('personalAgentSideChatHint')).toBeNull();
     expect(screen.getByText('personalAgentSharedMemoryHint')).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'personalAgentNewSideChat'}));
@@ -549,7 +550,163 @@ describe('PersonalAgentView', () => {
     expect(Boolean(within(dialog).queryByText(created.name))).toBe(!action.startsWith('switch accounts'));
   });
 
-  it('searches, renames, archives and restores a topic while keeping the main chat available', async () => {
+  const sideChats=Array.from({length:41},(_,index)=>({
+    ...snapshot.rooms[0],personalAgentThreadKind:'task' as const,id:'side-'+(index+1),
+    name:index<39?'Trip '+(index+1):'京都 Plans',lastActivityAt:new Date(Date.UTC(2026,9,6,12,0,59-index)).toISOString(),
+  }));
+  const searchChats=(value:string)=>fireEvent.change(screen.getByLabelText('personalAgentSearchChats'),{target:{value}});
+  const openChats=()=>fireEvent.click(screen.getByRole('button',{name:'personalAgentConversations'}));
+
+  it.each(['list','automatic title'])('keeps a manual rename searchable when an older %s arrives', async source => {
+    const room={...sideChats[0],updatedAt:'2026-10-06T12:01:00.000Z',personalAgentAutoTitle:source==='automatic title'};
+    const old={...snapshot,rooms:[...snapshot.rooms,room]};
+    let finish!:()=>void;
+    api.getPersonalAgent.mockResolvedValueOnce(old);
+    if (source==='list') api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{finish=()=>resolve(old);}));
+    else api.generatePersonalAgentChatTitle.mockReturnValueOnce(new Promise(resolve=>{
+      finish=()=>resolve({room:{...room,name:'Trip 1 plan',personalAgentAutoTitle:false,updatedAt:'2026-10-06T12:01:30.000Z'}});
+    }));
+    api.updatePersonalAgentThread.mockResolvedValueOnce({room:{...room,name:'Changed',personalAgentAutoTitle:false,updatedAt:'2026-10-06T12:02:00.000Z'}});
+    render(<PersonalAgentView {...props()} selectedRoomId="main-1"/>);
+    await screen.findByText('Muse');
+    openChats();
+    searchChats(room.name);
+    fireEvent.click(screen.getByText('personalAgentRenameChat'));
+    fireEvent.change(screen.getByLabelText('personalAgentConversationName'),{target:{value:'Changed'}});
+    if (source==='list') fireEvent.click(screen.getByText('personalAgentRefreshWorkspace'));
+    fireEvent.click(screen.getByText('personalAgentSaveName'));
+    await screen.findByText('personalAgentNoMatchingChats');
+    await act(async()=>finish());
+    expect(screen.getByText('personalAgentNoMatchingChats')).toBeTruthy();
+    searchChats('Changed');
+    expect(screen.getByText('Changed')).toBeTruthy();
+  });
+
+  it('preserves only chats created during a read and accepts other updates and later deletions', async () => {
+    const [removed,created]=sideChats;
+    const main={...snapshot.rooms[0],updatedAt:snapshot.profile.updatedAt};
+    let finish!:(value:PersonalAgentSnapshot)=>void;
+    api.getPersonalAgent.mockResolvedValueOnce({...snapshot,rooms:[main,removed]})
+      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    api.createPersonalAgentThread.mockResolvedValueOnce({room:created});
+    render(<PersonalAgentView {...props()} selectedRoomId={main.id}/>);
+    await screen.findByText('Muse');
+    openChats();
+    fireEvent.click(screen.getByText('personalAgentRefreshWorkspace'));
+    await act(async()=>{fireEvent.click(screen.getByText('personalAgentNewSideChat'));});
+    await act(async()=>finish({...snapshot,profile:{...snapshot.profile,name:'New profile'},
+      rooms:[{...main,personalAgentTaskStatus:'waiting_input'}]}));
+    openChats();
+    expect(screen.getByText(created.name)).toBeTruthy();
+    expect(screen.queryByText(removed.name)).toBeNull();
+    expect(screen.getByText('New profile')).toBeTruthy();
+    expect(screen.getByText('personalSourceNeedsInput')).toBeTruthy();
+    await act(async()=>{fireEvent.click(screen.getByText('personalAgentRefreshWorkspace'));});
+    expect(screen.queryByText(created.name)).toBeNull();
+  });
+
+  it('finds old conversations before paging, pins the current match once and opens namesakes by id', async () => {
+    const last=sideChats[40];
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[...snapshot.rooms,
+      ...sideChats.map(room=>room.id==='side-39'?{...room,personalAgentAutoTitle:true}:room),
+      {...last,id:'archive',personalAgentArchivedAt:last.createdAt},
+      {...last,id:'plan',personalAgentTaskKind:'plan'}, {...last,id:'goal',personalAgentGoalId:'goal-1'},
+    ]});
+    api.generatePersonalAgentChatTitle.mockRejectedValue(new Error('Offline'));
+    const callbacks=props();
+    render(<PersonalAgentView {...callbacks} selectedRoomId={last.id}/>);
+    await screen.findByText('Muse');
+    await act(async()=>{openChats();});
+    const cards=()=>screen.queryAllByTestId('personal-agent-chat-card');
+    expect(cards()).toHaveLength(20);
+    expect(within(cards()[0]).getByText(last.name).closest('button')?.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(screen.getByText('personalAgentMoreChats'));
+    expect(cards()).toHaveLength(40);
+    searchChats(' Trip ');
+    expect(cards()).toHaveLength(20);
+    expect(cards()[0].textContent).toContain('Trip 1');
+    expect(screen.queryByText(last.name)).toBeNull();
+    searchChats('  京都 pLANS  ');
+    expect(cards()).toHaveLength(2);
+    fireEvent.click(screen.getByText('personalAgentArchivedChats'));
+    expect(cards()).toHaveLength(1);
+    expect((screen.getByLabelText('personalAgentSearchChats') as HTMLInputElement).value).toBe('  京都 pLANS  ');
+    searchChats('missing');
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toBe('personalAgentNoMatchingChats');
+    for (const name of ['personalAgentMainChat','personalAgentNewSideChat']) expect(screen.getByRole('button',{name})).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('personalMemoryClearSearch'));
+    expect(document.activeElement).toBe(screen.getByLabelText('personalAgentSearchChats'));
+    expect(cards()).toHaveLength(1);
+    expect(api.getPersonalAgent).toHaveBeenCalledOnce();
+    expect(api.generatePersonalAgentChatTitle).toHaveBeenCalledOnce();
+    searchChats('京都');
+    fireEvent.keyDown(screen.getByRole('dialog'),{key:'Escape'});
+    openChats();
+    expect(cards()).toHaveLength(20);
+    expect(screen.queryByDisplayValue('京都')).toBeNull();
+    searchChats('plans');
+    fireEvent.click(within(cards()[1]).getByText(last.name));
+    expect(callbacks.onRoomSelect).toHaveBeenCalledWith(sideChats[39]);
+  });
+
+  it('clears the search and rename draft when changing accounts', async () => {
+    const callbacks=props();
+    const chat=sideChats[0];
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:[...snapshot.rooms,chat]});
+    const view=render(<PersonalAgentView {...callbacks}/>);
+    await screen.findByText('Muse');
+    openChats();
+    searchChats('Trip');
+    fireEvent.click(screen.getByText('personalAgentRenameChat'));
+    fireEvent.change(screen.getByLabelText('personalAgentConversationName'),{target:{value:'Unsent'}});
+    localStorage.setItem('clientId','client-2');
+    api.getPersonalAgent.mockResolvedValue({...snapshot,profile:{...snapshot.profile,clientId:'client-2',name:'Other'},
+      rooms:[{...chat,id:'other-chat',personalAgentOwnerId:'client-2',name:'Welcome'}]});
+    view.rerender(<PersonalAgentView {...callbacks} clientId="client-2"/>);
+    await screen.findByText('Other');
+    openChats();
+    expect(screen.getByText('Welcome')).toBeTruthy();
+    expect(screen.queryByText(chat.name)).toBeNull();
+    expect(screen.queryByDisplayValue(/Trip|Unsent/)).toBeNull();
+  });
+
+  it('keeps the focused rename draft on the same room when newer activity pushes it past the page', async () => {
+    const rooms=[...snapshot.rooms,...sideChats];
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms});
+    render(<PersonalAgentView {...props()} selectedRoomId="main-1"/>);
+    await screen.findByText('Muse');
+    openChats();
+    const old=sideChats[19];
+    fireEvent.click(within(screen.getAllByTestId('personal-agent-chat-card')[19]).getByText('personalAgentRenameChat'));
+    const input=screen.getByLabelText('personalAgentConversationName');
+    input.focus();
+    fireEvent.change(input,{target:{value:'Renamed'}});
+    api.getPersonalAgent.mockResolvedValue({...snapshot,rooms:rooms.map(room=>room.id==='side-40'
+      ? {...room,lastActivityAt:'2026-10-07T00:00:00Z'} : room)});
+    await act(async()=>{fireEvent.focus(window);});
+    expect(screen.getByDisplayValue('Renamed')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByLabelText('personalAgentSearchChats').hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText('personalAgentArchivedChats').hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('personalAgentRenameChat')).toBeNull();
+    fireEvent.click(screen.getByText('cancel'));
+    const search=screen.getByLabelText('personalAgentSearchChats');
+    expect(document.activeElement).toBe(search);
+    searchChats(old.name);
+    fireEvent.click(screen.getByText('personalAgentRenameChat'));
+    fireEvent.change(screen.getByLabelText('personalAgentConversationName'),{target:{value:'Renamed'}});
+    api.updatePersonalAgentThread.mockRejectedValueOnce(new Error('Offline'));
+    await act(async()=>{fireEvent.click(screen.getByText('personalAgentSaveName'));});
+    expect(screen.getByDisplayValue('Renamed')).toBeTruthy();
+    expect(screen.getByLabelText('personalMemoryClearSearch').hasAttribute('disabled')).toBe(true);
+    api.updatePersonalAgentThread.mockResolvedValueOnce({room:{...old,name:'Renamed'}});
+    await act(async()=>{fireEvent.click(screen.getByText('personalAgentSaveName'));});
+    expect(api.updatePersonalAgentThread).toHaveBeenCalledWith('client-1',old.id,{name:'Renamed'});
+    expect(screen.getByText('personalAgentNoMatchingChats')).toBeTruthy();
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('renames, archives and restores a topic while keeping the main chat available', async () => {
     const room = { ...snapshot.rooms[0], id: 'task-1', name: 'Trip planning', personalAgentThreadKind: 'task' as const };
     api.getPersonalAgent.mockResolvedValue({ ...snapshot, rooms: [...snapshot.rooms, room] });
     let current = room;
@@ -570,6 +727,7 @@ describe('PersonalAgentView', () => {
     expect(api.updatePersonalAgentThread).toHaveBeenCalledWith('client-1', 'task-1', { name: 'Summer trip' });
     fireEvent.click(within(screen.getByTestId('personal-agent-chat-card')).getByText('personalAgentArchiveChat'));
     await waitFor(() => expect(screen.queryByTestId('personal-agent-chat-card')).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole('button',{name:'personalAgentArchivedChats'}));
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentArchivedChats' }));
     await screen.findByText('Summer trip');
     fireEvent.click(within(screen.getByTestId('personal-agent-chat-card')).getByText('personalAgentRestoreChat'));

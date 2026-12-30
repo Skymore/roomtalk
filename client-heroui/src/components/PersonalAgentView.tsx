@@ -19,7 +19,7 @@ import { Button, Checkbox, Input, Spinner, Textarea } from '@heroui/react';
 import { ArrowLeft, Check, LayoutList, Lightbulb, Menu, MessageCircle, Monitor, Search, Shapes, SquareCheck, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getCodexConnectionStatus, type CodexConnectionState } from '../utils/codexConnection';
-import { pickNewerRoom, sortRoomsByLastActivityDesc } from '../utils/roomState';
+import { pickNewerRoom, sortRoomsByLastActivityDesc, upsertRoom } from '../utils/roomState';
 import {
   getPersonalAgent, updatePersonalAgentProfile,answerPersonalAgentTaskInput,
   type PersonalAgentProfile, type PersonalAgentSnapshot,type PersonalMail,
@@ -153,6 +153,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   }, [clientId]);
 
   const refreshVersion = React.useRef(0);
+  const createdDuringRefresh = React.useRef(new Set<string>());
   const goalVersion = React.useRef(0);
   const accessVersion = React.useRef(0);
   const denyAccess = React.useCallback(()=>{
@@ -177,6 +178,8 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const {receive:receiveIdeas,clear:clearIdeas} = ideas;
   const refresh = React.useCallback(async () => {
     const version = ++refreshVersion.current;
+    const created = new Set<string>();
+    createdDuringRefresh.current = created;
     const goalsAtStart = goalVersion.current;
     const isCurrent = () => version === refreshVersion.current;
     void refreshConnection();
@@ -186,7 +189,17 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       setRequiresSignIn(false);
       // A goal write can finish during this read. Still accept the other sections.
       const keepGoals = goalsAtStart !== goalVersion.current;
-      setSnapshot(previous => keepGoals && previous ? {...agent,goals:previous.goals} : agent);
+      setSnapshot(previous => {
+        if (!previous) return agent;
+        // A missing room is a deletion unless it was created during this read.
+        const rooms = new Map(agent.rooms.map(room => [room.id, room]));
+        for (const room of previous.rooms) {
+          const incoming = rooms.get(room.id);
+          if (incoming) rooms.set(room.id, pickNewerRoom(incoming, room));
+          else if (created.has(room.id)) rooms.set(room.id, room);
+        }
+        return {...agent,rooms:[...rooms.values()],goals:keepGoals ? previous.goals : agent.goals};
+      });
       receiveIdeas(agent.ideas,agent.ideasTotal);
       if (!profileDirty.current) setProfileDraft(agent.profile);
     } catch (error) {
@@ -261,6 +274,15 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
     </div>
   );
 
+  const updateChat = (room: Room) => {
+    const created = !snapshot.rooms.some(item => item.id === room.id);
+    if (created) createdDuringRefresh.current.add(room.id);
+    setSnapshot(previous => {
+      const existing = previous?.rooms.find(item => item.id === room.id);
+      if (!previous || (!existing && !created)) return previous;
+      return {...previous,rooms:upsertRoom(previous.rooms,pickNewerRoom(room,existing))};
+    });
+  };
   const profileConflict = profileDraft.updatedAt !== snapshot.profile.updatedAt;
   const saveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -409,7 +431,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         </div>}
         </div>
         <PersonalAgentChats clientId={clientId} rooms={rooms} mainRoom={mainRoom} selectedRoomId={selectedRoomId} isOpen={threadsOpen} onClose={()=>setThreadsOpen(false)} onRoomSelect={onRoomSelect}
-          onRoomUpdated={room=>setSnapshot(previous=>previous?{...previous,rooms:previous.rooms.some(item=>item.id===room.id)?previous.rooms.map(item=>item.id===room.id?room:item):[...previous.rooms,room]}:previous)}
+          onRoomUpdated={updateChat}
           onNavigate={setTab} onDelegate={()=>setDelegateOpen(true)} onComputer={()=>{setComputerTab(undefined);setComputerOpen(true);}} onRefresh={()=>void refresh()} onBack={onBack} showSuccess={showSuccess} showError={showError}/>
         <PersonalAgentComputer clientId={clientId} mainRoomId={selectedRoomId || snapshot.profile.mainRoomId} connection={connection} onConnectionAction={connectionAction}
           initialTab={computerTab} isOpen={computerOpen} onClose={()=>setComputerOpen(false)} onFiles={file=>{setFileId(file?.id);setTab('files');}}/>
