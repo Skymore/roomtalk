@@ -252,6 +252,70 @@ describe('personal computer',()=>{
     };
     const failure=(status:number,message='Unavailable')=>Object.assign(new Error(message),{status});
 
+    it.each(['Run','Start','Stop'])('keeps keyboard focus in the panel while %s waits and after a 503',async action=>{
+      if(action==='Start')api.readComputer.mockResolvedValue({...running,status:'stopped'});
+      const view=sheet();
+      render(view);
+      select('Terminal');
+      const submit=await screen.findByRole('button',{name:'personalComputer'+action});
+      if(action==='Run')change('personalComputerCommand','pwd');
+      const panel=screen.getByRole('tabpanel');
+      let reject!:(error:Error)=>void;
+      api.changeComputer.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+      submit.focus();
+      fireEvent.click(submit);
+      expect(panel.matches(':focus')).toBe(true);
+      expect(submit).toHaveProperty('disabled',true);
+      fireEvent.click(submit);
+      await act(async()=>reject(failure(503)));
+      expect(screen.getByRole('alert').textContent).toBe('Unavailable');
+      expect(panel.matches(':focus')).toBe(true);
+      expect(submit).toHaveProperty('disabled',false);
+      if(action==='Run')expect(screen.getByLabelText('personalComputerCommand')).toHaveProperty('value','pwd');
+      fireEvent.keyDown(panel,{key:'Escape',code:'Escape'});
+      expect(view.props.onClose).toHaveBeenCalledOnce();
+      expect(api.changeComputer).toHaveBeenCalledOnce();
+    });
+
+    it.each(['Run','Stop'])('does not focus another action after a successful %s',async action=>{
+      await openTerminal();
+      if(action==='Run')change('personalComputerCommand','pwd');
+      const next=action==='Run'?{...running,commands:[receipt]}:{...running,status:'stopped'};
+      api.readComputer.mockResolvedValue(next);
+      api.changeComputer.mockResolvedValueOnce(action==='Run'?receipt:next);
+      const submit=button('personalComputer'+action);
+      submit.focus();
+      await act(async()=>{fireEvent.click(submit);});
+      expect(button(action==='Run'?'personalComputerNewCommand':'personalComputerStart')).toBeTruthy();
+      expect(screen.getByRole('tabpanel').matches(':focus')).toBe(true);
+      expect(api.changeComputer).toHaveBeenCalledOnce();
+    });
+
+    it('can leave a pending run with Escape without its receipt changing a reopened terminal',async()=>{
+      const view=sheet();
+      const {rerender}=render(view);
+      select('Terminal');
+      await screen.findByLabelText('personalComputerCommand');
+      change('personalComputerCommand','pwd');
+      let finish!:()=>void;
+      api.changeComputer.mockReturnValueOnce(new Promise(resolve=>{finish=()=>resolve(receipt);}));
+      const submit=button('personalComputerRun');
+      submit.focus();
+      fireEvent.click(submit);
+      fireEvent.keyDown(document.activeElement!,{key:'Escape',code:'Escape'});
+      expect(view.props.onClose).toHaveBeenCalledOnce();
+      rerender(sheet(false));
+      rerender(sheet());
+      const input=await screen.findByLabelText('personalComputerCommand');
+      expect(input).toHaveProperty('value','pwd');
+      input.focus();
+      change('personalComputerCommand','ls');
+      await act(async()=>finish());
+      expect(input.matches(':focus')).toBe(true);
+      expect(input).toHaveProperty('value','ls');
+      expect(api.changeComputer).toHaveBeenCalledOnce();
+    });
+
     const desktop={...running,provider:'e2b-desktop',network:'enabled'};
     const desktopCard=()=>render(<DesktopToolCard clientId="owner" step={{id:'step',loading:false}} live onOpen={onOpen}/>);
     const statusOnly=['owner','status',{history:'none'}];
@@ -464,8 +528,11 @@ describe('personal computer',()=>{
       api.readComputer.mockReturnValueOnce(new Promise(resolve=>{finish=()=>resolve({...running,commands:[receipt]});}));
       fireEvent.click(button('refresh'));
       api.changeComputer.mockRejectedValueOnce(failure(403));
-      await act(async()=>{fireEvent.click(button(action==='run'?'personalComputerRun':'personalComputerStop'));});
+      const submit=button(action==='run'?'personalComputerRun':'personalComputerStop');
+      submit.focus();
+      await act(async()=>{fireEvent.click(submit);});
       await act(async()=>finish());
+      expect(screen.getByRole('tabpanel').matches(':focus')).toBe(true);
       expect(screen.queryByText(receipt.stdout)).toBeNull();
       expect(screen.queryByText('personalComputerStop')).toBeNull();
       expect(screen.getByText('personalComputerUnavailable')).toBeTruthy();
@@ -481,10 +548,14 @@ describe('personal computer',()=>{
       }));
       if(result==='failure')change('personalComputerCwd','work');
       change('personalComputerCommand','pwd');
+      button('personalComputerRun').focus();
       fireEvent.click(button('personalComputerRun'));
+      const path=screen.getByLabelText('personalComputerCwd');
+      path.focus();
       change('personalComputerCwd','/workspace/trains');
       if(result==='failure')change('personalComputerCommand','ls');
       await act(async()=>finish());
+      expect(path.matches(':focus')).toBe(true);
       expect(screen.getByLabelText('personalComputerCwd')).toHaveProperty('value','/workspace/trains');
       expect(screen.getByLabelText('personalComputerCommand')).toHaveProperty('value',result==='success'?'pwd':'ls');
       expect(screen.queryByRole('alert')).toBeNull();

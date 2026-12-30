@@ -18,6 +18,9 @@ type DocumentList = Omit<React.ComponentProps<typeof ComputerDocuments>, 'copy'>
 const panel='space-y-2 border-t border-divider pt-3';
 const message=(error:unknown)=>error instanceof Error?error.message:String(error);
 type History = 'none'|'recent'|'full';
+function focusPanelBeforeLoading(button:Element){
+  if(button===document.activeElement)button.closest<HTMLElement>('[role="tabpanel"]')?.focus({preventScroll:true});
+}
 function recentCommands(snapshot:ComputerSnapshot){
   return {...snapshot,history:'recent' as const,commands:snapshot.commands.slice(0,5),hasEarlierCommands:snapshot.commands.length>5};
 }
@@ -113,8 +116,9 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
   React.useEffect(()=>()=>{version.current++;},[refresh]);
   React.useEffect(()=>{if(snapshot)onSnapshot(snapshot);},[snapshot,onSnapshot]);
 
-  async function control(action:'start'|'stop'){
+  async function control(action:'start'|'stop',button:Element){
     if(busy)return;
+    focusPanelBeforeLoading(button);
     setBusy(true);setControlError('');setHistoryRequest(undefined);mutations.current++;
     const operation=++version.current;
     try{
@@ -124,8 +128,9 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
       if(operation===version.current && !handleDenied(error))setControlError(message(error));
     }finally{setBusy(false);mutations.current--;}
   }
-  async function run(){
+  async function run(button:Element){
     if(!command.trim() || executing || busy || commandActive || snapshot?.history==='none')return;
+    focusPanelBeforeLoading(button);
     setExecuting(true);setCommandError(undefined);setHistoryRequest(undefined);mutations.current++;
     const operation=++version.current,submitted=draftVersion.current;
     try{
@@ -157,7 +162,7 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
         {snapshot?.message && <p className="text-xs text-default-600">{snapshot.message}</p>}
       </div>
       {snapshot?.enabled && <div className="flex flex-wrap gap-1">
-        <Button color={running?'default':'secondary'} variant={running?'flat':'solid'} isLoading={busy} onPress={()=>void control(running?'stop':'start')}>{t(running?'personalComputerStop':'personalComputerStart')}</Button>
+        <Button color={running?'default':'secondary'} variant={running?'flat':'solid'} isLoading={busy} onPress={event=>void control(running?'stop':'start',event.target)}>{t(running?'personalComputerStop':'personalComputerStart')}</Button>
         <Button isIconOnly className="min-w-11" variant="light" aria-label={t('refresh')} isDisabled={busy} onPress={()=>{void refresh(history);setControlError('');}}><RefreshCw size={16}/></Button>
       </div>}
     </section>
@@ -175,7 +180,7 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
           {commandError && !commandError.cwd && <p role="alert" className="text-sm text-danger">{commandError.message}</p>}
           {/[‘’“”]/.test(command) && <Button size="sm" onPress={()=>{editDraft();setCommand(text=>text.replace(/[‘’]/g,"'").replace(/[“”]/g,'"'));}}>{t('personalComputerStraightQuotes')}</Button>}
           <div className="flex flex-wrap items-center gap-3">
-            <Button color="secondary" isLoading={Boolean(commandRunning)} isDisabled={!running || !command.trim() || busy || snapshot.history==='none'} onPress={()=>void run()}>{t('personalComputerRun')}</Button>
+            <Button color="secondary" isLoading={Boolean(commandRunning)} isDisabled={!running || !command.trim() || busy || snapshot.history==='none'} onPress={event=>void run(event.target)}>{t('personalComputerRun')}</Button>
             <span className="text-xs text-default-600">{t(snapshot.network==='enabled'?'personalComputerInternetHint':'personalComputerNetworkOff')}</span>
           </div>
         </div>}
