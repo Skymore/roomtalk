@@ -21,6 +21,31 @@ function fixture(overrides:Partial<RoomStore>={}){
     ...overrides,
   } as any,{create:(clientId,roomId,content)=>({id:'answer',clientId,roomId,content,messageType:'text',timestamp:new Date().toISOString(),codeAgentQueuedInput:{state:'queued'}} as Message),wake:async()=>{}});return {service,source,requests,end(){active=false;}};
 }
+it('pins only legacy goal delegations to the current version before preparation',async()=>{
+  const current='2026-12-28T01:00:00.001Z',shown='2026-12-28T01:00:00.000Z';
+  const versions:(string|undefined)[]=[];
+  let reads=0;
+  const tasks=new PersonalAgentTaskService({
+    readPersonalAgentGoalVersion:async(owner:string,id:string)=>{
+      reads++;
+      assert.deepEqual([owner,id],['owner','trip']);
+      return current;
+    },
+  } as any,{
+    create:()=>assert.fail('no continuation'),wake:async()=>{},
+    delegate:async(_,input)=>{versions.push(input.expectedGoalUpdatedAt);return {room:{} as Room};},
+  });
+  const plan={prompt:'Plan a trip',goalId:'trip'};
+  await tasks.delegate('owner',{prompt:'Independent task'});
+  await tasks.delegate('owner',{...plan,expectedGoalUpdatedAt:shown});
+  await tasks.delegate('owner',plan);
+  assert.deepEqual(versions,[undefined,shown,current]);
+  assert.equal(reads,1);
+  for(const version of [null,'','not a timestamp','2026-02-30T00:00:00.000Z','0000-01-01T00:00:00.000Z']){
+    await assert.rejects(tasks.delegate('owner',{...plan,expectedGoalUpdatedAt:version}),{name:'ZodError'});
+  }
+});
+
 describe('personal task queue issues',()=>{
   const exhausted='Credits are exhausted. Choose a model with input pricing below $1 per million tokens';
   const queued=(lastError?:string, state:CodeAgentQueuedInput['state']='queued', personalAgentContinuation?:true)=>

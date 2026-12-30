@@ -2362,7 +2362,13 @@ export class PostgresStore implements DurableRoomStore {
     return personalComputerRecords(this.pool).patchPersonalComputerRecord(clientId, kind, id, expected, patch);
   }
 
-  async startPersonalAgentTask(task:import('../types').PersonalAgentTask,room:Room,message:Message):Promise<Room>{
+  async readPersonalAgentGoalVersion(clientId: string, goalId: string) {
+    const {rows} = await this.pool.query(`SELECT updated_at FROM personal_agent_goals
+      WHERE client_id=$1 AND id=$2 AND completed_at IS NULL`, [clientId,goalId]);
+    return rows.length ? toIsoString(rows[0].updated_at) : null;
+  }
+
+  async startPersonalAgentTask(task:import('../types').PersonalAgentTask,room:Room,message:Message,expectedGoalUpdatedAt?:string):Promise<Room>{
     if(task.clientId!==room.creatorId || room.personalAgentOwnerId!==task.clientId || task.roomId!==room.id || message.roomId!==room.id || message.clientId!==task.clientId || message.codeAgentQueuedInput?.state!=='queued')throw new Error('Invalid personal task');
     return this.transaction(async client=>{
       await client.query('SELECT client_id FROM personal_agent_profiles WHERE client_id=$1 FOR UPDATE',[task.clientId]);
@@ -2370,8 +2376,10 @@ export class PostgresStore implements DurableRoomStore {
         // A new child changes the scope of any open cancel or delete confirmation.
         const goal=await client.query(`UPDATE personal_agent_goals
           SET updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
-          WHERE client_id = $1 AND id = $2 RETURNING id`,[task.clientId,room.personalAgentGoalId]);
-        if(!goal.rows.length)throw new PersonalAgentGoalConflictError('Goal not found');
+          WHERE client_id = $1 AND id = $2 AND completed_at IS NULL
+            AND ($3::timestamptz IS NULL OR date_trunc('milliseconds',updated_at) = $3::timestamptz)
+          RETURNING id`,[task.clientId,room.personalAgentGoalId,expectedGoalUpdatedAt ?? null]);
+        if(!goal.rows.length)throw new PersonalAgentGoalConflictError('Goal not found or changed. Refresh before planning.');
       }
       const saved=await this.insertPersonalAgentRoom(client,room);
       await client.query(`INSERT INTO personal_agent_tasks(room_id,client_id,kind,prompt,input,created_at) VALUES($1,$2,$3,$4,$5,$6)`,[task.roomId,task.clientId,task.kind,task.prompt,JSON.stringify(task.input),task.createdAt]);

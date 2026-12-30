@@ -889,6 +889,7 @@ export interface DurableRoomStore {
   createPersonalAgentThread?(clientId: string, name: string, memoryId?: string): Promise<Room>;
   updatePersonalAgentThread?(clientId: string, roomId: string, updates: { name?: string; archived?: boolean; autoTitle?: boolean }): Promise<Room | null>;
   readPersonalAgentGoals?(clientId: string): Promise<PersonalAgentGoal[]>;
+  readPersonalAgentGoalVersion?(clientId: string, goalId: string): Promise<string | null>;
   savePersonalAgentGoal?(goal: PersonalAgentGoal, expectedUpdatedAt?: string): Promise<PersonalAgentGoal>;
   pausePersonalAgentGoal?(goal: PersonalAgentGoal, expectedUpdatedAt: string): Promise<{goal: PersonalAgentGoal; runningTurns: {roomId: string; turnId: string}[]}>;
   stopPersonalAgentGoal?(clientId: string, goalId: string, expectedUpdatedAt: string, remove: boolean): Promise<{goal: PersonalAgentGoal; runningRoomIds: string[]; changedRoomIds: string[]}>;
@@ -899,7 +900,7 @@ export interface DurableRoomStore {
   readPersonalComputerCommands?(clientId:string,kind:string,limit:number):Promise<{id:string;data:Record<string,unknown>}[]>;
   putPersonalComputerRecord?(clientId:string,kind:string,id:string,data:Record<string,unknown>,insertOnly?:boolean):Promise<{id:string;data:Record<string,unknown>}|null>;
   patchPersonalComputerRecord?(clientId:string,kind:string,id:string,expected:Record<string,unknown>,patch:Record<string,unknown>):Promise<{id:string;data:Record<string,unknown>}|null>;
-  startPersonalAgentTask?(task:import('../types').PersonalAgentTask,room:Room,message:Message):Promise<Room>;
+  startPersonalAgentTask?(task:import('../types').PersonalAgentTask,room:Room,message:Message,expectedGoalUpdatedAt?:string):Promise<Room>;
   readReadyPersonalAgentRounds?(): Promise<PersonalAgentRound[]>;
   continuePersonalAgentRound?(round: PersonalAgentRound, message: Message): Promise<PersonalAgentRoundResult>;
   controlPersonalAgentTask?(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<{room:Room;interruptTurnId?:string}>;
@@ -1314,6 +1315,9 @@ export class CompositeRoomStore implements RoomStore {
   readPersonalAgentGoals(clientId: string) {
     return this.durableStore.readPersonalAgentGoals?.(clientId) || Promise.resolve([]);
   }
+  readPersonalAgentGoalVersion(clientId: string, goalId: string) {
+    return this.durableStore.readPersonalAgentGoalVersion!(clientId, goalId);
+  }
 
   async savePersonalAgentGoal(goal: PersonalAgentGoal, expectedUpdatedAt?: string) {
     if (!this.durableStore.savePersonalAgentGoal) throw new Error('Personal agents require PostgreSQL');
@@ -1349,7 +1353,9 @@ export class CompositeRoomStore implements RoomStore {
   readPersonalComputerCommands(clientId:string,kind:string,limit:number){return this.durableStore.readPersonalComputerCommands!(clientId,kind,limit);}
   putPersonalComputerRecord(clientId:string,kind:string,id:string,data:Record<string,unknown>,insertOnly?:boolean){return this.durableStore.putPersonalComputerRecord!(clientId,kind,id,data,insertOnly);}
   patchPersonalComputerRecord(clientId:string,kind:string,id:string,expected:Record<string,unknown>,patch:Record<string,unknown>){return this.durableStore.patchPersonalComputerRecord!(clientId,kind,id,expected,patch);}
-  startPersonalAgentTask(task:import('../types').PersonalAgentTask,room:Room,message:Message){return this.durableStore.startPersonalAgentTask!(task,room,message);}
+  startPersonalAgentTask(task:import('../types').PersonalAgentTask,room:Room,message:Message,expectedGoalUpdatedAt?:string){
+    return this.durableStore.startPersonalAgentTask!(task,room,message,expectedGoalUpdatedAt);
+  }
   readReadyPersonalAgentRounds() { return this.durableStore.readReadyPersonalAgentRounds!(); }
   async continuePersonalAgentRound(round: PersonalAgentRound, message: Message) {
     const outcome = await this.durableStore.continuePersonalAgentRound!(round, message);

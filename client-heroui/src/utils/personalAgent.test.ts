@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskAnswers, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, delegatePersonalAgentTask, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskAnswers, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -174,6 +174,21 @@ describe('personalAgent API', () => {
     await expect(readPersonalAgentResultFile('owner','private')).rejects.toMatchObject({status:403, message:'Denied'});
     await expect(readPersonalAgentResultFile('owner','private')).rejects.toMatchObject({status:404});
     await expect(readPersonalAgentResults('owner','room')).rejects.toMatchObject({status:401});
+  });
+
+  it('sends the displayed goal version outside task input and leaves a conflict for the user', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({error:'Goal changed'}, {status:409}))
+      .mockResolvedValueOnce(Response.json({room:{id:'separate'}}));
+    vi.stubGlobal('fetch', fetchMock);
+    const task = {kind:'plan' as const,prompt:'Compare trains',input:{}};
+    const target = {goalId:'trip',expectedGoalUpdatedAt:'2026-12-29T18:00:00.123Z'};
+    await expect(delegatePersonalAgentTask('owner',{...task,...target})).rejects.toMatchObject({status:409});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain('/api/personal-agent/tasks');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({clientId:'owner',...task,...target});
+    await delegatePersonalAgentTask('owner',task);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({clientId:'owner',...task});
   });
 
   it('passes the account credential on private reads and goal mutations', async () => {

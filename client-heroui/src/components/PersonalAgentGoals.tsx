@@ -36,7 +36,7 @@ import {formatGoalRunTime} from '../utils/personalGoalTime';
 import type {Room} from '../utils/types';
 interface PersonalAgentGoalsProps {
   clientId:string;goals:PersonalAgentGoal[];rooms:Room[];isConnected:boolean;
-  onRoomSelect:(room:Room)=>void;onGoalsChange:(update:(goals:PersonalAgentGoal[])=>PersonalAgentGoal[])=>void;
+  onRoomSelect:(room:Room)=>void;onGoalsChange:(goal:PersonalAgentGoal,action?:'create'|'delete')=>void;
   onRefresh:()=>void;
   showSuccess:(message:string)=>void;showError:(message:string)=>void;
 }
@@ -101,13 +101,9 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const [editing,setEditing]=React.useState<{base:PersonalAgentGoal;conflict?:boolean}>();
   const [draft,setDraft]=React.useState(()=>goalScheduleDraft());
   const scheduleButton=React.useRef<HTMLButtonElement>(null);
+  const scheduleSummary=React.useRef<HTMLParagraphElement>(null);
   const scheduleForm=React.useRef<HTMLFormElement>(null);
   const wasEditing=React.useRef(false);
-  React.useLayoutEffect(()=>{
-    if (editing) scheduleForm.current?.querySelector('select')?.focus();
-    else if (wasEditing.current) scheduleButton.current?.focus();
-    wasEditing.current=!!editing;
-  },[editing]);
   const [task,setTask]=React.useState<{roomId:string;goalId:string}>();
   const [title,setTitle]=React.useState('');
   const [description,setDescription]=React.useState('');
@@ -119,6 +115,15 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const taskGoal=task && goals.find(item=>item.id===task.goalId);
   const runTimeZone=goal?.schedule==='manual'?undefined:goal?.timezone;
   const stale=editing && (editing.conflict || editing.base.updatedAt!==goal?.updatedAt);
+  React.useLayoutEffect(()=>{
+    const active=document.activeElement;
+    const lostFocus=active===document.body || active?.matches(':disabled');
+    if (stale) {
+      if (lostFocus) scheduleForm.current?.querySelector<HTMLElement>('[role="alert"]')?.focus();
+    } else if (editing) scheduleForm.current?.querySelector('select')?.focus();
+    else if (wasEditing.current && lostFocus) (scheduleButton.current ?? scheduleSummary.current)?.focus();
+    wasEditing.current=!!editing;
+  },[editing,stale]);
   const enable=editing && !editing.base.enabled && draft.schedule!=='manual';
   const activeGoals=goals.filter(item=>!item.completedAt);
   const completedGoals=goals.filter(item=>item.completedAt);
@@ -149,7 +154,9 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     } finally { setPending(undefined); }
   }
   const update=(name:GoalAction,body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(name,async()=>{
-    if(!goal)return;const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);onGoalsChange(previous=>previous.map(item=>item.id===goal.id?saved.goal:item));
+    if(!goal)return;
+    const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);
+    onGoalsChange(saved.goal);
     if(saved.goal.completedAt && !goal.completedAt)setSelected(undefined);
   });
   const fields=<PersonalGoalScheduleFields draft={draft} goal={editing?.base} onChange={value=>{setDraft(value);setError('');}}/>;
@@ -166,7 +173,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     // Stopping a schedule leaves existing work alone. Pausing the goal would interrupt it.
     const body=input.schedule==='manual' ? {schedule:input.schedule} : enable ? {...input,enabled:true} : input;
     const saved=await updatePersonalAgentGoal(clientId,base.id,body,base.updatedAt);
-    onGoalsChange(previous=>previous.map(item=>item.id===base.id?saved.goal:item));
+    onGoalsChange(saved.goal);
     setEditing(undefined);
   });
   const confirm = (action:'cancel'|'delete') => {
@@ -180,12 +187,12 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     const {action,goal:target} = confirmation;
     if (action === 'delete') {
       await deletePersonalAgentGoal(clientId,target.id,target.updatedAt);
-      onGoalsChange(previous => previous.filter(item => item.id !== target.id));
+      onGoalsChange(target,'delete');
       setSelected(undefined);
       showSuccess(t('personalGoalDeleted'));
     } else {
       const saved = await cancelPersonalAgentGoal(clientId,target.id,target.updatedAt);
-      onGoalsChange(previous => previous.map(item => item.id === target.id ? saved.goal : item));
+      onGoalsChange(saved.goal);
       showSuccess(t('personalAgentCancellationRequested'));
     }
     setConfirmation(undefined);
@@ -237,7 +244,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       if ('error' in result) return setError(t(result.error));
       const saved=await createPersonalAgentGoal(clientId,{title:title.trim(),prompt:description,category,...result.fields,
         milestones:milestones.split('\n').map(line=>line.trim()).filter(Boolean).map(title=>({id:crypto.randomUUID(),title,done:false}))});
-      onGoalsChange(previous=>[saved.goal,...previous.filter(item=>item.id!==saved.goal.id)]);
+      onGoalsChange(saved.goal,'create');
       setCategory(undefined);
     });}}>
       <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
@@ -265,14 +272,14 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
           </div>
         </div> : editing ? <form ref={scheduleForm} className="min-w-0 space-y-4" onSubmit={event=>{event.preventDefault();void saveSchedule();}}>
           <fieldset disabled={busy || stale} className="min-w-0">{fields}</fieldset>
-          {(stale || error) && <p role="alert" className="text-sm text-danger">{stale?t('personalGoalChanged'):error}</p>}
+          {(stale || error) && <p role="alert" tabIndex={-1} className="text-sm text-danger">{stale?t('personalGoalScheduleChanged'):error}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="light" isDisabled={busy} onPress={()=>{setEditing(undefined);setError('');}}>{t('cancel')}</Button>
             <Button type="submit" color="secondary" {...progress('schedule',stale)}>{t(enable?'personalGoalSaveAndEnable':'save')}</Button>
           </div>
         </form> : goal && <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <p className="min-w-0 text-sm font-medium text-default-600">{goal.schedule==='manual'?t(status(goal)):<GoalSchedule goal={goal} detail/>}</p>
+        <p ref={scheduleSummary} tabIndex={-1} className="min-w-0 text-sm font-medium text-default-600">{goal.schedule==='manual'?t(status(goal)):<GoalSchedule goal={goal} detail/>}</p>
         {!goal.completedAt && <Button ref={scheduleButton} size="sm" variant="light" color="secondary" className="px-1" isDisabled={busy}
           startContent={<CalendarClock size={16} aria-hidden="true"/>}
           onPress={()=>{setEditing({base:goal});setDraft(goalScheduleDraft(goal));setError('');}}>{t('personalGoalEditSchedule')}</Button>}
@@ -294,7 +301,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
         <Button size="sm" {...progress('complete')} onPress={()=>void update('complete',{completed:true})}>{t('personalAgentCompleteGoal')}</Button>
         <Button size="sm" color="secondary" {...progress('plan')} onPress={()=>void act('plan',async()=>{
           const taskTitle=`Plan: ${goal.title}`;
-          const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:taskTitle.length<=160?taskTitle:goal.title,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,input:{}});
+          const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:taskTitle.length<=160?taskTitle:goal.title,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,expectedGoalUpdatedAt:goal.updatedAt,input:{}});
           setSelected(undefined);
           setTask({roomId:saved.room.id,goalId:goal.id});
           onRefresh();

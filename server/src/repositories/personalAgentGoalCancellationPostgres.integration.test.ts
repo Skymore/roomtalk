@@ -329,6 +329,58 @@ describe('personal goal cancellation', {skip: !url}, () => {
     assert.equal((await pool.query('SELECT id FROM room_messages WHERE client_id=$1', [owner])).rows.length, 0);
   });
 
+  it('admits one plan for the displayed version and none after the goal changes', async () => {
+    const app = new CompositeRoomStore(store, {} as RealtimeRoomStore);
+    let wakes = 0;
+    const client = new PersonalAgentScheduler(app, {resumeQueuedTurns:async()=>{ wakes++; }}, logger as any, {
+      selectedModel:{id:'test',apiModel:'test',provider:'openai',label:'Test',description:''},
+    });
+    const tasks = new PersonalAgentTaskService(app,{
+      create:()=>assert.fail('no continuation'), wake:async()=>{}, delegate:(id,input)=>client.delegate(id,input),
+    });
+    const plan = (shown:PersonalAgentGoal) => tasks.delegate(owner, {
+      kind:'plan', prompt:shown.prompt, goalId:shown.id, expectedGoalUpdatedAt:shown.updatedAt,
+    });
+    const changed = await store.savePersonalAgentGoal({...goal,prompt:'New destination'}, goal.updatedAt);
+    await assert.rejects(plan(goal), PersonalAgentGoalConflictError);
+    const {goal:paused} = await store.pausePersonalAgentGoal({...changed,enabled:false}, changed.updatedAt);
+    await assert.rejects(plan(changed), PersonalAgentGoalConflictError);
+    assert.deepEqual(await currentGoal(),paused);
+    assert.equal(wakes,0);
+
+    const results = await Promise.allSettled([plan(paused),plan(paused)]);
+    assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+    assert.ok(results.some(result=>result.status==='rejected' && result.reason instanceof PersonalAgentGoalConflictError));
+    await assert.rejects(cancelPersonalAgentGoal(app,paused,execution,paused.updatedAt), PersonalAgentGoalConflictError);
+    const fresh = await currentGoal();
+    const done = await store.savePersonalAgentGoal({...fresh,completedAt:now},fresh.updatedAt);
+    await assert.rejects(plan(done), PersonalAgentGoalConflictError);
+    assert.deepEqual(await currentGoal(),done);
+    assert.equal(wakes,1);
+    const children = (await store.readPersonalAgentRooms(owner)).filter(room=>room.personalAgentGoalId===goal.id);
+    assert.equal(children.length,1);
+    assert.deepEqual((await store.readPersonalAgentTask(owner,children[0].id))!.input,{});
+    assert.equal((await store.readMessagesByRoom(children[0].id)).length,1);
+  });
+
+  it('checks a legacy delegation against the goal read before document preparation', async () => {
+    const app = new CompositeRoomStore(store, {} as RealtimeRoomStore);
+    let cancelled: PersonalAgentGoal | undefined;
+    const tasks = new PersonalAgentTaskService(app,{
+      create:()=>assert.fail('no continuation'), wake:async()=>{}, delegate:(id,input)=>scheduler.delegate(id,input),
+      google:{message:async()=>{
+        cancelled = await cancelPersonalAgentGoal(app,goal,execution,goal.updatedAt);
+        return {mail:{attachments:[{filename:'form.pdf'}]}} as any;
+      }},
+    });
+    await assert.rejects(tasks.delegate(owner,{
+      kind:'document',prompt:'Read form',goalId:goal.id,input:{messageId:'synthetic'},
+    }),PersonalAgentGoalConflictError);
+    assert.deepEqual(await currentGoal(),cancelled);
+    assert.equal((await store.readPersonalAgentRooms(owner)).length,1);
+    assert.equal((await pool.query('SELECT id FROM room_messages WHERE client_id=$1',[owner])).rows.length,0);
+  });
+
   it('reuses one queued or active task when two manual runs read the same goal', async () => {
     const [first, second] = await Promise.all([scheduler.startGoal(goal), scheduler.startGoal(goal)]);
     assert.equal(first.room.id, second.room.id);

@@ -3,6 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalAgentView } from './PersonalAgentView';
+import * as goalsView from './PersonalAgentGoals';
 import { signalPersonalAgentUpdate } from '../utils/personalAgentUpdates';
 import type { PersonalAgentSnapshot } from '../utils/personalAgent';
 
@@ -753,7 +754,8 @@ describe('PersonalAgentView', () => {
 
   it('pauses goals and opens their real execution room', async () => {
     const callbacks = props();
-    api.updatePersonalAgentGoal.mockResolvedValue({ goal: { ...snapshot.goals[0], enabled: false } });
+    const paused={...snapshot.goals[0],enabled:false,updatedAt:'2026-10-06T12:00:00Z'};
+    api.updatePersonalAgentGoal.mockResolvedValue({goal:paused});
     api.delegatePersonalAgentTask.mockResolvedValue({room:snapshot.rooms[0]});
     render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('Muse');
@@ -767,7 +769,7 @@ describe('PersonalAgentView', () => {
     expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1', 'goal-1', { enabled: false, completed:false }, snapshot.goals[0].updatedAt);
     fireEvent.click(screen.getByRole('button',{name:'personalGoalPlan'}));
     await screen.findByTestId('source-task-detail');
-    expect(api.delegatePersonalAgentTask).toHaveBeenCalledWith('client-1',{kind:'plan',title:'Plan: Morning brief',prompt:'Create a practical plan for this goal: Morning brief. Review my plan',goalId:'goal-1',input:{}});
+    expect(api.delegatePersonalAgentTask).toHaveBeenCalledWith('client-1',{kind:'plan',title:'Plan: Morning brief',prompt:'Create a practical plan for this goal: Morning brief. Review my plan',goalId:'goal-1',expectedGoalUpdatedAt:paused.updatedAt,input:{}});
   });
 
   const openGoal = async () => {
@@ -778,6 +780,115 @@ describe('PersonalAgentView', () => {
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));});
     return callbacks;
   };
+
+  it('refreshes a changed goal after a planning conflict without starting another task',async()=>{
+    const callbacks=await openGoal();
+    const goal=snapshot.goals[0];
+    const latest={...goal,enabled:false,updatedAt:'2026-10-06T12:00:00Z'};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[latest]});
+    api.delegatePersonalAgentTask.mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}));
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalPlan'}));
+    await within(screen.getByRole('dialog')).findByText('personalAgentPaused');
+    expect(callbacks.showError).toHaveBeenCalledWith('personalGoalChanged');
+    expect(api.delegatePersonalAgentTask).toHaveBeenCalledExactlyOnceWith('client-1',expect.objectContaining({
+      goalId:goal.id,expectedGoalUpdatedAt:goal.updatedAt,input:{},
+    }));
+    expect(screen.queryByTestId('source-task-detail')).toBeNull();
+  });
+
+  it.each(['snapshot','receipt','intermediate snapshot'])('retains newer goal versions and unrelated changes when the %s arrives first',async first=>{
+    await openGoal();
+    const goal=snapshot.goals[0];
+    const saved={...goal,time:'10:00',nextRunAt:'2099-01-01T18:00:00Z',updatedAt:'2026-10-06T12:00:00Z'};
+    const latest={...saved,schedule:'weekly' as const,weekday:0,time:'08:00',nextRunAt:'2099-01-04T16:00:00Z',updatedAt:'2026-10-06T12:01:00Z'};
+    let save!:(value:unknown)=>void,read!:(value:unknown)=>void;
+    api.updatePersonalAgentGoal.mockReturnValueOnce(new Promise(resolve=>{save=resolve;}));
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalEditSchedule'}));
+    fireEvent.change(screen.getByLabelText('personalAgentScheduleTime'),{target:{value:saved.time}});
+    fireEvent.click(screen.getByRole('button',{name:'save'}));
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{read=resolve;}));
+    fireEvent.focus(window);
+    const incoming=first==='intermediate snapshot'?{...goal,updatedAt:'2026-10-06T11:00:00Z'}:latest;
+    const receive=()=>act(async()=>read({...snapshot,goals:[incoming,{...goal,id:'other',title:'Other goal'}]}));
+    if(first!=='receipt')await receive();
+    await act(async()=>save({goal:saved}));
+    if(first==='receipt')await receive();
+    expect(screen.getByText('Other goal')).toBeTruthy();
+    expect(screen.getByRole('dialog').querySelector('time')?.dateTime).toBe(first==='intermediate snapshot'?saved.nextRunAt:latest.nextRunAt);
+    expect(api.updatePersonalAgentGoal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['snapshot','receipt'])('keeps execution progress from an equal-version snapshot when the %s arrives first',async first=>{
+    const renderGoals=vi.spyOn(goalsView,'PersonalAgentGoals');
+    try {
+      await openGoal();
+      const goal={...snapshot.goals[0],enabled:false,updatedAt:'2026-10-06T12:00:00Z'};
+      const current={...goal,lastRun:{status:'cancelled' as const}};
+      let save!:(value:unknown)=>void,read!:(value:unknown)=>void;
+      api.updatePersonalAgentGoal.mockReturnValueOnce(new Promise(resolve=>{save=resolve;}));
+      fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));
+      api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{read=resolve;}));
+      fireEvent.focus(window);
+      const receive=()=>act(async()=>read({...snapshot,goals:[current]}));
+      if(first==='snapshot')await receive();
+      await act(async()=>save({goal}));
+      if(first==='receipt')await receive();
+      expect(renderGoals.mock.lastCall?.[0].goals).toEqual([current]);
+    } finally { renderGoals.mockRestore(); }
+  });
+
+  it.each(['snapshot','receipt','revocation'])('reconciles a new goal exactly once when the %s arrives first',async first=>{
+    render(<PersonalAgentView {...props()}/>);
+    await screen.findByText('Muse');
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentGoals'}));});
+    fireEvent.click(screen.getAllByRole('button',{name:'personalGoalCreateCategory'})[0]);
+    const goal={...snapshot.goals[0],id:'new',title:'New goal'};
+    let save!:(value:unknown)=>void;
+    api.createPersonalAgentGoal.mockReturnValueOnce(new Promise(resolve=>{save=resolve;}));
+    fireEvent.change(screen.getByLabelText('personalGoalYourGoal'),{target:{value:goal.title}});
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalCreateButton'}));
+    if(first==='revocation'){
+      api.getPersonalAgent.mockRejectedValueOnce(Object.assign(new Error('Denied'),{status:403}));
+      fireEvent.focus(window);
+      fireEvent.click(await screen.findByRole('button',{name:'retry'}));
+      await screen.findByText('Muse');
+      await act(async()=>save({goal}));
+      expect(screen.queryByText(goal.title)).toBeNull();
+      return;
+    }
+    const latest={...goal,title:'Revised goal',updatedAt:'2026-10-06T12:00:00Z'};
+    let read!:(value:unknown)=>void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{read=resolve;}));
+    fireEvent.focus(window);
+    if(first==='snapshot')await act(async()=>read({...snapshot,goals:[latest]}));
+    await act(async()=>save({goal}));
+    if(first==='receipt')await act(async()=>read({...snapshot,goals:[]}));
+    expect(screen.getAllByRole('button',{name:'personalGoalOpen'})).toHaveLength(1);
+    expect(screen.getByText(first==='snapshot'?latest.title:goal.title)).toBeTruthy();
+    expect(api.createPersonalAgentGoal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['deleted','completed','claimed'])('accepts a snapshot where another device has %s the goal during a save',async state=>{
+    const base={...snapshot.goals[0],schedule:'once' as const,runAt:'2099-01-01T17:00:00Z',enabled:false};
+    const saved={...base,enabled:true,nextRunAt:base.runAt,updatedAt:'2026-10-06T12:00:00Z'};
+    const revision='2026-10-06T12:01:00Z';
+    const latest={...saved,updatedAt:revision,nextRunAt:undefined,enabled:state==='claimed',
+      completedAt:state==='completed'?revision:undefined,lastRunAt:state==='claimed'?revision:undefined};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[base]});
+    await openGoal();
+    let read!:(value:unknown)=>void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{read=resolve;}));
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalEditSchedule'}));
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:saved});
+    fireEvent.click(screen.getByRole('button',{name:'personalGoalSaveAndEnable'}));
+    fireEvent.focus(window);
+    await within(screen.getByRole('dialog')).findByText('personalGoalEditSchedule');
+    await act(async()=>read({...snapshot,goals:state==='deleted'?[]:[latest]}));
+    if(state==='deleted')expect(screen.queryByRole('button',{name:'personalGoalOpen'})).toBeNull();
+    if(state==='completed')expect(screen.getByTestId('personal-completed-goals').textContent).toContain(base.title);
+    if(state==='claimed')expect(within(screen.getByRole('dialog')).getByText('personalGoalNoNextRun')).toBeTruthy();
+    expect(api.updatePersonalAgentGoal).toHaveBeenCalledTimes(1);
+  });
 
   it('keeps a resumed schedule when an earlier refresh arrives, then accepts later changes', async () => {
     const paused = {...snapshot.goals[0],enabled:false};
@@ -807,7 +918,7 @@ describe('PersonalAgentView', () => {
     let reject!: (error:Error)=>void;
     api.getPersonalAgent.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
     fireEvent.focus(window);
-    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:{...snapshot.goals[0],enabled:false}});
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:{...snapshot.goals[0],enabled:false,updatedAt:'2026-10-06T12:00:00Z'}});
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));});
     expect(within(screen.getByRole('dialog')).getByText('personalAgentPaused')).toBeTruthy();
     await act(async()=>reject(Object.assign(new Error('denied'),{status})));
@@ -826,7 +937,7 @@ describe('PersonalAgentView', () => {
     expect(screen.getByTestId('source-task-detail').textContent).toBe('plan');
     fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));
     expect(screen.getByText('New itinerary')).toBeTruthy();
-    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:{...goal,enabled:false}});
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:{...goal,enabled:false,updatedAt:'2026-10-06T16:00:00Z'}});
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));});
     expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1',goal.id,{enabled:false,completed:false},goal.updatedAt);
   });
@@ -836,7 +947,7 @@ describe('PersonalAgentView', () => {
     const latest={...snapshot.goals[0],prompt:'Review the new plan',updatedAt:'2026-10-06T15:00:00Z'};
     api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[latest]});
     api.updatePersonalAgentGoal.mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}))
-      .mockResolvedValueOnce({goal:{...latest,completedAt:latest.updatedAt}});
+      .mockResolvedValueOnce({goal:{...latest,completedAt:latest.updatedAt,updatedAt:'2026-10-06T16:00:00Z'}});
     const complete=screen.getByRole('button',{name:'personalAgentCompleteGoal'});
     await act(async()=>{fireEvent.click(complete);});
     expect(screen.getByText('personalGoalChanged')).toBeTruthy();
@@ -917,7 +1028,10 @@ describe('PersonalAgentView', () => {
   it('shows goal details on selection and preserves milestone progress when completed', async () => {
     const goal = { ...snapshot.goals[0], milestones: [{ id: 'm1', title: 'Read sources', done: false }], lastRun: { status: 'running' as const } };
     api.getPersonalAgent.mockResolvedValue({ ...snapshot, goals: [goal] });
-    api.updatePersonalAgentGoal.mockImplementation(async (_client: string, _id: string, update: object) => ({ goal: { ...goal, ...update } }));
+    const updatedAt='2026-10-06T12:00:00Z';
+    const checked={...goal,updatedAt,milestones:[{...goal.milestones[0],done:true}]};
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:checked})
+      .mockResolvedValueOnce({goal:{...checked,completedAt:'2026-10-06T13:00:00Z',updatedAt:'2026-10-06T13:00:00Z'}});
     api.cancelPersonalAgentGoal.mockResolvedValue({ goal: { ...goal, enabled: false }, cancellationRequested: true });
     const callbacks = props(); render(<PersonalAgentView {...callbacks} />);
     await screen.findByText('Muse'); fireEvent.click(screen.getByRole('button', { name: 'personalAgentGoals' }));
@@ -925,8 +1039,9 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button',{name:'personalGoalOpen'}));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Read sources' }));
     await waitFor(() => expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1', goal.id, { milestones: [{ id: 'm1', title: 'Read sources', done: true }] }, goal.updatedAt));
+    await screen.findByRole('checkbox',{name:'Read sources',checked:true});
     fireEvent.click(screen.getByRole('button', { name: 'personalAgentCompleteGoal' }));
-    await waitFor(() => expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1', goal.id, expect.objectContaining({ completed: true }), goal.updatedAt));
+    await waitFor(() => expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('client-1', goal.id, expect.objectContaining({ completed: true }), updatedAt));
   });
 
   it('keeps completed goals in collapsed history with read-only details and saved work', async () => {
@@ -954,7 +1069,7 @@ describe('PersonalAgentView', () => {
   it('moves a newly completed goal out of the main list and closes its action dialog', async () => {
     const goal=snapshot.goals[0];
     api.updatePersonalAgentGoal.mockImplementation(async()=>{
-      const completed={...goal,enabled:false,completedAt:snapshot.profile.createdAt};
+      const completed={...goal,enabled:false,completedAt:'2026-10-06T12:00:00Z',updatedAt:'2026-10-06T12:00:00Z'};
       api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[completed]});
       return {goal:completed};
     });

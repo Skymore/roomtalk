@@ -239,9 +239,14 @@ it('keeps the schedule draft but blocks stale saves after another device changes
   const active={...goal,schedule:'daily' as const,enabled:true};
   const view=editSchedule(active);
   expect(document.activeElement).toBe(screen.getByLabelText('personalAgentSchedule'));
+  const field=screen.getByLabelText('personalAgentScheduleTime');
+  act(()=>field.focus());
   change('personalAgentScheduleTime','10:45');
+  view.rerender(page(active));
+  expect(document.activeElement).toBe(field);
   view.rerender(page({...active,time:'11:00',updatedAt:'2027-01-01'}));
-  expect(screen.getByRole('alert').textContent).toBe('personalGoalChanged');
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalScheduleChanged');
+  expect(document.activeElement).toBe(screen.getByRole('alert'));
   expect((screen.getByLabelText('personalAgentScheduleTime') as HTMLInputElement).value).toBe('10:45');
   expect((button('save') as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(button('cancel'));
@@ -251,6 +256,29 @@ it('keeps the schedule draft but blocks stale saves after another device changes
   expect(api.updatePersonalAgentGoal).not.toHaveBeenCalled();
 });
 
+it('keeps focus on cancel if a goal changes after leaving the schedule fields',()=>{
+  const view=editSchedule(goal);
+  const cancel=button('cancel');
+  act(()=>cancel.focus());
+  view.rerender(page({...goal,updatedAt:'2027-01-01'}));
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalScheduleChanged');
+  expect(document.activeElement).toBe(cancel);
+});
+
+it('keeps focus in the dialog when a goal completes while a schedule save is pending',async()=>{
+  const view=editSchedule({...goal,schedule:'daily',enabled:true});
+  let finish!:(value:unknown)=>void;
+  api.updatePersonalAgentGoal.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+  change('personalAgentScheduleTime','10:45');
+  act(()=>button('save').focus());
+  fireEvent.click(button('save'));
+  view.rerender(page({...goal,updatedAt:'2027-01-02',completedAt:'2027-01-02'}));
+  expect(document.activeElement).toBe(screen.getByRole('alert'));
+  await act(async()=>finish({goal:{...goal,time:'10:45',updatedAt:'2027-01-01'}}));
+  expect(document.activeElement).toBe(within(screen.getByRole('dialog')).getByText('personalAgentGoalCompleted'));
+  expect(api.updatePersonalAgentGoal).toHaveBeenCalledTimes(1);
+});
+
 it('allows retry after a network failure and locks the same draft after a 409',async()=>{
   editSchedule({...goal,schedule:'daily',enabled:true});
   change('personalAgentScheduleTime','13:15');
@@ -258,11 +286,15 @@ it('allows retry after a network failure and locks the same draft after a 409',a
     .mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}));
   await act(async()=>fireEvent.click(button('save')));
   expect(screen.getByRole('alert').textContent).toBe('Offline');
+  act(()=>button('save').focus());
   await act(async()=>fireEvent.click(button('save')));
-  expect(screen.getByRole('alert').textContent).toBe('personalGoalChanged');
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalScheduleChanged');
+  expect(document.activeElement).toBe(screen.getByRole('alert'));
   expect((screen.getByLabelText('personalAgentScheduleTime') as HTMLInputElement).value).toBe('13:15');
   expect((button('save') as HTMLButtonElement).disabled).toBe(true);
   expect(api.updatePersonalAgentGoal.mock.calls).toEqual(Array(2).fill(['owner',goal.id,{schedule:'daily',time:'13:15',timezone:'UTC'},goal.updatedAt]));
+  fireEvent.keyDown(screen.getByRole('alert'),{key:'Escape',code:'Escape'});
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
 });
 
 it('keeps the full goal name accessible in the list, details and delete confirmation',()=>{
@@ -283,7 +315,7 @@ it.each([154,155,160])('preserves a %i character goal when planning a new task',
   await act(async()=>{fireEvent.click(button('personalGoalPlan'));});
   expect(api.delegatePersonalAgentTask).toHaveBeenCalledWith(goal.clientId,{
     kind:'plan',title:length===154?'Plan: '+title:title,
-    prompt:'Create a practical plan for this goal: '+title+'. '+goal.prompt,goalId:goal.id,input:{},
+    prompt:'Create a practical plan for this goal: '+title+'. '+goal.prompt,goalId:goal.id,expectedGoalUpdatedAt:goal.updatedAt,input:{},
   });
 });
 

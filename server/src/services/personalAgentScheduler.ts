@@ -7,6 +7,7 @@ import { CodexRunSettings, normalizeCodexRunSettings } from './codexRunSettings'
 import { createRoomRecord, createUserMessage } from './messageDomain';
 import { personalAgentGoalPrompt } from './personalAgentGoals';
 import { nextPersonalAgentGoalRunAt } from './personalAgentSchedule';
+import type { PersonalAgentDelegation } from './personalAgentTasks';
 
 export interface PersonalAgentSchedulerOptions {
   selectedModel: AIModelOption;
@@ -62,13 +63,13 @@ export class PersonalAgentScheduler {
     return result;
   }
 
-  async delegate(clientId:string,input:{kind:'plan'|'document'|'finance'|'agent';prompt:string;title?:string;goalId?:string;input:{csv?:string;messageId?:string}}):Promise<{room:Room}>{
+  async delegate(clientId:string,input:PersonalAgentDelegation):Promise<{room:Room}>{
     const instruction=[input.prompt,'',`This is a delegated ${input.kind} task. Read roomtalk task get --json for the persisted task input.`,
       input.kind==='finance'?'Use the complete imported CSV from task.input.csv. Save a finance result from those actual rows; do not invent transactions.':
       input.kind==='document'?'Read the chosen email with roomtalk google message --id <task.input.messageId> --json, import the actual PDF, ask for missing personal details, and prepare the filled copy and reply for review.':
       'Save a practical plan and reusable result for the requested outcome.'].join('\n');
     const {room,message}=await this.prepareTask(clientId,input.title ?? input.prompt.slice(0,100),instruction,input.goalId);
-    const saved=await this.store.startPersonalAgentTask!({roomId:room.id,clientId,kind:input.kind,prompt:input.prompt,input:input.input,createdAt:message.timestamp},room,message);
+    const saved=await this.store.startPersonalAgentTask!({roomId:room.id,clientId,kind:input.kind,prompt:input.prompt,input:input.input,createdAt:message.timestamp},room,message,input.expectedGoalUpdatedAt);
     await this.wakeTask(saved);return {room:saved};
   }
 

@@ -23,7 +23,7 @@ import { getCodexConnectionStatus, type CodexConnectionState } from '../utils/co
 import { pickNewerRoom, sortRoomsByLastActivityDesc, upsertRoom } from '../utils/roomState';
 import {
   getPersonalAgent, updatePersonalAgentProfile,answerPersonalAgentTaskInput,
-  type PersonalAgentProfile, type PersonalAgentSnapshot,type PersonalMail,
+  type PersonalAgentGoal, type PersonalAgentProfile, type PersonalAgentSnapshot,type PersonalMail,
 } from '../utils/personalAgent';
 import type { Room } from '../utils/types';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
@@ -155,7 +155,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
 
   const refreshVersion = React.useRef(0);
   const createdDuringRefresh = React.useRef(new Set<string>());
-  const goalVersion = React.useRef(0);
+  const createdGoalsDuringRefresh = React.useRef(new Set<string>());
   const accessVersion = React.useRef(0);
   const denyAccess = React.useCallback(()=>{
     refreshVersion.current += 1;
@@ -181,15 +181,14 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
     const version = ++refreshVersion.current;
     const created = new Set<string>();
     createdDuringRefresh.current = created;
-    const goalsAtStart = goalVersion.current;
+    const createdGoals = new Set<string>();
+    createdGoalsDuringRefresh.current = createdGoals;
     const isCurrent = () => version === refreshVersion.current;
     void refreshConnection();
     try {
       const agent = await getPersonalAgent(clientId);
       if (!isCurrent()) return;
       setRequiresSignIn(false);
-      // A goal write can finish during this read. Still accept the other sections.
-      const keepGoals = goalsAtStart !== goalVersion.current;
       setSnapshot(previous => {
         if (!previous) return agent;
         // A missing room is a deletion unless it was created during this read.
@@ -199,7 +198,17 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           if (incoming) rooms.set(room.id, pickNewerRoom(incoming, room));
           else if (created.has(room.id)) rooms.set(room.id, room);
         }
-        return {...agent,rooms:[...rooms.values()],goals:keepGoals ? previous.goals : agent.goals};
+        // Execution progress can change without bumping the goal version.
+        // Prefer the snapshot on ties, and keep creations made during this read.
+        const goals = new Map(agent.goals.map(goal => [goal.id, goal]));
+        const additions: PersonalAgentGoal[] = [];
+        for (const goal of previous.goals) {
+          const incoming = goals.get(goal.id);
+          if (incoming) {
+            if (Date.parse(goal.updatedAt) > Date.parse(incoming.updatedAt)) goals.set(goal.id, goal);
+          } else if (createdGoals.has(goal.id)) additions.push(goal);
+        }
+        return {...agent,rooms:[...rooms.values()],goals:[...additions,...goals.values()]};
       });
       receiveIdeas(agent.ideas,agent.ideasTotal);
       if (!profileDirty.current) setProfileDraft(agent.profile);
@@ -283,6 +292,20 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       const existing = previous?.rooms.find(item => item.id === room.id);
       if (!previous || (!existing && !created)) return previous;
       return {...previous,rooms:upsertRoom(previous.rooms,pickNewerRoom(room,existing))};
+    });
+  };
+  const goalAccess = accessVersion.current;
+  const updateGoal = (goal: PersonalAgentGoal, action?: 'create' | 'delete') => {
+    if (goalAccess !== accessVersion.current || localStorage.getItem('clientId') !== clientId) return;
+    if (action === 'create') createdGoalsDuringRefresh.current.add(goal.id);
+    setSnapshot(previous => {
+      if (!previous) return previous;
+      const {goals} = previous;
+      if (action === 'delete') return {...previous, goals:goals.filter(item => item.id !== goal.id)};
+      const current = goals.find(item => item.id === goal.id);
+      if (!current) return action === 'create' ? {...previous, goals:[goal,...goals]} : previous;
+      if (Date.parse(goal.updatedAt) <= Date.parse(current.updatedAt)) return previous;
+      return {...previous, goals:goals.map(item => item.id === goal.id ? goal : item)};
     });
   };
   const profileConflict = profileDraft.updatedAt !== snapshot.profile.updatedAt;
@@ -376,10 +399,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         {tab === 'ideas' && <PersonalAgentIdeas clientId={clientId} list={ideas} />}
 
         {tab === 'goals' && <><PersonalAgentTracking key={`${clientId}:goals`} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} /><PersonalAgentGoals clientId={clientId} goals={snapshot.goals} rooms={rooms} isConnected={isConnected}
-          onRoomSelect={onRoomSelect} onGoalsChange={update => {
-            goalVersion.current++;
-            setSnapshot(previous => previous ? { ...previous, goals:update(previous.goals) } : previous);
-          }}
+          onRoomSelect={onRoomSelect} onGoalsChange={updateGoal}
           onRefresh={()=>{setInboxRevision(revision=>revision+1);void refresh();}}
           showSuccess={showSuccess} showError={showError} /></>}
 

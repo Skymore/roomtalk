@@ -1,7 +1,7 @@
 import {Express,Request,Response} from 'express';
 import {z} from 'openmuse-zod';
 import {Logger} from '../logger';
-import {RoomStore} from '../repositories/store';
+import {PersonalAgentGoalConflictError,RoomStore} from '../repositories/store';
 import {codeAgentModeAllowsWriteTools} from '../services/codeAgentModes';
 import {CodeAgentRoomContextError,CodeAgentRoomContextService} from '../services/codeAgentRoomContext';
 import {PersonalAgentTrackingError} from '../services/personalAgentTracking';
@@ -37,6 +37,7 @@ export function registerPersonalAgentTaskContextRoutes(app:Express,options:{stor
         default: throw new RangeError('Unknown task operation');
       }
     }catch(error){
+      if(error instanceof PersonalAgentGoalConflictError)return res.status(409).json({error:error.message,code:'personal_goal_conflict'});
       if(error instanceof z.ZodError)return res.status(422).json({error:error.issues.map(issue=>issue.message).join('; ')});
       if(error instanceof RangeError)return res.status(400).json({error:error.message});
       if(error instanceof PersonalGoogleError || error instanceof GoogleApiError)return res.status(error.status).json({error:error.message});

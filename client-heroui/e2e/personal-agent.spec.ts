@@ -2452,6 +2452,42 @@ test('retries a manual plan with the full goal title after a service error on mo
   expect(snapshot.goals).toMatchObject([{id:goal.id,enabled:false}]);
 });
 
+test('keeps an outdated plan out of the queue when another device edits the goal', async ({page,request}) => {
+  await page.setViewportSize({width:390,height:844});
+  const headers = await signInToPersonalAgent(page);
+  const root = `${serverURL}/api/personal-agent`;
+  const created = await request.post(`${root}/goals`,{headers,data:{title:'Summer trip',prompt:'Compare flights'}});
+  expect(created.status()).toBe(201);
+  const {goal} = await created.json();
+  await page.reload();
+  await page.getByRole('button',{name:'Goals',exact:true}).click();
+  await page.getByRole('button',{name:'Open goal: '+goal.title,exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  const plan = dialog.getByRole('button',{name:'Plan next steps',exact:true});
+  await expect(dialog.getByText(goal.prompt,{exact:true})).toBeVisible();
+
+  // Commit the other device's edit after the click, before the API sees the plan.
+  let submissions = 0;
+  await page.route(`${root}/tasks`,async route => {
+    if (++submissions === 1) {
+      const edit = await request.patch(`${root}/goals/${goal.id}`,{headers,data:{
+        prompt:'Compare trains',expectedUpdatedAt:goal.updatedAt,
+      }});
+      expect(edit.status()).toBe(200);
+    }
+    await route.continue();
+  });
+  const [response] = await Promise.all([page.waitForResponse(`${root}/tasks`),plan.press('Enter')]);
+  expect(response.status()).toBe(409);
+  expect(response.request().postDataJSON()).toMatchObject({goalId:goal.id,expectedGoalUpdatedAt:goal.updatedAt});
+  await expect(dialog.getByRole('alert')).toContainText('The goal changed.');
+  await expect(dialog.getByText('Compare trains',{exact:true})).toBeVisible();
+  await expect(plan).toBeFocused();
+  const {rooms} = await (await request.get(root,{headers})).json();
+  expect(rooms.filter((room:Room)=>room.personalAgentGoalId===goal.id)).toHaveLength(0);
+  expect(submissions).toBe(1);
+});
+
 test('rejects old confirmations when another device plans new work before the request arrives', async ({page,request}) => {
   await page.setViewportSize({width:390,height:844});
   const headers = await signInToPersonalAgent(page);

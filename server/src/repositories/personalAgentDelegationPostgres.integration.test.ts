@@ -69,6 +69,9 @@ test('native private task API delegates complete inputs and enforces owner, mode
     assert.equal((await call({operation:'control',id:foreign.mainRoomId,action:'cancel'})).status,404);
     assert.equal((await call({operation:'delegate',data:{prompt:'x'.repeat(12001)}})).status,422);
     assert.equal((await call({operation:'delegate',data:{title:'x'.repeat(161),prompt:'Actual request'}})).status,422);
+    const plan={goalId:randomUUID(),prompt:'Plan this goal'};
+    assert.equal((await call({operation:'delegate',data:plan})).status,409);
+    assert.equal((await call({operation:'delegate',data:{...plan,expectedGoalUpdatedAt:'invalid'}})).status,422);
     assert.equal((await call({operation:'delegate',data:{kind:'finance',prompt:'Analyze',input:{csv:'invented'}}})).status,400);
     claims.mode='plan';assert.equal((await call({operation:'delegate',data:{prompt:'Read only cannot delegate'}})).status,403);claims.mode='fullAccess';
     await pool.query("UPDATE rooms SET personal_agent_task_control='paused' WHERE id=$1",[profile.mainRoomId]);

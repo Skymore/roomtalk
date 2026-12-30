@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { RoomStore, PersonalAgentRoundInput, PersonalAgentTaskControlError } from '../repositories/store';
+import { RoomStore, PersonalAgentGoalConflictError, PersonalAgentRoundInput, PersonalAgentTaskControlError } from '../repositories/store';
 import { PersonalAgentInputRequest, PersonalAgentNotification, Message, Room, RoomAgentTurn } from '../types';
 import { z } from 'openmuse-zod';
 import { analyzeSpending } from './personalAgentFinance';
@@ -8,7 +8,15 @@ import {personalBrowserMetadata} from './personalAgentBrowser';
 import {personalFileMetadata} from './personalAgentFiles';
 import { PersonalAgentGoogleService } from './personalAgentGoogle';
 import { AI_MODEL_ACCESS_ERRORS } from './accountEntitlements';
-const delegationSchema=z.object({kind:z.enum(['plan','document','finance','agent']).default('agent'),title:z.string().trim().min(1).max(160).optional(),goalId:z.string().min(1).max(100).optional(),prompt:z.string().trim().min(1).max(12000),input:z.object({csv:z.string().max(500000).optional(),messageId:z.string().max(1024).optional()}).default({})});
+const delegationSchema=z.object({
+  kind:z.enum(['plan','document','finance','agent']).default('agent'),
+  title:z.string().trim().min(1).max(160).optional(),goalId:z.string().min(1).max(100).optional(),
+  // ISO permits year zero, but PostgreSQL rejects it as an invalid timestamp.
+  expectedGoalUpdatedAt:z.iso.datetime({precision:3}).refine(value=>!value.startsWith('0000-'),'Invalid goal version').optional(),
+  prompt:z.string().trim().min(1).max(12000),
+  input:z.object({csv:z.string().max(500000).optional(),messageId:z.string().max(1024).optional()}).default({}),
+});
+export type PersonalAgentDelegation = z.infer<typeof delegationSchema>;
 export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task';
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
 const metadata = ({ clientId: _owner, continuationPending: _pending, savedAnswerCount: _count, ...request }: PersonalAgentRoundInput) => request;
@@ -22,7 +30,7 @@ const queueIssues = new Map<string, 'unavailable' | 'limit' | 'credits' | 'membe
   [AI_MODEL_ACCESS_ERRORS.membership, 'membership'],
 ]);
 export class PersonalAgentTaskService {
-  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string,turnId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
+  constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string,turnId:string)=>Promise<unknown>;delegate?:(clientId:string,input:PersonalAgentDelegation)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
   private async room(clientId:string,roomId:string){
     const room=await this.store.readRoomByIdStrict!(roomId);
     if(!room || room.creatorId!==clientId || room.personalAgentOwnerId!==clientId)throw new PersonalAgentTaskError('Task not found',404);
@@ -35,6 +43,13 @@ export class PersonalAgentTaskService {
   async delegate(clientId:string,input:unknown){
     if(!this.continuation?.delegate)throw new PersonalAgentTaskError('Task execution is unavailable',503);
     const value=delegationSchema.parse(input);
+    // Older tools supply only the goal id. Capture its version before preparing
+    // the task, especially before waiting for document metadata.
+    if(value.goalId && value.expectedGoalUpdatedAt===undefined){
+      const version=await this.store.readPersonalAgentGoalVersion!(clientId,value.goalId);
+      if(!version)throw new PersonalAgentGoalConflictError('Goal not found or changed. Refresh before planning.');
+      value.expectedGoalUpdatedAt=version;
+    }
     if(value.kind==='finance'){
       if(!value.input.csv)throw new RangeError('Choose transaction CSV');
       try{analyzeSpending(value.input.csv);}catch(error){throw new RangeError(error instanceof Error?error.message:'Invalid transaction CSV');}

@@ -294,7 +294,15 @@ export interface PersonalAgentTaskDetail {
   files?:PersonalAgentFile[];fileTotal?:number;browsers?:PersonalBrowserFrame['session'][];
   room:Room; turns:import('./types').RoomAgentTurn[]; messages:import('./types').Message[]; hasMore:boolean; requests:PersonalAgentInputRequest[];actions:PersonalGoogleAction[];
 }
-export const delegatePersonalAgentTask=(clientId:string,input:{kind:'plan'|'document'|'finance'|'agent';prompt:string;title?:string;goalId?:string;input:{csv?:string;messageId?:string}})=>request<{room:Room}>(clientId,'/tasks','POST',input);
+type TaskDelegation = {
+  kind: 'plan'|'document'|'finance'|'agent';
+  prompt: string;
+  title?: string;
+  input: {csv?:string;messageId?:string};
+} & ({goalId:string;expectedGoalUpdatedAt:string} | {goalId?:never;expectedGoalUpdatedAt?:never});
+
+export const delegatePersonalAgentTask = (clientId:string, input:TaskDelegation) =>
+  request<{room:Room}>(clientId,'/tasks','POST',input);
 export const readPersonalAgentTask = (clientId:string,roomId:string,beforeMessageId?:string,requestId?:string) => {
   const query = new URLSearchParams();
   if (beforeMessageId) query.set('beforeMessageId',beforeMessageId);
