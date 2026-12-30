@@ -53,9 +53,6 @@ function GoalSchedule({goal,detail=false}:{goal:PersonalAgentGoal;detail?:boolea
   const {schedule,timezone,time,weekday,enabled,completedAt,nextRunAt}=goal;
   const once=schedule==='once'?goal.runAt:undefined;
   const language=i18n.language;
-  const date=(value:string)=>new Date(value).toLocaleString(language,{
-    timeZone:timezone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23',
-  });
   // January 1, 2023 was a Sunday. The weekday is a calendar choice, not an instant.
   const day=schedule==='weekly' && weekday!==undefined
     ? new Date(Date.UTC(2023,0,1+weekday)).toLocaleDateString(language,{weekday:language.startsWith('zh')?'short':'long',timeZone:'UTC'})
@@ -65,6 +62,15 @@ function GoalSchedule({goal,detail=false}:{goal:PersonalAgentGoal;detail?:boolea
     timeZone:timezone,timeZoneName:'longGeneric',
   }).formatToParts(new Date(once ?? nextRunAt ?? now))
     .find(part=>part.type==='timeZoneName')?.value;
+  const date=(value:string)=>{
+    const instant=new Date(value);
+    // The generic name stays the same for both occurrences of a repeated hour.
+    return instant.toLocaleString(language,{
+      timeZone:timezone,year:'numeric',month:'short',day:'numeric',hourCycle:'h23',
+      hour:'2-digit',minute:'2-digit',second:instant.getUTCSeconds()?'2-digit':undefined,
+      timeZoneName:once && timezone!=='UTC' && !zoneName?.startsWith('GMT')?'shortOffset':undefined,
+    });
+  };
   const next=enabled && !completedAt && nextRunAt && Date.parse(nextRunAt)>now?nextRunAt:undefined;
   const sameSlot=once && next && Date.parse(once)===Date.parse(next);
   let notice;
@@ -146,7 +152,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     if(!goal)return;const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);onGoalsChange(previous=>previous.map(item=>item.id===goal.id?saved.goal:item));
     if(saved.goal.completedAt && !goal.completedAt)setSelected(undefined);
   });
-  const fields=<PersonalGoalScheduleFields draft={draft} onChange={value=>{setDraft(value);setError('');}}/>;
+  const fields=<PersonalGoalScheduleFields draft={draft} goal={editing?.base} onChange={value=>{setDraft(value);setError('');}}/>;
   const saveSchedule=()=>act('schedule',async()=>{
     if (!editing || stale) return;
     const {base}=editing;

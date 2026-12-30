@@ -35,28 +35,33 @@ export function goalScheduleInput(draft:GoalScheduleDraft,goal?:PersonalAgentGoa
   if (schedule==='daily') return {fields:{schedule,time,timezone}};
 
   // Minute-precision inputs cannot reproduce seconds or the second occurrence of a repeated hour.
-  const previous = goal?.schedule==='once' && goal.timezone===timezone ? goalScheduleDraft(goal) : undefined;
-  const unchanged = previous?.date===date && previous.time===time;
-  const runAt = unchanged ? goal?.runAt : goalRunAt(date,time,timezone);
+  const previous = goal?.schedule==='once' && goal.runAt ? localDateTime(goal.runAt,timezone) : undefined;
+  const sameMinute = previous?.date===date && previous.time===time;
+  const runAt = sameMinute ? goal?.runAt : goalRunAt(date,time,timezone);
   if (!runAt) return {error:'personalGoalInvalidSlot'};
   if (Date.parse(runAt)<=Date.now()) return {error:'personalGoalFutureSlot'};
-  return {fields:{schedule,time:unchanged && goal ? goal.time : time,timezone,runAt}};
+  return {fields:{schedule,time:sameMinute && goal?.timezone===timezone ? goal.time : time,timezone,runAt}};
 }
 
 const label = 'flex min-w-0 flex-col gap-1 text-sm font-medium';
 const control = 'min-h-11 w-full min-w-0 max-w-full rounded-lg border border-default-300 bg-content1 px-2 text-base font-normal text-foreground focus-visible:outline-2 focus-visible:outline-secondary disabled:opacity-50';
 
-export function PersonalGoalScheduleFields({draft,onChange}:{
-  draft:GoalScheduleDraft; onChange:(draft:GoalScheduleDraft)=>void;
+export function PersonalGoalScheduleFields({draft,goal,onChange}:{
+  draft:GoalScheduleDraft; goal?:PersonalAgentGoal; onChange:(draft:GoalScheduleDraft)=>void;
 }) {
   const {t,i18n}=useTranslation();
   const hint=useId();
+  const zoneId=useId();
   const [originalZone]=useState(draft.timezone);
   // The browser list can omit UTC and aliases saved by another device.
   const zones=useMemo(()=>Array.from(new Set([deviceZone(),'UTC',originalZone,...Intl.supportedValuesOf('timeZone')]),
     zone=><option key={zone} value={zone}>{zone}</option>),[originalZone]);
-  const {schedule}=draft;
-  return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+  const {schedule,timezone}=draft;
+  const preview=schedule==='once' && timezone!=='UTC' ? goalScheduleInput(draft,goal) : undefined;
+  const runAt=preview && 'fields' in preview && preview.fields.runAt;
+  const offset=runAt && new Intl.DateTimeFormat(i18n.language,{timeZone:timezone,timeZoneName:'shortOffset'})
+    .formatToParts(new Date(runAt)).find(part=>part.type==='timeZoneName')?.value;
+  return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&_select]:h-11">
     <label className={schedule==='daily'?label:`${label} col-span-full`}>{t('personalAgentSchedule')}
       <select className={control} value={schedule} aria-describedby={schedule==='manual'?undefined:hint}
         onChange={event=>onChange({...draft,schedule:event.target.value as PersonalAgentSchedule})}>
@@ -78,11 +83,16 @@ export function PersonalGoalScheduleFields({draft,onChange}:{
       <label className={label}>{t('personalAgentScheduleTime')}
         <input type="time" className={control} value={draft.time} onChange={event=>onChange({...draft,time:event.target.value})}/>
       </label>
-      <label className={`${label} col-span-full`}>{t('personalAgentTimezone')}
-        <select className={control} value={draft.timezone} onChange={event=>onChange({...draft,timezone:event.target.value})}>
+      <div className={`${label} col-span-full`}>
+        <div className="flex items-baseline gap-2">
+          <label htmlFor={zoneId}>{t('personalAgentTimezone')}</label>
+          <span id={zoneId+'-offset'} aria-live="polite" className="font-normal text-default-600">{offset}</span>
+        </div>
+        <select id={zoneId} className={control} value={timezone} aria-describedby={offset?zoneId+'-offset':undefined}
+          onChange={event=>onChange({...draft,timezone:event.target.value})}>
           {zones}
         </select>
-      </label>
+      </div>
       <p id={hint} className="col-span-full text-sm text-default-600">{t('personalAgentScheduleHint')}</p>
     </>}
   </div>;

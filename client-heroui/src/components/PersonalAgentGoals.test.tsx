@@ -88,6 +88,35 @@ it('describes a Sunday schedule and shows the server slot after the spring gap',
 
 const runAt='2026-12-31T18:30:00.000Z';
 const once={...goal,schedule:'once' as const,timezone:'Asia/Kathmandu',enabled:true,runAt};
+it('distinguishes the two local 01:30 slots in the goal list and details',()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2027-01-01T00:00:00Z')});
+  const slot=(runAt:string)=>page({...once,timezone:'US/Eastern',runAt,nextRunAt:runAt});
+  const early='2027-11-07T05:30:00.000Z', late='2027-11-07T06:30:00.000Z';
+  const view=render(slot(early));
+  const row=screen.getByRole('button',{name:'personalGoalOpen '+goal.title,description:/01:30.*GMT-4/});
+  expect(row.querySelector('time')?.dateTime).toBe(early);
+  fireEvent.click(row);
+  const dialog=screen.getByRole('dialog');
+  expect(dialog.textContent).toMatch(/01:30.*GMT-4/);
+  view.rerender(slot(late));
+  expect(row.textContent).toMatch(/01:30.*GMT-5/);
+  expect(dialog.textContent).toMatch(/01:30.*GMT-5/);
+  expect(dialog.querySelector('time')?.dateTime).toBe(late);
+  expect(dialog.querySelectorAll('time')).toHaveLength(1);
+});
+
+it('keeps recorded seconds visible without repeating the UTC label',()=>{
+  const runAt='2027-12-01T09:12:45.123Z';
+  render(page({...once,timezone:'UTC',runAt,nextRunAt:runAt}));
+  const row=button('personalGoalOpen '+goal.title);
+  expect(row.textContent).toContain('09:12:45 UTC');
+  expect(row.textContent).not.toContain('GMT');
+  fireEvent.click(row);
+  const dialog=screen.getByRole('dialog');
+  expect(dialog.querySelector('time')?.dateTime).toBe(runAt);
+  expect(dialog.textContent).toContain('09:12:45 UTC');
+});
+
 it('shows the local year and time once, then stops advertising an early claimed slot',()=>{
   vi.useFakeTimers({toFake:['Date'],now:new Date('2026-12-30T00:00:00Z')});
   const view=render(page({...once,nextRunAt:runAt}));
@@ -189,6 +218,21 @@ it('does not re-arm an early consumed slot and switching to manual does not paus
   api.updatePersonalAgentGoal.mockResolvedValue({goal});
   await act(async()=>fireEvent.click(button('save')));
   expect(api.updatePersonalAgentGoal.mock.calls).toEqual([['owner',goal.id,{schedule:'manual'},goal.updatedAt]]);
+});
+
+it('cannot re-arm a consumed second occurrence by picking another name for the same zone',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2027-01-01T00:00:00Z')});
+  editSchedule({...once,timezone:'US/Eastern',runAt:'2027-11-07T06:30:00.000Z',lastRun:{status:'queued'}});
+  change('personalAgentTimezone','America/New_York');
+  await act(async()=>fireEvent.click(button('save')));
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalSelectNewSlot');
+  expect(api.updatePersonalAgentGoal).not.toHaveBeenCalled();
+  change('personalAgentScheduleTime','01:35');
+  api.updatePersonalAgentGoal.mockResolvedValue({goal});
+  await act(async()=>fireEvent.click(button('save')));
+  expect(api.updatePersonalAgentGoal.mock.calls).toEqual([['owner',goal.id,{
+    schedule:'once',time:'01:35',timezone:'America/New_York',runAt:'2027-11-07T05:35:00.000Z',
+  },goal.updatedAt]]);
 });
 
 it('keeps the schedule draft but blocks stale saves after another device changes the goal',()=>{

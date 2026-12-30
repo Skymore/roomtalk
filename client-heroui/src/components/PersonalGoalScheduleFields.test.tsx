@@ -15,7 +15,7 @@ afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks();});
 
 function Fields({item}:{item?:PersonalAgentGoal}) {
   const [draft,setDraft]=useState(()=>goalScheduleDraft(item));
-  return <PersonalGoalScheduleFields draft={draft} onChange={setDraft}/>;
+  return <PersonalGoalScheduleFields draft={draft} goal={item} onChange={setDraft}/>;
 }
 const change=(label:string,value:string)=>fireEvent.change(screen.getByLabelText(label),{target:{value}});
 
@@ -76,6 +76,44 @@ it('preserves the exact recorded second overlap and resolves changed dates in th
   }});
   expect(goalScheduleInput({...draft,date:'2027-01-01',time:'00:15',timezone:'Asia/Kathmandu'},once))
     .toMatchObject({fields:{runAt:'2026-12-31T18:30:00.000Z'}});
+});
+
+it.each([
+  ['US/Eastern','America/New_York','2027-11-07T01:30:00-05:00','2027-11-07','01:30'],
+  ['Etc/UTC','UTC','2027-12-01T09:12:45.123Z','2027-12-01','09:12'],
+  ['UTC','Asia/Shanghai','2027-12-30T17:15:43.321Z','2027-12-31','01:15'],
+])('preserves the exact instant when its minute in %s is entered in %s',(original,timezone,runAt,date,time)=>{
+  const once={...goal,schedule:'once' as const,timezone:original,runAt};
+  const draft={...goalScheduleDraft(once),timezone,date,time};
+  expect(goalScheduleInput(draft,once)).toEqual({fields:{schedule:'once',timezone,time,runAt}});
+});
+
+it('resolves a genuinely different instant and checks gaps in the selected zone',()=>{
+  const once={...goal,schedule:'once' as const,timezone:'US/Eastern',runAt:'2027-12-01T14:12:45.123Z'};
+  const timezone='America/Los_Angeles';
+  const draft={...goalScheduleDraft(once),timezone};
+  expect(goalScheduleInput(draft,once)).toEqual({fields:{
+    schedule:'once',timezone,time:'09:12',runAt:'2027-12-01T17:12:00.000Z',
+  }});
+  expect(goalScheduleInput({...draft,date:'2027-03-14',time:'02:30'},once)).toEqual({error:'personalGoalInvalidSlot'});
+});
+
+it('previews the actual offset when editing a repeated minute without changing field names',()=>{
+  render(<Fields item={{...goal,schedule:'once',timezone:'US/Eastern',runAt:'2027-11-07T06:30:00Z'}}/>);
+  const zone=(description:string)=>screen.getByRole('combobox',{name:'personalAgentTimezone',description});
+  expect(zone('GMT-5')).toBeTruthy();
+  change('personalAgentScheduleTime','01:31');
+  expect(zone('GMT-4')).toBeTruthy();
+  change('personalAgentScheduleTime','01:30');
+  expect(zone('GMT-5')).toBeTruthy();
+  change('personalAgentExecutionDate','2027-03-14');
+  change('personalAgentScheduleTime','02:30');
+  expect(zone('')).toBeTruthy();
+  change('personalAgentTimezone','UTC');
+  expect(zone('')).toBeTruthy();
+  change('personalAgentSchedule','daily');
+  change('personalAgentTimezone','US/Eastern');
+  expect(zone('')).toBeTruthy();
 });
 
 it('requires a valid future instant only for one-time goals',()=>{
