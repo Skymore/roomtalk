@@ -1150,6 +1150,38 @@ describe('OpenMuse task detail layout',()=>{
 });
 
 describe('goal task timestamps and queue access',()=>{
+  it('shows a short matching instruction once in the selectable, focusable dialog title',async()=>{
+    const data=detail(), prompt='整理本周工作';
+    data.room.name=prompt;
+    data.task!.prompt=prompt;
+    data.room.personalAgentTaskStatus='queued';
+    api.readPersonalAgentTask.mockResolvedValue({...data,queueIssue:'credits',turns:[],messages:[]});
+    open();
+    const dialog=await screen.findByRole('dialog',{name:prompt});
+    const title=within(dialog).getByText(prompt);
+    expect(title.classList.contains('select-text')).toBe(true);
+    title.focus();
+    expect(document.activeElement).toBe(title);
+    expect(within(dialog).getByText('personalTaskNeedsCredits')).toBeTruthy();
+    expect(within(dialog).getByRole('button',{name:'personalAgentPause'})).toBeTruthy();
+  });
+
+  it.each([
+    ['truncated','查'.repeat(100),'查'.repeat(100)+'全文'],
+    ['multiline','A\nB','A\nB'],
+    ['spacing','A  B','A  B'],
+    ['whitespace difference','A B',' A B '],
+    ['long','查'.repeat(101),'查'.repeat(101)],
+  ])('keeps the complete instruction text for a %s title',async(_,name,prompt)=>{
+    const data=detail();
+    data.room.name=name;
+    data.task!.prompt=prompt;
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    const body=await screen.findByText(prompt,{selector:'p',normalizer:text=>text});
+    expect(body.classList.contains('whitespace-pre-wrap')).toBe(true);
+  });
+
   it('distinguishes the creation date from a later update in the goal time zone',async()=>{
     const data=detail();
     const start='2026-12-26T01:00:00Z',end='2026-12-29T18:00:00Z';

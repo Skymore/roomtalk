@@ -2,7 +2,7 @@ import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiH
 import { jevActionPrefix } from '../services/personalChoices/domain';
 import { supportsChatImages } from '../services/aiModels';
 import { MAX_TURN_IMAGE_BYTES, TURN_IMAGE_MIME_TYPES } from '../services/codeAgentTurnImages';
-import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentHistoryReplacement, PersonalAgentResultPageOptions, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
+import type { ChatPromptRun, CodeAgentQueueRetryCheck, MessageUpdateAndTruncateResult, PersonalAgentHistoryReplacement, PersonalAgentResultPageOptions, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
 import { PersonalAgentRound, PersonalAgentRoundInput, PersonalAgentRoundResult, PersonalAgentTaskControlError } from './store';
 import type { PersonalGoogleAction, PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
@@ -24,6 +24,7 @@ import { validateStoredRoomEventPayload } from './roomEventPayload';
 import { decodeAssistantRunRequestPayload, decodeAssistantRunTerminalPayload } from './assistantRunPayload';
 import {
   AccountEntitlement,
+  AI_MODEL_ACCESS_ERRORS,
   MONTHLY_CREDIT_USD,
   CREDIT_OVERDRAFT_LIMIT_USD,
   getAIModelAccessError,
@@ -3458,9 +3459,9 @@ export class PostgresStore implements DurableRoomStore {
     });
   }
 
-  async claimNextCodeAgentQueuedMessage(roomId: string, updatedAt = new Date().toISOString()) {
+  async claimNextCodeAgentQueuedMessage(roomId: string, updatedAt = new Date().toISOString(), retryRejected?: CodeAgentQueueRetryCheck) {
     try {
-      return await this.transaction(async client => {
+      const claim = (checked?: Message) => this.transaction(async client => {
         const room = await client.query<RoomRow>(
           `SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1 FOR UPDATE`,
           [roomId]
@@ -3489,6 +3490,20 @@ export class PostgresStore implements DurableRoomStore {
         if (!message.codeAgentQueuedInput) {
           return null;
         }
+        const { lastError } = message.codeAgentQueuedInput;
+        if (checked) {
+          // A competing claim, pause or change of head invalidates the earlier check.
+          if (message.id !== checked.id || message.clientId !== checked.clientId || personal !== checked.clientId ||
+              message.updatedAt !== checked.updatedAt || lastError !== checked.codeAgentQueuedInput?.lastError ||
+              message.codeAgentQueuedInput.updatedAt !== checked.codeAgentQueuedInput?.updatedAt) return null;
+        } else if (retryRejected && personal === message.clientId && room.rows[0].creator_id === personal &&
+                   (lastError === AI_MODEL_ACCESS_ERRORS.credits || lastError === AI_MODEL_ACCESS_ERRORS.limit ||
+                    lastError === AI_MODEL_ACCESS_ERRORS.membership)) {
+          const task = room.rows[0].personal_agent_goal_id || (await client.query(
+            'SELECT 1 FROM personal_agent_tasks WHERE room_id=$1 AND client_id=$2', [roomId, personal]
+          )).rowCount;
+          if (task) return { room: mapRoom(room.rows[0]), message };
+        }
         const claimedInput = {
           ...message.codeAgentQueuedInput,
           ...(next?.continuation ? { personalAgentContinuation: true as const } : {}),
@@ -3509,6 +3524,11 @@ export class PostgresStore implements DurableRoomStore {
         const updatedRoom = await this.updateRoomLastActivityFromMessages(client, roomId, toIsoString(room.rows[0].created_at));
         return updatedRoom ? { room: updatedRoom, message: mapMessage(claimed.rows[0]) } : null;
       });
+      const result = await claim();
+      if (!retryRejected || result?.message.codeAgentQueuedInput?.state !== 'queued') return result;
+      // Entitlement lookup uses its own transaction. Release the room and connection first.
+      if (!await retryRejected(result.room, result.message)) return null;
+      return await claim(result.message);
     } catch (error) {
       this.logger.error('Error claiming PostgreSQL queued code-agent message', { error, roomId });
       return null;

@@ -174,6 +174,8 @@ export interface CodeAgentQueueClaimResult {
   message: Message;
 }
 
+export type CodeAgentQueueRetryCheck = (room: Room, message: Message) => Promise<boolean>;
+
 export interface CodeAgentRoomLease {
   roomId: string;
   turnId: string;
@@ -930,7 +932,7 @@ export interface DurableRoomStore {
   updateCodeAgentQueuedMessage?(roomId: string, messageId: string, update: CodeAgentQueueMessageUpdate): Promise<MessageUpdateResult | null>;
   materializeCodeAgentQueuedMessage?(roomId: string, messageId: string, expectedState: CodeAgentQueueState, turnId?: string, insertedAt?: string): Promise<MessageUpdateResult | null>;
   materializeCodeAgentQueuedMessageForTurn?(roomId: string, messageId: string, expectedState: CodeAgentQueueState, claim: CodeAgentTurnClaim, insertedAt?: string): Promise<MessageUpdateResult | null>;
-  claimNextCodeAgentQueuedMessage?(roomId: string, updatedAt?: string): Promise<CodeAgentQueueClaimResult | null>;
+  claimNextCodeAgentQueuedMessage?(roomId: string, updatedAt?: string, retryRejected?: CodeAgentQueueRetryCheck): Promise<CodeAgentQueueClaimResult | null>;
   deleteCodeAgentQueuedMessage?(roomId: string, messageId: string, expectedState?: CodeAgentQueueState): Promise<MessageDeleteResult | null>;
   findRoomsWithQueuedCodeAgentMessages?(): Promise<string[]>;
   deleteMessageById(roomId: string, messageId: string): Promise<MessageDeleteResult | null>;
@@ -1547,11 +1549,11 @@ export class CompositeRoomStore implements RoomStore {
     return result;
   }
 
-  async claimNextCodeAgentQueuedMessage(roomId: string, updatedAt?: string) {
+  async claimNextCodeAgentQueuedMessage(roomId: string, updatedAt?: string, retryRejected?: CodeAgentQueueRetryCheck) {
     if (!this.durableStore.claimNextCodeAgentQueuedMessage) {
       return null;
     }
-    const result = await this.durableStore.claimNextCodeAgentQueuedMessage(roomId, updatedAt);
+    const result = await this.durableStore.claimNextCodeAgentQueuedMessage(roomId, updatedAt, retryRejected);
     if (result) {
       await this.invalidateRoomMessagesCache(roomId);
     }

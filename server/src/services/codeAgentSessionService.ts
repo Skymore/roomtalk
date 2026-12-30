@@ -84,6 +84,12 @@ const isCodexBackend = (backend: CodeAgentBackend) => (
   isCodexCodeAgentBackend(backend)
 );
 
+const accessModelForTurn = (backend: CodeAgentBackend, codexModel: string, selectedModel: AIModelOption) =>
+  isCodexBackend(backend)
+    ? [...REQUESTED_AI_MODEL_CATALOG, ...LEGACY_AI_MODEL_CATALOG].find(model => model.id === codexModel)
+      || { id: codexModel }
+    : selectedModel;
+
 const SAFE_OBSERVABILITY_TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const OPENCODE_INVALID_TOOL_LOOP_THRESHOLD = 3;
 const OPENCODE_INVALID_TOOL_LOOP_ERROR_CODE = 'opencode_invalid_tool_loop';
@@ -487,10 +493,7 @@ export class CodeAgentSessionService {
       input.codexRunSettings?.serviceTier
     );
     try {
-      const accessModel = isCodexBackend(turnBackend)
-        ? [...REQUESTED_AI_MODEL_CATALOG, ...LEGACY_AI_MODEL_CATALOG].find(model => model.id === codexRunSettings.model)
-          || { id: codexRunSettings.model }
-        : input.selectedModel;
+      const accessModel = accessModelForTurn(turnBackend, codexRunSettings.model, input.selectedModel);
       const accessError = getAIModelAccessError(
         await this.store.getAccountEntitlementByClientId(input.clientId), accessModel,
       );
@@ -3242,7 +3245,15 @@ export class CodeAgentSessionService {
     if (this.activeTurns.has(roomId)) {
       return;
     }
-    const claim = await this.store.claimNextCodeAgentQueuedMessage?.(roomId, this.now().toISOString());
+    const claim = await this.store.claimNextCodeAgentQueuedMessage?.(roomId, this.now().toISOString(), async (room, message) => {
+      // Only suppress an unchanged rejection. startTurn still authorizes every actual attempt.
+      const queued = message.codeAgentQueuedInput!;
+      const backend = this.resolveTurnBackend(room);
+      if (!this.validateTurnBackend(backend).ok) return true;
+      const model = accessModelForTurn(backend, normalizeCodexRunSettings(queued.codexModel).model, queued.selectedModel);
+      const entitlement = await this.store.getAccountEntitlementByClientId(message.clientId);
+      return getAIModelAccessError(entitlement, model) !== queued.lastError;
+    });
     const queuedInput = claim?.message.codeAgentQueuedInput;
     if (!claim || !queuedInput || queuedInput.state !== 'starting') {
       return;

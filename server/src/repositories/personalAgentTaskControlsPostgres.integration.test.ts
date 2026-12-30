@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {createPostgresPool} from './postgresPool';
 import {PostgresStore} from './postgresStore';
+import {AI_MODEL_ACCESS_ERRORS} from '../services/accountEntitlements';
 import {PersonalAgentScheduler} from '../services/personalAgentScheduler';
 import {PersonalAgentTaskService} from '../services/personalAgentTasks';
 import {savePersonalAgentGoal} from '../services/personalAgentGoals';
@@ -196,6 +197,123 @@ test('source task controls persist pauses, preserve queued input, fence executio
     assert.equal(await store.claimNextCodeAgentQueuedMessage(room.id),null);assert.ok(wakes>=2);assert.equal(interrupts,0);
   }finally{await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);await pool.end?.();}
 });
+test('rechecking a rejected personal task preserves the locked queue order', {skip:!url}, async t => {
+  const pool = createPostgresPool(url!, logger as any);
+  const store = new PostgresStore(pool, logger as any);
+  const app = new CompositeRoomStore(store, {} as RealtimeRoomStore);
+  const connection = new URL(url!);
+  connection.searchParams.set('options', [connection.searchParams.get('options'), '-clock_timeout=3000'].filter(Boolean).join(' '));
+  const peerPool = createPostgresPool(connection.toString(), logger as any);
+  const peer = new PostgresStore(peerPool, logger as any);
+  const owner = randomUUID(), now = new Date().toISOString();
+  try {
+    await store.initializeSchema();
+    await store.createPasswordAccountForClient({clientId:owner, accountId:owner, now});
+    await store.ensurePersonalAgentProfile(owner);
+    const scheduler = new PersonalAgentScheduler(app, {resumeQueuedTurns:async()=>{}}, logger as any, {
+      selectedModel:{id:'gpt-5', apiModel:'gpt-5', provider:'openai', label:'GPT', description:''},
+    });
+    const delegate = async () => (await scheduler.delegate(owner, {kind:'plan', prompt:'Plan a trip', input:{}})).room.id;
+    const input = (roomId:string) => scheduler.createQueuedMessage(owner, roomId, 'Next input');
+    async function reject(roomId:string, lastError:string = AI_MODEL_ACCESS_ERRORS.credits) {
+      const [head] = await store.readMessagesByRoom(roomId);
+      const queuedInput = {...head.codeAgentQueuedInput!, lastError};
+      assert.ok((await store.updateCodeAgentQueuedMessage(roomId, head.id, {expectedState:'queued', queuedInput}))?.found);
+      return head.id;
+    }
+
+    await t.test('an unchanged restriction leaves the goal room, message and event head untouched', async () => {
+      const goal = await store.savePersonalAgentGoal({id:randomUUID(), clientId:owner, title:'Trip', prompt:'Plan',
+        schedule:'manual', time:'09:00', timezone:'UTC', enabled:true, createdAt:now, updatedAt:now});
+      const {room:{id}} = await scheduler.startGoal(goal);
+      const head = await reject(id);
+      const snapshot = () => Promise.all([store.getRoomById(id), store.readMessagesByRoom(id), store.readRoomEventHead(id)]);
+      const before = await snapshot();
+      const checked:string[] = [];
+      const claim = await app.claimNextCodeAgentQueuedMessage(id, undefined, async (room,message) => {
+        checked.push(room.id, message.id);
+        return false;
+      });
+      assert.deepEqual(checked, [id, head]);
+      assert.equal(claim, null);
+      assert.deepEqual(await snapshot(), before);
+    });
+
+    for (const action of ['pause','cancel'] as const) {
+      await t.test(action + ' can commit while eligibility is being checked', async () => {
+        const id = await delegate();
+        await reject(id, AI_MODEL_ACCESS_ERRORS.limit);
+        const claim = await app.claimNextCodeAgentQueuedMessage(id, undefined, async () => {
+          await peer.controlPersonalAgentTask(owner, id, action, input(id));
+          return true;
+        });
+        assert.equal((await store.getRoomById(id))?.personalAgentTaskControl, action==='pause'?'paused':'cancelled');
+        assert.equal(claim, null);
+        assert.equal((await store.readMessagesByRoom(id))[0].codeAgentQueuedInput?.state, 'queued');
+      });
+    }
+
+    await t.test('two apps recheck the same head but only one claims it', async () => {
+      const id = await delegate();
+      const head = await reject(id, AI_MODEL_ACCESS_ERRORS.membership);
+      const allowed = t.mock.fn(async () => true);
+      const winners:string[] = [];
+      const late = await app.claimNextCodeAgentQueuedMessage(id, undefined, async () => {
+        const winner = await peer.claimNextCodeAgentQueuedMessage(id, undefined, allowed);
+        if (winner?.message.codeAgentQueuedInput?.state === 'starting') winners.push(winner.message.id);
+        return true;
+      });
+      assert.equal(allowed.mock.callCount(), 1);
+      assert.deepEqual(winners, [head]);
+      assert.equal(late, null);
+    });
+
+    await t.test('another rejection of the same message invalidates a pending decision', async () => {
+      const id = await delegate(), head = await reject(id);
+      const updatedAt = new Date(Date.now() + 1000).toISOString();
+      const late = await app.claimNextCodeAgentQueuedMessage(id, undefined, async (_,message) => {
+        await peer.claimNextCodeAgentQueuedMessage(id, undefined, async()=>true);
+        await peer.updateCodeAgentQueuedMessage(id, head, {
+          expectedState:'starting', updatedAt, queuedInput:{...message.codeAgentQueuedInput!, updatedAt},
+        });
+        return true;
+      });
+      assert.equal(late, null);
+      const [item] = await store.readMessagesByRoom(id);
+      assert.equal(item.codeAgentQueuedInput?.updatedAt, updatedAt);
+      assert.equal(item.codeAgentQueuedInput?.state, 'queued');
+    });
+
+    await t.test('a late decision cannot claim a replacement at the front', async () => {
+      const id = await delegate(), head = await reject(id);
+      const next = input(id);
+      await store.appendMessageIdempotent(next);
+      const late = await app.claimNextCodeAgentQueuedMessage(id, undefined, async () => {
+        await peer.deleteCodeAgentQueuedMessage(id, head);
+        return true;
+      });
+      assert.equal(late, null);
+      assert.equal((await store.claimNextCodeAgentQueuedMessage(id))?.message.id, next.id);
+    });
+
+    await t.test('side chats and unrelated failures take the normal claim path', async () => {
+      const side = await store.createPersonalAgentThread(owner, 'Side chat');
+      await store.appendMessageIdempotent(input(side.id));
+      const check = t.mock.fn(async () => false);
+      for (const [id, reason] of [[side.id, AI_MODEL_ACCESS_ERRORS.credits], [await delegate(), 'Workspace is disabled']]) {
+        const head = await reject(id, reason);
+        assert.equal((await app.claimNextCodeAgentQueuedMessage(id, undefined, check))?.message.id, head);
+      }
+      assert.equal(check.mock.callCount(), 0);
+    });
+  } finally {
+    await peerPool.end?.();
+    await pool.query('DELETE FROM rooms WHERE creator_id=$1',[owner]);
+    await pool.query('DELETE FROM accounts WHERE id=$1',[owner]);
+    await pool.end?.();
+  }
+});
+
 test('resume waits for the durable result of a turn running on another app', {skip:!url}, async t => {
   const pool = createPostgresPool(url!, logger as any), store = new PostgresStore(pool, logger as any);
   const owner = 'remote-pause-' + randomUUID();

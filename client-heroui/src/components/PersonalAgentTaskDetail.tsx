@@ -468,6 +468,9 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
     if (queued?.personalAgentContinuation || (latestTurn && queued && queued.state !== 'started')) return false;
     return message.messageType === 'text' && (!requestId || message.turnId === selected?.turnId);
   })?.content;
+  // Delegated titles use the first 100 characters. The header collapses whitespace.
+  const promptIsTitle = prompt && prompt.length <= 100 && prompt === detail?.room.name &&
+    prompt === prompt.trim().replace(/\s+/g,' ');
   const answer: SubmitInput<Answer | undefined> = async (request, value) => {
     const version=accessVersion.current;
     try {
@@ -508,7 +511,7 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
   const updatedAt = latestTurn && (!roomTime || Date.parse(latestTurn.updatedAt)>Date.parse(roomTime)) ? latestTurn.updatedAt : roomTime;
   const created = createdAt && displayTime(createdAt);
   const updated = updatedAt && displayTime(updatedAt);
-  return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] rounded-xl bg-content1 shadow-none',closeButton:'flex size-11 items-center justify-center'}}><ModalContent className="personal-agent-theme"><ModalHeader ref={title} tabIndex={-1} className="pe-14 pb-1 [overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-4 pb-6 [overflow-wrap:anywhere]">
+  return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] rounded-xl bg-content1 shadow-none',closeButton:'flex size-11 items-center justify-center'}}><ModalContent className="personal-agent-theme"><ModalHeader ref={title} tabIndex={-1} className="select-text pe-14 pb-1 [overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-4 pb-6 [overflow-wrap:anywhere]">
     {readError && <div className="flex flex-wrap items-center gap-x-2">
       <p role="alert" className="text-sm text-danger">{readError.message || t(detail && !requestId && readError.key==='personalAgentLoadFailed' ? 'personalTaskRefreshFailed' : readError.key)}</p>
       <Button size="sm" variant="flat" className="min-h-11 rounded-lg" isDisabled={checking} onPress={()=>{
@@ -539,7 +542,7 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
         <PersonalWatchSummary watch={detail.watch}/>
         {detail.watch.lastExcerpt && <p className="select-text whitespace-pre-wrap pt-2 text-sm">{detail.watch.lastExcerpt}</p>}
         {detail.watch.error && <p role="alert" className="text-sm text-danger">{detail.watch.error}</p>}
-      </section> : prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
+      </section> : prompt && !promptIsTitle && <p className="select-text whitespace-pre-wrap text-sm">{prompt}</p>}
       {queueIssue && <p className="text-sm">{t('personalTaskQueueWait')}</p>}
       {failureMessage && <p role="alert" className="select-text whitespace-pre-wrap text-sm text-danger">
         {failureMessage.messageType==='ai' && failureMessage.isError && failureMessage.status==='error' && failureMessage.content==='Response interrupted.'

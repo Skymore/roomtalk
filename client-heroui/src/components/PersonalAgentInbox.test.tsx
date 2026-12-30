@@ -800,7 +800,9 @@ describe('Personal Agent pending items', () => {
   });
 
   it('rejects late reads and independent polls until the user retries after denial',async()=>{
-    vi.useFakeTimers({toFake:['setInterval','clearInterval']});
+    // jsdom also uses setInterval for focus restoration via requestAnimationFrame.
+    const timers=vi.spyOn(window,'setInterval');
+    const cleared=vi.spyOn(window,'clearInterval');
     try{
       api.readPersonalAgentPending.mockResolvedValue(list(input));
       api.readPersonalAgentNotifications.mockResolvedValue(inboxPage);
@@ -815,11 +817,18 @@ describe('Personal Agent pending items', () => {
       fireEvent.focus(window);
       await act(async()=>{fireEvent.click(action);});
       const reads=api.readPersonalAgentNotifications.mock.calls.length;
-      await act(async()=>{release();await vi.advanceTimersByTimeAsync(31000);});
+      await act(async()=>{release();});
+      expect(timers.mock.calls.filter(([,ms])=>ms===15000)).toHaveLength(2);
+      timers.mock.calls.forEach(([,ms],i)=>{
+        if(ms===15000 || ms===30000)expect(cleared).toHaveBeenCalledWith(timers.mock.results[i].value);
+      });
+      await act(async()=>{fireEvent.focus(window);});
       expect(api.readPersonalAgentNotifications).toHaveBeenCalledTimes(reads);
       expect(screen.getByRole('alert').textContent).toBe('personalAgentSignInHint');
       expect(bell.nextElementSibling).toBeNull();
-    }finally{vi.useRealTimers();}
+      await act(async()=>{fireEvent.click(screen.getByText('retry'));});
+      expect(api.readPersonalAgentNotifications).toHaveBeenCalledTimes(reads+1);
+    }finally{timers.mockRestore();cleared.mockRestore();}
   });
 
   it('retains the open answer on a temporary error but closes it after access is denied',async()=>{

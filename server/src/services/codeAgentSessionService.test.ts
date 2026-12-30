@@ -33,7 +33,8 @@ import {
   InMemoryCodexConnectionStore,
 } from './codexConnection';
 import { getAIStreamFence, getAIStreamOwnerId, stripAIStreamRecoveryMetadata } from './aiStreamRecovery';
-import { CodeAgentCheckpointBoundary, CodeAgentCheckpointRestorePlan, CodeAgentWorkspaceRevisionRecord, RoomMessagePageOptions } from '../repositories/store';
+import { CodeAgentCheckpointBoundary, CodeAgentCheckpointRestorePlan, CodeAgentQueueRetryCheck, CodeAgentWorkspaceRevisionRecord, RoomMessagePageOptions } from '../repositories/store';
+import { AI_MODEL_ACCESS_ERRORS } from './accountEntitlements';
 import { isDeliveredAgentMessage } from './messageDomain';
 
 type RoomEmit = {
@@ -673,12 +674,14 @@ class MemoryCodeAgentStore {
     return this.materializeCodeAgentQueuedMessage(roomId, messageId, expectedState, claim.turnId, insertedAt);
   }
 
-  async claimNextCodeAgentQueuedMessage(roomId: string, updatedAt = '2026-05-03T00:00:00.000Z') {
+  async claimNextCodeAgentQueuedMessage(roomId: string, updatedAt = '2026-05-03T00:00:00.000Z', retryRejected?: CodeAgentQueueRetryCheck) {
     const room = this.rooms.get(roomId);
     const messages = this.messages.get(roomId);
     if (!room || !messages) return null;
     const message = messages.find(item => item.codeAgentQueuedInput?.state === 'queued');
     if (!message?.codeAgentQueuedInput) return null;
+    if (room.personalAgentGoalId && message.codeAgentQueuedInput.lastError === AI_MODEL_ACCESS_ERRORS.credits &&
+        retryRejected && !await retryRejected(room, message)) return null;
     message.codeAgentQueuedInput = { ...message.codeAgentQueuedInput, state: 'starting', updatedAt, lastError: undefined };
     message.updatedAt = updatedAt;
     return { room, message: { ...message, codeAgentQueuedInput: { ...message.codeAgentQueuedInput } } };
@@ -5877,6 +5880,34 @@ describe('CodeAgentSessionService', () => {
     assert.equal((await active).success, true);
     assert.equal(runner.requests[0]?.prompt, 'accepted steer');
     assert.deepEqual(runner.requests[0].priorMessages, []);
+  });
+
+  it('rechecks the queued Codex model and authorizes again if credits change during the claim', async () => {
+    const store = personalTaskStore();
+    store.rooms.get('room-1')!.codeAgentBackend = 'codex-app-server';
+    const message = store.messages.get('room-1')![0];
+    message.codeAgentQueuedInput = {
+      state: 'queued', queuedAt: message.timestamp, updatedAt: message.timestamp,
+      selectedModel, codexModel: 'gpt-6.2-sol', lastError: AI_MODEL_ACCESS_ERRORS.credits,
+    };
+    const entitlement = await store.getAccountEntitlementByClientId();
+    let checks = 0;
+    store.getAccountEntitlementByClientId = async () => ({
+      ...entitlement, creditBalanceUsd: ++checks === 2 ? 5 : 0,
+    });
+    const { service, emitter, sandboxService } = createService({ store });
+    await service.resumeQueuedTurns();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(checks, 1);
+    assert.equal(emitter.roomEmits.length, 0);
+
+    await service.resumeQueuedTurns();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(checks, 3);
+    const requeued = store.messages.get('room-1')![0].codeAgentQueuedInput;
+    assert.equal(requeued?.state, 'queued');
+    assert.equal(requeued.lastError, AI_MODEL_ACCESS_ERRORS.credits);
+    assert.equal(sandboxService.startedRunnerCommands.length, 0);
   });
 
   it('requeues a busy personal start once and waits for a new wake before trying again', async () => {
