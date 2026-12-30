@@ -53,7 +53,7 @@ import {
   CodeAgentRunnerErrorSummary,
   summarizeCodeAgentRunnerError,
 } from './codeAgentRunnerErrorSummary';
-import { getAIModelAccessError } from './accountEntitlements';
+import { AI_MODEL_ACCESS_ERRORS, getAIModelAccessError } from './accountEntitlements';
 import { REQUESTED_AI_MODEL_CATALOG, LEGACY_AI_MODEL_CATALOG } from './aiModels';
 import { CodexRunSettings, getCodexMessageAIModel, normalizeCodexRunSettings } from './codexRunSettings';
 import {
@@ -497,7 +497,7 @@ export class CodeAgentSessionService {
       if (accessError) return rejectTurn(accessError, { reason: 'model_access_denied' });
     } catch (error) {
       this.logger.error('Unable to check code agent account entitlement', { error });
-      return rejectTurn('Account entitlement is temporarily unavailable', { reason: 'entitlement_unavailable' });
+      return rejectTurn(AI_MODEL_ACCESS_ERRORS.entitlementUnavailable, { reason: 'entitlement_unavailable' });
     }
     const captureWorkspaceRevision = codeAgentModeAllowsWriteTools(turnMode.mode);
 

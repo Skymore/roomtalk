@@ -1148,3 +1148,88 @@ describe('OpenMuse task detail layout',()=>{
     expect(excerpt.textContent).toBe('A'.repeat(300)+'\n'+'B'.repeat(199));
   });
 });
+
+describe('goal task timestamps and queue access',()=>{
+  it('distinguishes the creation date from a later update in the goal time zone',async()=>{
+    const data=detail();
+    const start='2026-12-26T01:00:00Z',end='2026-12-29T18:00:00Z';
+    data.room={...data.room,personalAgentGoalId:'goal',createdAt:start};
+    data.turns[0]={...data.turns[0],startedAt:start,updatedAt:end};
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen goalTimeZone="Asia/Shanghai" onClose={()=>{}} onSubmit={vi.fn()}/>);
+    const created=await screen.findByText('personalRunCreated');
+    const updated=screen.getByText('personalRunUpdated');
+    expect(created.querySelector('time')?.dateTime).toBe(start);
+    expect(created.textContent).toMatch(/12月26日.*09:00:00/);
+    expect(created.textContent).toContain('GMT+8');
+    expect(updated.querySelector('time')?.dateTime).toBe(end);
+    expect(updated.textContent).toMatch(/12月30日.*02:00:00/);
+    expect(updated.textContent).toContain('GMT+8');
+    expect(screen.getByTestId('personal-task-timeline').textContent).toContain('09:00:00');
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the device offset on a direct visit and merges matching creation and update times',async()=>{
+    const data=detail();
+    data.room.personalAgentGoalId='goal';
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    const created=await screen.findByText('personalRunCreated');
+    expect(created.textContent).toContain('GMT');
+    expect(screen.queryByText('personalRunUpdated')).toBeNull();
+  });
+
+  it.each([
+    ['credits','personalTaskNeedsCredits'],['limit','aiModelCreditLimitReached'],
+    ['unavailable','aiModelCreditsUnavailable'],['membership','aiModelMembershipRequired'],
+  ] as const)('reports %s without starting another task',async(queueIssue,label)=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='queued';
+    api.readPersonalAgentTask.mockResolvedValue({...data,queueIssue,turns:[],messages:[]});
+    open();
+    await screen.findByText(label);
+    expect(screen.getByText('personalTaskQueueWait')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalAgentPause'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalTaskCancel'})).toBeTruthy();
+    expect(screen.queryByText('personalTaskRetry')).toBeNull();
+    expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+  });
+
+  it('keeps the completed turn separate from the queued continuation and retains subsecond updates',async()=>{
+    const data=detail();
+    data.room={...data.room,personalAgentGoalId:'goal',personalAgentTaskStatus:'queued',updatedAt:'2026-10-07T12:00:00.882Z'};
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    open();
+    const created=await screen.findByText('personalRunCreated');
+    const header=created.closest('p')!;
+    expect([...header.querySelectorAll('time')].map(time=>time.dateTime)).toEqual([now,data.room.updatedAt]);
+    expect(header.querySelector('time:last-of-type')?.textContent).toBeTruthy();
+    expect(within(header).getByText('personalRunUpdated').hidden).toBe(true);
+    const history=within(screen.getByTestId('personal-task-timeline'));
+    expect(history.queryByText(/personalTaskQueued/)).toBeNull();
+    expect(history.getByText(/personalTaskSucceeded/)).toBeTruthy();
+  });
+
+  it('keeps the previous failure in history when a retry waits for credit and clears the warning on refresh',async()=>{
+    const data=detail();
+    data.room.personalAgentTaskStatus='queued';
+    data.turns[0].status='error';
+    data.messages.at(-1)!.content='Previous attempt failed';
+    api.readPersonalAgentTask.mockResolvedValueOnce({...data,queueIssue:'credits',hasMore:true}).mockResolvedValue(detail());
+    api.readPersonalAgentTaskHistory.mockResolvedValue({messages:[],hasMore:false,queueIssue:'membership'});
+    open();
+    await screen.findByText('personalTaskNeedsCredits');
+    expect(screen.queryByRole('alert')).toBeNull();
+    const history=within(screen.getByTestId('personal-task-timeline'));
+    expect(history.getByText('Previous attempt failed')).toBeTruthy();
+    expect(history.getByText(/personalAgentTaskFailed/)).toBeTruthy();
+    await act(async()=>{fireEvent.click(screen.getByText('personalTaskMoreHistory'));});
+    expect(screen.getByText('personalTaskNeedsCredits')).toBeTruthy();
+    expect(screen.queryByText('aiModelMembershipRequired')).toBeNull();
+    await act(async()=>{window.dispatchEvent(new Event('focus'));});
+    await screen.findByTestId('personal-task-outcome');
+    expect(screen.queryByText('personalTaskQueueWait')).toBeNull();
+    expect(screen.queryByText('personalTaskNeedsCredits')).toBeNull();
+    expect(api.controlPersonalAgentTask).not.toHaveBeenCalled();
+  });
+});

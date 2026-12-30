@@ -27,6 +27,7 @@ import React from 'react';
 import {ChevronRight,CircleAlert,CircleCheck,ListChecks,MessageSquareMore,ShieldCheck} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import type {Room} from '../utils/types';
+import {formatGoalRunTime,type GoalRuns} from '../utils/personalGoalTime';
 import {PersonalAgentGoogleActivity} from './PersonalAgentGoogleActivity';
 export const personalTaskStatusKey=(room:Room, executing=room.personalAgentActionExecuting)=>{
   switch (room.personalAgentTaskStatus) {
@@ -42,9 +43,10 @@ export const personalTaskStatusKey=(room:Room, executing=room.personalAgentActio
   }
 };
 const active=(room:Room)=>!['complete','error','cancelled'].includes(room.personalAgentTaskStatus || 'queued');
-export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;pausing?:boolean;onOpen:()=>void}>=({room,compact,pausing,onOpen})=>{
-  const {t}=useTranslation();
+export const PersonalAgentTaskCard:React.FC<{room:Room;goalRuns?:GoalRuns;compact?:boolean;pausing?:boolean;onOpen:()=>void}>=({room,goalRuns,compact,pausing,onOpen})=>{
+  const {t,i18n}=useTranslation();
   const statusId=React.useId();
+  const run=goalRuns?.get(room.id);
   const plan=room.personalAgentTaskPlan || [],done=plan.filter(step=>step.status==='completed').length;
   const status=room.personalAgentTaskStatus;
   const needsReview=status==='waiting_review' && !room.personalAgentActionExecuting;
@@ -58,8 +60,11 @@ export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;pausing?
     <StatusIcon size={18} aria-hidden="true" className={`mt-0.5 shrink-0 ${statusClass}`}/>
     <span className="min-w-0 flex-1">
       <span className="block font-medium">{room.name}</span>
-      <span id={statusId} className={`mt-1 block text-xs ${statusClass}`}>
-        {t(pausing?'personalTaskPausing':personalTaskStatusKey(room))}{plan.length>0 && ` · ${t('personalTaskStepProgress',{done,total:plan.length})}`}
+      <span id={statusId} className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs">
+        <span className={statusClass}>{t(pausing?'personalTaskPausing':personalTaskStatusKey(room))}{plan.length>0 && ` · ${t('personalTaskStepProgress',{done,total:plan.length})}`}</span>
+        {run && <span className="text-default-600">{t('personalRunCreated')}{' '}
+          <time dateTime={run.createdAt}>{formatGoalRunTime(run.createdAt,i18n.language,run.timeZone)}</time>
+        </span>}
       </span>
       {plan.length>0 && <span className="mt-2 block h-1 overflow-hidden rounded-full bg-default-200" aria-hidden="true">
         <span className="block h-full bg-secondary" style={{width:`${Math.round(done/plan.length*100)}%`}}/>
@@ -71,7 +76,7 @@ export const PersonalAgentTaskCard:React.FC<{room:Room;compact?:boolean;pausing?
     <ChevronRight size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-default-500"/>
   </button>;
 };
-export const PersonalAgentActivity:React.FC<{clientId:string;rooms:Room[];onTask:(id:string)=>void}>=({clientId,rooms,onTask})=>{
+export const PersonalAgentActivity:React.FC<{clientId:string;rooms:Room[];goalRuns?:GoalRuns;onTask:(id:string)=>void}>=({clientId,rooms,goalRuns,onTask})=>{
   const {t}=useTranslation(),[filter,setFilter]=React.useState<'all'|'active'|'finished'>('all');
   const tasks=rooms.filter(room=>room.personalAgentTaskKind || room.personalAgentGoalId);
   const visible=tasks.filter(room=>filter==='all' || (filter==='active'?active(room):!active(room)))
@@ -84,7 +89,7 @@ export const PersonalAgentActivity:React.FC<{clientId:string;rooms:Room[];onTask
       </button>)}
     </div>}
     {tasks.length===0 ? <p className="hidden py-4 text-sm text-default-500 only:block">{t('personalTaskActivityEmpty')}</p> : <div className="divide-y divide-divider">
-      {visible.map(room=><PersonalAgentTaskCard key={room.id} room={room} onOpen={()=>onTask(room.id)}/>)}
+      {visible.map(room=><PersonalAgentTaskCard key={room.id} room={room} goalRuns={goalRuns} onOpen={()=>onTask(room.id)}/>)}
       {!visible.length && <p className="py-4 text-sm text-default-500">{t('personalTaskFilterEmpty')}</p>}
     </div>}
     <PersonalAgentGoogleActivity key={clientId} clientId={clientId}/>

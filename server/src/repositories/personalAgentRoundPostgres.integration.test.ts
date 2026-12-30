@@ -672,6 +672,25 @@ describe('personal agent round continuations', { skip: !url }, () => {
     });
   }
 
+  it('keeps the failure in history but not in the queued retry summary', async () => {
+    const { roomId, tasks, fail } = await interruptible('task');
+    const room = async () => (await store.readPersonalAgentRooms(owner)).find(item => item.id === roomId)!;
+    await fail('crash');
+    assert.equal((await room()).personalAgentTaskSummary, 'Response interrupted.');
+    await tasks.control(owner, roomId, { action: 'retry' });
+    const retry = await room();
+    assert.equal(retry.personalAgentTaskStatus, 'queued');
+    assert.equal(retry.personalAgentTaskSummary, undefined);
+    assert.equal((await tasks.detail(owner, roomId)).messages[0].content, 'Response interrupted.');
+
+    const other = await round([], 'task');
+    await history(other.roomId, other.turn.id);
+    await enqueue(other.roomId, 'Continue');
+    const followUp = (await store.readPersonalAgentRooms(owner)).find(item => item.id === other.roomId)!;
+    assert.equal(followUp.personalAgentTaskStatus, 'queued');
+    assert.equal(followUp.personalAgentTaskSummary, 'Choose a city');
+  });
+
   it('preserves partial text across both recovery scans without labeling it as a failure reason', async () => {
     const { roomId, turn, tasks } = await interruptible('goal');
     const partial = 'North station 04:15';

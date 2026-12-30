@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {describe,it} from 'node:test';
 import {PersonalAgentTaskService} from './personalAgentTasks';
-import {PersonalAgentInputRequest,Message} from '../types';
+import {CodeAgentQueuedInput,PersonalAgentInputRequest,Message,Room} from '../types';
 import type {RoomStore} from '../repositories/store';
 function fixture(overrides:Partial<RoomStore>={}){
   const requests:PersonalAgentInputRequest[]=[],source={clientId:'owner',roomId:'task',turnId:'turn'};let active=true;
@@ -18,6 +18,66 @@ function fixture(overrides:Partial<RoomStore>={}){
     ...overrides,
   } as any,{create:(clientId,roomId,content)=>({id:'answer',clientId,roomId,content,messageType:'text',timestamp:new Date().toISOString(),codeAgentQueuedInput:{state:'queued'}} as Message),wake:async()=>{}});return {service,source,requests,end(){active=false;}};
 }
+describe('personal task queue issues',()=>{
+  const exhausted='Credits are exhausted. Choose a model with input pricing below $1 per million tokens';
+  const queued=(lastError?:string, state:CodeAgentQueuedInput['state']='queued', personalAgentContinuation?:true)=>
+    ({codeAgentQueuedInput:{state,lastError,personalAgentContinuation}} as Message);
+  function detail(messages:Message[], control?:Room['personalAgentTaskControl'], before?:string) {
+    return fixture({
+      readRoomByIdStrict:async()=>({id:'task',creatorId:'owner',personalAgentOwnerId:'owner',personalAgentTaskControl:control} as Room),
+      readPersonalAgentTaskTurns:async()=>[],
+      readPersonalAgentTaskMessages:async()=>({messages,hasMore:false}),
+    }).service.detail('owner','task',before);
+  }
+  async function issueFor(messages:Message[]) {
+    const task=await detail(messages);
+    assert.ok('queueIssue' in task);
+    return task.queueIssue;
+  }
+  it('recognizes only the exact persisted membership and credit denials',async()=>{
+    for(const [error,issue] of [
+      [exhausted,'credits'],
+      ['AI credits have reached the -$5 limit. Wait for monthly credits or add credits','limit'],
+      ['This model requires an active Pro or Priority membership','membership'],
+      ['AI credits are temporarily unavailable','unavailable'],
+      ['Account entitlement is temporarily unavailable','unavailable'],
+    ]) assert.equal(await issueFor([queued(error)]),issue);
+    for(const error of [undefined,exhausted+' (internal detail)','Other failure']){
+      assert.equal('queueIssue' in await detail([queued(error)]),false);
+    }
+  });
+  it('uses the first pending continuation, then the oldest regular input',async()=>{
+    const denied=queued(exhausted);
+    assert.equal(await issueFor([denied,queued()]),'credits');
+    assert.equal(await issueFor([queued(),queued(exhausted,'queued',true)]),'credits');
+    for(const messages of [[queued(),denied],[denied,queued(undefined,'queued',true)],
+      [queued(exhausted,'started')],[queued(exhausted,'starting'),denied],[queued(undefined,'steering'),denied]]){
+      assert.equal('queueIssue' in await detail(messages),false);
+    }
+  });
+  it('ignores old pages and inactive queues',async()=>{
+    const messages=[queued(exhausted)];
+    assert.equal('queueIssue' in await detail(messages,undefined,'cursor'),false);
+    for(const control of ['paused','cancelled'] as const)assert.equal('queueIssue' in await detail(messages,control),false);
+    const {service}=fixture({readPersonalAgentTaskMessages:async()=>({messages,hasMore:false})});
+    assert.equal('queueIssue' in await service.detail('owner','task'),false);
+  });
+  it('does not blame a previous denial while an answer still needs a continuation',async()=>{
+    const now=new Date().toISOString();
+    const {service}=fixture({
+      readPersonalAgentTaskMessages:async()=>({messages:[queued(exhausted)],hasMore:false}),
+      readPersonalAgentTaskTurns:async()=>[{id:'turn',roomId:'task',startedAt:now,updatedAt:now,
+        backend:'codex-app-server',assistantName:'Agent',status:'complete'}],
+      readPersonalAgentInputRequests:async()=>[{
+        id:'answer',clientId:'owner',roomId:'task',turnId:'turn',question:'When?',fields:[],
+        createdAt:now,answeredAt:now,continuationPending:true,
+      }],
+    });
+    const task=await service.detail('owner','task');
+    assert.equal(task.room.personalAgentTaskStatus,'queued');
+    assert.equal('queueIssue' in task,false);
+  });
+});
 describe('durable task input requests',()=>{
   it('does not expose conversation history or questions through a monitor',async()=>{
     const {service}=fixture({

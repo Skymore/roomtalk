@@ -14,6 +14,7 @@ import { usePersonalAgentIdeas } from '../hooks/usePersonalAgentIdeas';
 import { PersonalAgentIdeas } from './PersonalAgentIdeas';
 import { PersonalAgentMemory } from './PersonalAgentMemory';
 import { PersonalAgentGoals } from './PersonalAgentGoals';
+import { goalRunsByRoom } from '../utils/personalGoalTime';
 import { PersonalAgentChats } from './PersonalAgentChats';
 import { Button, Checkbox, Input, Spinner, Textarea } from '@heroui/react';
 import { ArrowLeft, Check, LayoutList, Lightbulb, Menu, MessageCircle, Monitor, Search, Shapes, SquareCheck, type LucideIcon } from 'lucide-react';
@@ -235,6 +236,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
     const updated = roomUpdates.find(item => item.id === room.id);
     return updated ? {...room,...pickNewerRoom(updated, room)} : room;
   })), [roomUpdates, snapshot]);
+  const goalRuns = React.useMemo(() => goalRunsByRoom(rooms, snapshot?.goals ?? []), [rooms, snapshot?.goals]);
   const mainRoom = rooms.find(room => room.id === snapshot?.profile.mainRoomId);
   React.useEffect(()=>{if(mainRoom && !selectedRoomId && !selectingMain.current){selectingMain.current=true;(onMainRoomSelect || onRoomSelect)(mainRoom);}},[mainRoom,selectedRoomId,onMainRoomSelect,onRoomSelect]);
   const statusId = React.useId();
@@ -336,7 +338,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
             onPress={()=>{setComputerTab(undefined);setComputerOpen(true);}}>
             <Monitor size={20} aria-hidden="true"/>
           </Button>}
-          <PersonalAgentInbox clientId={clientId} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
+          <PersonalAgentInbox clientId={clientId} goalRuns={goalRuns} onTask={setTaskId} onChange={refresh} showError={showError} revision={inboxRevision}/>
         </header>
         <div className={`min-h-0 flex-1 overflow-y-auto sm:px-[42px] ${tab==='chats'?'px-[17px]':'px-[22px] pb-4'}`} data-testid="personal-agent-content">
         {tab!=='chats' && tab!=='ideas' && tab!=='files' && <div className="mb-4 flex min-h-11 items-center gap-2">
@@ -381,7 +383,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
           onRefresh={()=>{setInboxRevision(revision=>revision+1);void refresh();}}
           showSuccess={showSuccess} showError={showError} /></>}
 
-        {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} onTask={setTaskId}/>}
+        {tab === 'activity' && <PersonalAgentActivity clientId={clientId} rooms={rooms} goalRuns={goalRuns} onTask={setTaskId}/>}
 
         {tab === 'memory' && <section className="space-y-5">
           <div id="personal-personality-memory" className="space-y-5 [&_button]:min-h-11">
@@ -436,7 +438,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         <PersonalAgentComputer clientId={clientId} mainRoomId={selectedRoomId || snapshot.profile.mainRoomId} connection={connection} onConnectionAction={connectionAction}
           initialTab={computerTab} isOpen={computerOpen} onClose={()=>setComputerOpen(false)} onFiles={file=>{setFileId(file?.id);setTab('files');}}/>
         <PersonalAgentDelegate clientId={clientId} isOpen={delegateOpen} onClose={()=>setDelegateOpen(false)} onTask={room=>{setSnapshot(previous=>previous?{...previous,rooms:[...previous.rooms,room]}:previous);setTaskId(room.id);}}/>
-        {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} isOpen onClose={()=>{setTaskId(undefined);void refresh();}} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}
+        {taskId && <PersonalAgentTaskDetailView clientId={clientId} roomId={taskId} goalTimeZone={goalRuns.get(taskId)?.timeZone} isOpen onClose={()=>{setTaskId(undefined);void refresh();}} onSubmit={async(request,answer)=>{await answerPersonalAgentTaskInput(clientId,taskId,request.id,answer);}}/>}
         <nav className="shrink-0 border-t border-divider py-1" aria-label={t('personalAgentSections')}>
           <div className="mx-auto flex max-w-md">{tabs.map(({key, icon: TabIcon, label}) => {
             const active = tab===key || (key==='apps' && ['files','memory','tracking','mail','calendar'].includes(tab));

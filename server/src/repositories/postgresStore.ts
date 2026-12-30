@@ -2075,8 +2075,9 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async readPersonalAgentRooms(clientId: string): Promise<Room[]> {
-    const result = await this.pool.query<RoomRow>(
+    const result = await this.pool.query<RoomRow & { last_turn_failed: boolean | null }>(
       `SELECT ${ROOM_COLUMNS.split(', ').map(column=>`room.${column}`).join(', ')},
+        turn.status='error' AS last_turn_failed,
         COALESCE((SELECT kind FROM personal_agent_tasks WHERE room_id=room.id),CASE WHEN watch.id IS NOT NULL THEN 'monitor' END) AS personal_agent_task_kind,
         COALESCE(watch.updated_at,room.updated_at) AS updated_at,
         review.executing AND NOT review.awaiting AS personal_agent_action_executing,
@@ -2116,7 +2117,10 @@ export class PostgresStore implements DurableRoomStore {
       WHERE room.personal_agent_owner_id = $1
       ORDER BY room.personal_agent_thread_kind = 'main' DESC, room.last_activity_at DESC, room.created_at DESC`, [clientId],
     );
-    return result.rows.map(mapRoom);
+    return result.rows.map(row => {
+      if (row.last_turn_failed && row.personal_agent_task_status === 'queued') row.personal_agent_task_summary = undefined;
+      return mapRoom(row);
+    });
   }
 
   async createPersonalAgentThread(clientId: string, name: string, memoryId?: string): Promise<Room> {

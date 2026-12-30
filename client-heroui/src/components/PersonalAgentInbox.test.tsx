@@ -443,6 +443,48 @@ describe('Personal Agent pending items', () => {
     expect(api.markPersonalAgentNotificationRead.mock.calls).toEqual([['owner',notice.id]]);
   });
 
+  it('identifies same-title, same-time notifications by run and opens only the selected task',async()=>{
+    const notice={id:'first',kind:'task_error',title:'Train times',body:'Response interrupted.',roomId:'new',createdAt:'2026-12-30T04:48:10Z'};
+    const second={...notice,id:'second',roomId:'old'};
+    const goalRuns=new Map([
+      ['new',{createdAt:'2026-12-27T01:00:00Z',timeZone:'Asia/Shanghai'}],
+      ['old',{createdAt:'2026-12-26T01:00:00Z',timeZone:'Asia/Shanghai'}],
+    ]);
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice,second],total:2,unread:2});
+    api.markPersonalAgentNotificationRead.mockResolvedValue({notification:{...second,readAt:time}});
+    const onTask=vi.fn();
+    render(<PersonalAgentInbox clientId="owner" goalRuns={goalRuns} onTask={onTask} onChange={vi.fn()} showError={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
+    const cards=await screen.findAllByTestId('personal-update-card');
+    for (const [index,room] of ['new','old'].entries()) {
+      const stamps=cards[index].querySelectorAll('time');
+      expect([...stamps].map(stamp=>stamp.dateTime)).toEqual([goalRuns.get(room)!.createdAt,notice.createdAt]);
+      expect(stamps[0].textContent).toMatch(/GMT\+8.*09:00/);
+      expect(stamps[1].textContent).toMatch(/GMT\+8.*12:48/);
+    }
+    const action=within(cards[1]).getByRole('button',{name:'personalUpdateViewTask',description:/Train times.*personalRunCreated.*26.*09:00/});
+    expect(api.readPersonalAgentTask).not.toHaveBeenCalled();
+    fireEvent.click(action);
+    await waitFor(()=>expect(onTask.mock.calls).toEqual([['old']]));
+    expect(api.markPersonalAgentNotificationRead.mock.calls).toEqual([['owner','second']]);
+  });
+
+  it('merges matching times and leaves unrelated notifications on the standard display',async()=>{
+    const notice={id:'first',kind:'task_complete',title:'Train times',body:'Saved',roomId:'new',createdAt:time};
+    const other={...notice,id:'other',roomId:'unrelated'};
+    const goalRuns=new Map([['new',{createdAt:time,timeZone:'Asia/Shanghai'}]]);
+    api.readPersonalAgentNotifications.mockResolvedValue({notifications:[notice,other],total:2,unread:2});
+    render(<PersonalAgentInbox clientId="owner" goalRuns={goalRuns} onTask={vi.fn()} onChange={vi.fn()} showError={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button',{name:'personalUpdates'}));
+    const [first,second]=await screen.findAllByTestId('personal-update-card');
+    expect(first.querySelectorAll('time')).toHaveLength(1);
+    expect(first.textContent).toContain('personalRunCreated');
+    expect(first.textContent).not.toContain('personalRunNotified');
+    expect(second.querySelectorAll('time')).toHaveLength(1);
+    expect(second.querySelector('time')?.textContent).toBe(new Date(time).toLocaleString('zh'));
+    expect(within(second).getByRole('button',{name:'personalUpdateViewTask',description:notice.title})).toBeTruthy();
+  });
+
   it('shows one action per pending item and formats both lists in the interface language',async()=>{
     const notice={id:'notice',title:'Trip',body:'Which station?',roomId:'main',createdAt:time};
     api.readPersonalAgentPending.mockResolvedValue(list(input,review));

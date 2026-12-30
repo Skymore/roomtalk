@@ -7,12 +7,20 @@ import { PersonalAgentTrackingService,personalWatchMetadata } from './personalAg
 import {personalBrowserMetadata} from './personalAgentBrowser';
 import {personalFileMetadata} from './personalAgentFiles';
 import { PersonalAgentGoogleService } from './personalAgentGoogle';
+import { AI_MODEL_ACCESS_ERRORS } from './accountEntitlements';
 const delegationSchema=z.object({kind:z.enum(['plan','document','finance','agent']).default('agent'),title:z.string().trim().min(1).max(160).optional(),goalId:z.string().min(1).max(100).optional(),prompt:z.string().trim().min(1).max(12000),input:z.object({csv:z.string().max(500000).optional(),messageId:z.string().max(1024).optional()}).default({})});
 export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task';
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
 const metadata = ({ clientId: _owner, continuationPending: _pending, ...request }: PersonalAgentRoundInput) => request;
 const activeTurnId = (room: Room, latest?: RoomAgentTurn) => latest && (latest.status === 'running' || latest.status === 'complete'
   || (latest.status === 'cancelled' && room.personalAgentResumedTurnId === latest.id)) ? latest.id : undefined;
+const queueIssues = new Map<string, 'unavailable' | 'limit' | 'credits' | 'membership'>([
+  [AI_MODEL_ACCESS_ERRORS.unavailable, 'unavailable'],
+  [AI_MODEL_ACCESS_ERRORS.entitlementUnavailable, 'unavailable'],
+  [AI_MODEL_ACCESS_ERRORS.limit, 'limit'],
+  [AI_MODEL_ACCESS_ERRORS.credits, 'credits'],
+  [AI_MODEL_ACCESS_ERRORS.membership, 'membership'],
+]);
 export class PersonalAgentTaskService {
   constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string,turnId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
   private async room(clientId:string,roomId:string){
@@ -102,7 +110,8 @@ export class PersonalAgentTaskService {
     const browsers=sessions.map(personalBrowserMetadata);
     const plan=latest && page.messages.filter(message=>message.turnId===latest.id && message.toolName==='update_plan' && Array.isArray(message.toolArgs?.plan)).at(-1)?.toolArgs?.plan;
     if(plan)room.personalAgentTaskPlan=plan as Room['personalAgentTaskPlan'];
-    const queued=page.messages.some(message=>message.codeAgentQueuedInput?.state==='queued' || message.codeAgentQueuedInput?.state==='starting');
+    const queue = page.messages.flatMap(({codeAgentQueuedInput: input}) => input && input.state !== 'started' ? [input] : []);
+    const queued = queue.some(input => input.state === 'queued' || input.state === 'starting');
     const reviews=actions.filter(action=>action.data.sourceRoomId===roomId && action.data.sourceTurnId===latest?.id);
     const awaiting=reviews.some(action=>action.data.status==='awaiting_review' &&
       (action.data.expiresAt == null || Date.parse(String(action.data.expiresAt))>Date.now()));
@@ -123,7 +132,11 @@ export class PersonalAgentTaskService {
     else if(pendingOutcome)room.personalAgentTaskStatus='queued';
     else room.personalAgentTaskStatus=latest?.status || (task || room.personalAgentGoalId ? 'queued' : undefined);
     const canRetry = room.personalAgentTaskStatus === 'error' && !reviews.length;
-    return {room,canRetry,task,turns,files:files.files.map(personalFileMetadata),fileTotal:files.total,browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
+    // As in personalAgentQueueState, a continuation takes precedence over regular inputs.
+    const head = queue.find(input => input.personalAgentContinuation) ?? queue[0];
+    const queueIssue = !beforeMessageId && room.personalAgentTaskStatus === 'queued' && !pendingOutcome
+      && head?.state === 'queued' && head.lastError ? queueIssues.get(head.lastError) : undefined;
+    return {room,canRetry,...(queueIssue ? {queueIssue} : {}),task,turns,files:files.files.map(personalFileMetadata),fileTotal:files.total,browsers,messages:page.messages,hasMore:page.hasMore,requests:currentRequests.map(metadata),actions:actions.filter(action=>action.data.sourceRoomId===roomId).map(action=>({...action.data,updatedAt:action.updatedAt}))};
   }
   async control(clientId:string,roomId:string,input:Record<string,unknown>){
     const action=input.action;

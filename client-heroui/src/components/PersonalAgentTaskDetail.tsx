@@ -32,6 +32,7 @@ import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
 import {controlPersonalAgentTask,readPersonalAgentTask,readPersonalAgentTaskHistory,PersonalAgentAnswerConflict,samePersonalAgentAnswer,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentGoogleReview} from './PersonalAgentGoogleReview';
 import {personalTaskStatusKey} from './PersonalAgentActivity';
+import {formatGoalRunTime} from '../utils/personalGoalTime';
 import type {PersonalGoogleAction} from '../utils/personalAgent';
 import {PersonalAgentTaskArtifacts} from './PersonalAgentTaskArtifacts';
 import {PersonalWatchSummary} from './PersonalAgentTracking';
@@ -178,7 +179,15 @@ function ActionReceipt({action, onReview, checkAccount}: {
   </article>;
 }
 const searchEvidenceSchema=z.object({results:z.array(z.object({url:z.url({protocol:/^https?$/}),title:z.string().nullish(),excerpts:z.array(z.string()).optional()}))});
+const queueIssueKey = {
+  unavailable:'aiModelCreditsUnavailable',
+  limit:'aiModelCreditLimitReached',
+  credits:'personalTaskNeedsCredits',
+  membership:'aiModelMembershipRequired',
+} as const;
+
 interface TaskDetailProps {
+  goalTimeZone?: string;
   clientId: string;
   roomId: string;
   requestId?: string;
@@ -205,7 +214,7 @@ function refreshHistory(current: PersonalAgentTaskDetail | undefined, latest: Pe
   return {...latest, messages:[...current.messages.slice(0,start), ...latest.messages], hasMore:current.hasMore};
 }
 
-function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable, onSnapshot, onAnswered }: TaskDetailProps) {
+function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubmit, onLoaded, onUnavailable, onSnapshot, onAnswered }: TaskDetailProps) {
   const {t,i18n}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>();
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
@@ -394,7 +403,8 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
   const pausing = status === 'paused' && latestTurn?.status === 'running';
   const taskStatusKey = pausing ? 'personalTaskPausing' : detail ? personalTaskStatusKey(detail.room, executing) : '';
   const outcome=status==='complete' && latestTurn?.status==='complete'?finalMessage:undefined;
-  const failureMessage=latestTurn?.status==='error' && finalMessage?.content.trim()?finalMessage:undefined;
+  const queueIssue=status==='queued' && detail?.queueIssue && queueIssueKey[detail.queueIssue];
+  const failureMessage=status==='error' && latestTurn?.status==='error' && finalMessage?.content.trim()?finalMessage:undefined;
   const timeline = new Map<string, PersonalAgentTaskDetail['messages']>();
   for (const message of messages) {
     if (!message.turnId || message.id === outcome?.id || message.id === failureMessage?.id || message.messageType !== 'ai' || !message.content.trim()) continue;
@@ -403,6 +413,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     else timeline.set(message.turnId, [message]);
   }
   const multipleRuns = detail && (detail.turns.length > 1 || detail.hasMore);
+  const lastRunIsHistory = status==='queued' || (latestTurn?.status==='error' && status!=='error');
   // Turn metadata covers the entire task. Avoid empty placeholders before
   // the loaded window, without dropping status-only turns within it.
   const firstRun = detail?.hasMore && messages[0]?.turnId ? detail.turns.findIndex(turn=>turn.id===messages[0].turnId) : 0;
@@ -421,7 +432,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     try {
       const {room} = await controlPersonalAgentTask(clientId, roomId, action);
       if (version !== readVersion.current) return;
-      setDetail(current => current && {...current, room});
+      setDetail(current => current && {...current, room, queueIssue:undefined});
       controlling.current = false;
       await load();
     } catch (failure) {
@@ -488,8 +499,15 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     {status==='error' && detail.canRetry && <Button size="sm" variant="flat" isDisabled={locked} onPress={()=>act('retry')}>{t('personalTaskRetry')}</Button>}
     {!['complete','error','cancelled'].includes(status) && <Button size="sm" variant="light" color="danger" isDisabled={locked} onPress={()=>act('cancel')}>{t('personalTaskCancel')}</Button>}
   </div>;
+  const goalRun = Boolean(detail?.room.personalAgentGoalId);
+  const displayTime = (value:string) => goalRun
+    ? formatGoalRunTime(value,i18n.language,goalTimeZone)
+    : new Date(value).toLocaleString(i18n.language);
+  const createdAt = goalRun ? detail?.room.createdAt : undefined;
   const roomTime = detail?.room.updatedAt || detail?.room.createdAt;
   const updatedAt = latestTurn && (!roomTime || Date.parse(latestTurn.updatedAt)>Date.parse(roomTime)) ? latestTurn.updatedAt : roomTime;
+  const created = createdAt && displayTime(createdAt);
+  const updated = updatedAt && displayTime(updatedAt);
   return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] rounded-xl bg-content1 shadow-none',closeButton:'flex size-11 items-center justify-center'}}><ModalContent className="personal-agent-theme"><ModalHeader ref={title} tabIndex={-1} className="pe-14 pb-1 [overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-4 pb-6 [overflow-wrap:anywhere]">
     {readError && <div className="flex flex-wrap items-center gap-x-2">
       <p role="alert" className="text-sm text-danger">{readError.message || t(detail && !requestId && readError.key==='personalAgentLoadFailed' ? 'personalTaskRefreshFailed' : readError.key)}</p>
@@ -509,13 +527,20 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
       }} onSubmit={answer}/>)}
     {detail && !status && <p className="text-sm text-default-500">{t('personalTaskActivityEmptyHint')}</p>}
     {detail && status && <>
-      <p className="text-xs text-default-600"><span role="status">{t(taskStatusKey)}</span>{updatedAt && <> · <time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString(i18n.language)}</time></>}</p>
+      <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-default-600">
+        <span role="status">{t(taskStatusKey)}{queueIssue && <> · <span className="font-medium text-foreground">{t(queueIssue)}</span></>}</span>
+        {created && <span>{t('personalRunCreated')} <time dateTime={createdAt}>{created}</time></span>}
+        {updatedAt && (!createdAt || Date.parse(updatedAt)!==Date.parse(createdAt)) && <span hidden={updated===created}>
+          {goalRun && t('personalRunUpdated')}{' '}<time dateTime={updatedAt}>{updated}</time>
+        </span>}
+      </p>
       {detail.watch ? <section className="space-y-1">
         <h3 className="text-sm font-semibold">{t('personalAgentTracking')}</h3>
         <PersonalWatchSummary watch={detail.watch}/>
         {detail.watch.lastExcerpt && <p className="select-text whitespace-pre-wrap pt-2 text-sm">{detail.watch.lastExcerpt}</p>}
         {detail.watch.error && <p role="alert" className="text-sm text-danger">{detail.watch.error}</p>}
       </section> : prompt && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
+      {queueIssue && <p className="text-sm">{t('personalTaskQueueWait')}</p>}
       {failureMessage && <p role="alert" className="select-text whitespace-pre-wrap text-sm text-danger">
         {failureMessage.messageType==='ai' && failureMessage.isError && failureMessage.status==='error' && failureMessage.content==='Response interrupted.'
           ? t('personalTaskInterrupted') : failureMessage.content}
@@ -569,8 +594,8 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
         {historyFailed && <p id={historyErrorId} role="alert" className="text-sm text-danger">{t('personalTaskHistoryFailed')}</p>}
         <span role="status" className="sr-only">{before ? t('personalAgentLoading') : historyLoaded && t('personalTaskHistoryLoaded')}</span>
         {detail.turns.map((turn,index)=> (index>=firstRun || timeline.has(turn.id)) && <article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3">
-          <div className="text-xs text-default-500"><time dateTime={turn.startedAt}>{new Date(turn.startedAt).toLocaleString(i18n.language)}</time>
-            {multipleRuns && <> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</>}
+          <div className="text-xs text-default-500"><time dateTime={turn.startedAt}>{displayTime(turn.startedAt)}</time>
+            {(multipleRuns || lastRunIsHistory) && <> · {t(turn.id===latestTurn?.id && !lastRunIsHistory ? taskStatusKey : turnStatus(turn))}</>}
           </div>
           {timeline.get(turn.id)?.map(message=><p key={message.id} className="whitespace-pre-wrap break-words text-sm text-default-500">{message.content}</p>)}
         </article>)}

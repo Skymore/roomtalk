@@ -10,9 +10,11 @@ import { PersonalAgentGoogleReview } from './PersonalAgentGoogleReview';
 import { PersonalAgentTaskDetailView } from './PersonalAgentTaskDetail';
 import { PersonalAgentUpdates } from './PersonalAgentUpdates';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
+import type { GoalRuns } from '../utils/personalGoalTime';
 
 interface InboxProps {
   clientId: string;
+  goalRuns?: GoalRuns;
   revision?: number;
   onTask: (roomId: string) => void;
   onChange: () => void;
@@ -21,7 +23,7 @@ interface InboxProps {
 
 const itemKey = (item: PersonalAgentPendingItem) => `${item.kind}:${item.id}`;
 
-export function PersonalAgentInbox({clientId, onTask, onChange, showError, revision}: InboxProps) {
+export function PersonalAgentInbox({clientId, goalRuns, onTask, onChange, showError, revision}: InboxProps) {
   const {t, i18n} = useTranslation();
   const [open, setOpen] = React.useState(false);
   const [unread, setUnread] = React.useState(0);
@@ -211,14 +213,14 @@ export function PersonalAgentInbox({clientId, onTask, onChange, showError, revis
             </div> : items.length > 0 && nextOffset.current < total &&
               <Button className="min-h-11 rounded-lg" variant="light" isLoading={loading} onPress={() => void load(true)}>{t('loadMore')}</Button>}
           </section>}
-          <PersonalAgentUpdates clientId={clientId} mode="list" enabled={open} accessLost={accessLost}
+          <PersonalAgentUpdates clientId={clientId} goalRuns={goalRuns} mode="list" enabled={open} accessLost={accessLost}
             showEmpty={!loading && !failed && total === 0} onUnreadChange={updateUnread}
             onTask={selected ? undefined : roomId => { if (!blocked.current) { close(); onTask(roomId); } }} onOpenUpdates={() => {}} showError={showError}/>
           </>}
         </ModalBody>
       </ModalContent>
     </Modal>
-    {selected?.kind === 'input' && <PersonalAgentTaskDetailView clientId={clientId} roomId={selected.roomId}
+    {selected?.kind === 'input' && <PersonalAgentTaskDetailView clientId={clientId} roomId={selected.roomId} goalTimeZone={goalRuns?.get(selected.roomId)?.timeZone}
       requestId={selected.id} isOpen onClose={closeDetail} onUnavailable={taskUnavailable} onAnswered={changed} onSubmit={async (request, answer) => {
         await answerPersonalAgentTaskInput(clientId, selected.roomId, request.id, answer);
       }}/>}

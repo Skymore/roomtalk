@@ -12,8 +12,8 @@ vi.mock('react-i18next',()=>({useTranslation:()=>({
   t:(key:string,values?:{title?:string;date?:string;day?:string})=>[key,values?.title,values?.date,values?.day].filter(Boolean).join(' '),
 })}));
 vi.mock('./PersonalAgentGoogleActivity',()=>({PersonalAgentGoogleActivity:()=>null}));
-vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:({clientId,roomId,onClose}:{clientId:string;roomId:string;onClose:()=>void})=>
-  <button onClick={onClose}>{clientId} {roomId}</button>}));
+vi.mock('./PersonalAgentTaskDetail',()=>({PersonalAgentTaskDetailView:({clientId,roomId,goalTimeZone,onClose}:{clientId:string;roomId:string;goalTimeZone?:string;onClose:()=>void})=>
+  <button data-zone={goalTimeZone} onClick={onClose}>{clientId} {roomId}</button>}));
 
 afterEach(()=>{cleanup();vi.useRealTimers();vi.resetAllMocks();});
 
@@ -51,6 +51,7 @@ it('distinguishes failed runs by creation time and opens the selected room in th
   expect(document.activeElement).toBe(failures[1]);
   fireEvent.click(failures[1]);
   const task=await screen.findByRole('button',{name:'owner second'});
+  expect(task.dataset.zone).toBe('Asia/Kathmandu');
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(task);
   expect(screen.queryByRole('button',{name:'owner second'})).toBeNull();

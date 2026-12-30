@@ -28,14 +28,16 @@ import { Button, Spinner } from '@heroui/react';
 import { useTranslation } from 'react-i18next';
 import { readPersonalAgentNotifications, markPersonalAgentNotificationRead, type PersonalAgentNotification } from '../utils/personalAgent';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
+import { formatGoalRunTime, type GoalRuns } from '../utils/personalGoalTime';
 
 export const PersonalAgentUpdates: React.FC<{
   clientId: string; mode: 'banner'|'list'; enabled: boolean;
   showEmpty?: boolean;
+  goalRuns?: GoalRuns;
   onUnreadChange: (count: number) => void;
   accessLost: (error: unknown) => boolean;
   onTask?: (roomId: string)=>void; onOpenUpdates: ()=>void; showError: (message: string)=>void;
-}> = ({clientId,mode,enabled,showEmpty=true,onUnreadChange,accessLost,onTask,onOpenUpdates,showError})=>{
+}> = ({clientId,goalRuns,mode,enabled,showEmpty=true,onUnreadChange,accessLost,onTask,onOpenUpdates,showError})=>{
   const {t,i18n}=useTranslation();
   const listId=React.useId();
   const [updates,setUpdates]=React.useState<PersonalAgentNotification[]>([]),[unread,setUnread]=React.useState(0);
@@ -163,7 +165,9 @@ export const PersonalAgentUpdates: React.FC<{
     <div className="divide-y divide-divider">
       {visible.map((notice,index)=>{
         const titleId=`${listId}-title-${index}`;
-        return <article key={notice.id} className="flex items-start gap-3 py-2.5 text-sm [overflow-wrap:anywhere]" data-testid="personal-update-card">
+        const run=notice.roomId ? goalRuns?.get(notice.roomId) : undefined;
+        const createdId=`${listId}-created-${index}`;
+        return <article key={notice.id} className="flex flex-wrap items-start gap-x-3 gap-y-0.5 py-2.5 text-sm [overflow-wrap:anywhere]" data-testid="personal-update-card">
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex items-baseline gap-2">
               <h4 id={titleId} className="min-w-0 font-medium">{notice.title}</h4>
@@ -172,16 +176,24 @@ export const PersonalAgentUpdates: React.FC<{
             {notice.body && <p className="select-text whitespace-pre-wrap text-default-600">
               {notice.kind==='task_error' && notice.body==='Response interrupted.' ? t('personalTaskInterrupted') : notice.body}
             </p>}
-            <time dateTime={notice.createdAt} className="block text-xs text-default-600">{new Date(notice.createdAt).toLocaleString(i18n.language)}</time>
+            {!run && <time dateTime={notice.createdAt} className="block text-xs text-default-600">{new Date(notice.createdAt).toLocaleString(i18n.language)}</time>}
           </div>
           {notice.readAt && !notice.roomId
             ? <span className="px-1 text-xs text-default-600">{t('personalNotificationRead')}</span>
             : <Button variant="light" color="secondary" className="h-auto min-h-11 min-w-11 max-w-[40%] shrink-0 whitespace-normal rounded-lg px-1 py-1"
-              aria-describedby={titleId} isDisabled={Boolean(busy)} onPress={event=>{
+              aria-describedby={run ? titleId+' '+createdId : titleId} isDisabled={Boolean(busy)} onPress={event=>{
                 void markRead(notice,event.target).then(roomId=>{if(roomId)onTask?.(roomId);});
               }}>
               {t(notice.roomId?'personalUpdateViewTask':'personalUpdateRead')}
             </Button>}
+          {run && <div className="flex w-full flex-wrap gap-x-4 text-xs text-default-600">
+            <span id={createdId}>{t('personalRunCreated')}{' '}
+              <time dateTime={run.createdAt}>{formatGoalRunTime(run.createdAt,i18n.language,run.timeZone)}</time>
+            </span>
+            {Date.parse(run.createdAt)!==Date.parse(notice.createdAt) && <span>{t('personalRunNotified')}{' '}
+              <time dateTime={notice.createdAt}>{formatGoalRunTime(notice.createdAt,i18n.language,run.timeZone)}</time>
+            </span>}
+          </div>}
         </article>;
       })}
     </div>

@@ -280,6 +280,7 @@ export interface PersonalAgentInputRequest {
   fileId?:string; answer?:{text:string;fields:Record<string,string|boolean>}; createdAt:string; answeredAt?:string;
 }
 export interface PersonalAgentTaskDetail {
+  queueIssue?: 'unavailable' | 'limit' | 'credits' | 'membership';
   canRetry: boolean;
   task?:{prompt:string;kind:'plan'|'document'|'finance'|'agent'|'monitor'};
   watch?:PersonalAgentWatch;
