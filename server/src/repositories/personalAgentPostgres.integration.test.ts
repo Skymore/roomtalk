@@ -6,6 +6,7 @@ import { POSTGRES_MIGRATIONS } from './postgresSchema';
 import { PostgresPool, PostgresStore } from './postgresStore';
 import { PersonalAgentGoal, Room } from '../types';
 import { getRoomActor } from '../socket/roomAuthorization';
+import { PersonalAgentTaskService } from '../services/personalAgentTasks';
 
 const databaseUrl = process.env.ROOM_EVENT_TEST_DATABASE_URL;
 if (databaseUrl && !/(^|[_-])(test|e2e)([_-]|$)/i.test(new URL(databaseUrl).pathname.slice(1))) {
@@ -328,6 +329,43 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
     assert.equal((await store.getRoomById(linked.id))!.personalAgentMemoryId, undefined);
     const forgotten = await store.readRoomEvents(linked.id, { afterSeq: 0 });
     assert.equal(forgotten.events.filter(event => event.type === 'room.updated').at(-1)!.payload.room!.personalAgentMemoryId, undefined);
+  });
+
+  it('reads complete task turns and attachments while enforcing the selected question on older pages', async () => {
+    await store.ensurePersonalAgentProfile(owner);
+    const { id: roomId } = await store.createPersonalAgentThread(owner, 'Older pages');
+    const tasks = new PersonalAgentTaskService(store as any);
+    await pool.query(`INSERT INTO room_agent_turns(id, room_id, status, started_at, backend, assistant_name, updated_at)
+      SELECT $1 || '-t' || n, $1, 'complete', now() + n * interval '1 minute', 'codex-app-server', 'Agent', now()
+      FROM generate_series(1, 102) n`, [roomId]);
+    await pool.query(`INSERT INTO room_messages(id, room_id, client_id, content, timestamp, message_type, turn_id, position)
+      SELECT $1 || '-m' || n, $1, $2, 'Step ' || n, now(), 'ai', $1 || '-t' || n, n * 2 FROM generate_series(1, 102) n`, [roomId, owner]);
+    await pool.query(`INSERT INTO room_messages(id, room_id, client_id, content, timestamp, message_type, turn_id, position)
+      VALUES ($1 || '-photo', $1, $2, $1 || '-asset', now(), 'media', $1 || '-t2', 5),
+             ($1 || '-anchor', $1, $2, 'Follow-up', now(), 'ai', $1 || '-t102', 205)`, [roomId, owner]);
+    await pool.query(`INSERT INTO media_assets(id, room_id, message_id, object_key, kind, mime_type, byte_size, created_at)
+      VALUES ($1 || '-asset', $1, $1 || '-photo', $1 || '/private', 'image', 'image/png', 14, now())`, [roomId]);
+    await pool.query(`INSERT INTO personal_agent_input_requests(id, client_id, room_id, turn_id, question, fields, created_at, answered_at)
+      SELECT $1 || '-q' || n, $2, $1, $1 || '-t' || n, 'Ready?', '[]', now(), CASE WHEN n = 1 THEN now() END
+      FROM generate_series(1, 102) n`, [roomId, owner]);
+    const anchor = roomId + '-anchor';
+    const page = await tasks.history(owner, roomId, anchor, roomId + '-q1');
+    const full = await tasks.detail(owner, roomId, anchor, roomId + '-q1');
+    assert.deepEqual(page, { messages: full.messages, hasMore: true });
+    assert.equal(page.messages.length, 101);
+    assert.equal(page.messages[0].id, roomId + '-m2');
+    assert.equal(page.messages[1].mediaAsset?.id, roomId + '-asset');
+    assert.equal(page.messages.at(-1)?.id, roomId + '-m101');
+    const tail = () => tasks.history(owner, roomId, page.messages[0].id, roomId + '-q102');
+    assert.deepEqual((await tail()).messages.map(row => row.id), [roomId + '-m1']);
+    await assert.rejects(tasks.history('other', roomId, anchor), {statusCode:404});
+    await assert.rejects(tasks.history(owner, roomId, anchor, roomId + '-q101'), {statusCode:404});
+    await pool.query("UPDATE room_agent_turns SET status = 'cancelled' WHERE id = $1", [roomId + '-t102']);
+    await assert.rejects(tail(), {statusCode:404});
+    await pool.query("UPDATE rooms SET personal_agent_resumed_turn_id = $2 WHERE id = $1", [roomId, roomId + '-t102']);
+    assert.equal((await tail()).hasMore, false);
+    await pool.query('DELETE FROM room_messages WHERE id = $1', [anchor]);
+    await assert.rejects(tasks.history(owner, roomId, anchor), {code:'PAGINATION_BOUNDARY_EXPIRED'});
   });
 
   it('pages newest task results across turns, timestamp ties and inserts without losing microseconds', async () => {

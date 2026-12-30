@@ -6,10 +6,10 @@ import type {RoomStore} from '../repositories/store';
 function fixture(overrides:Partial<RoomStore>={}){
   const requests:PersonalAgentInputRequest[]=[],source={clientId:'owner',roomId:'task',turnId:'turn'};let active=true;
   const service=new PersonalAgentTaskService({
-    getRoomById:async()=>({id:'task',creatorId:'owner',personalAgentOwnerId:'owner'}),
+    readRoomByIdStrict:async()=>({id:'task',creatorId:'owner',personalAgentOwnerId:'owner'}),
     readPersonalAgentTaskBrowsers:async()=>[],
     readPersonalAgentWatches:async()=>({watches:[],total:0}),
-    readPersonalAgentTaskReviews:async()=>[],readRoomAgentTurns:async()=>[{id:source.turnId,status:'running'}],readMessagePageByRoom:async()=>({messages:[],hasMore:false}),
+    readPersonalAgentTaskReviews:async()=>[],readPersonalAgentTaskTurns:async()=>[{id:source.turnId,status:'running'}],readPersonalAgentTaskMessages:async()=>({messages:[],hasMore:false}),
     readPersonalAgentFiles:async(owner:string)=>({files:owner==='owner' ? [{id:'pdf',fields:[{name:'Name',type:'text'},{name:'Confirm',type:'checkbox'},{name:'Dropdown',type:'unsupported'}]}] : []}),
     savePersonalAgentInputRequest:async(input:PersonalAgentInputRequest)=>{if(!active)return null;requests.push(input);return input;},
     readPersonalAgentInputRequest:async(owner:string,roomId:string,id:string)=>requests.find(row=>row.clientId===owner && row.roomId===roomId && row.id===id) || null,
@@ -19,6 +19,15 @@ function fixture(overrides:Partial<RoomStore>={}){
   } as any,{create:(clientId,roomId,content)=>({id:'answer',clientId,roomId,content,messageType:'text',timestamp:new Date().toISOString(),codeAgentQueuedInput:{state:'queued'}} as Message),wake:async()=>{}});return {service,source,requests,end(){active=false;}};
 }
 describe('durable task input requests',()=>{
+  it('does not expose conversation history or questions through a monitor',async()=>{
+    const {service}=fixture({
+      readPersonalAgentWatches:async()=>({watches:[{id:'watch'} as any],total:1}),
+      readPersonalAgentTaskMessages:async()=>assert.fail('monitor history should not be queried'),
+    });
+    assert.deepEqual(await service.history('owner','task','cursor'),{messages:[],hasMore:false});
+    await assert.rejects(service.history('owner','task','cursor','question'),{statusCode:404});
+    await assert.rejects(service.history('other','task','cursor'),{statusCode:404});
+  });
   it('uses only supported fields from the actual owner PDF and retains typed answers',async()=>{
     const {service,source}=fixture();const saved=await service.request(source,{question:'What should I fill?',fileId:'pdf',fields:['Name','Confirm']});
     assert.equal(saved.status,'waiting_input');assert.equal('clientId' in saved.request,false);

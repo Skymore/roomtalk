@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -16,6 +16,27 @@ describe('personalAgent API', () => {
     await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toBeNull();
     await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toBeNull();
     expect(fetchMock.mock.calls[0][0]).toContain('/memories?id=a%2Fb%26c&limit=1');
+  });
+
+  it('requests only older messages and keeps the notification scope on every page', async () => {
+    const page = {messages:[{id:'first'}],hasMore:false};
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json(page));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(readPersonalAgentTaskHistory('owner', 'room/1', 'm+1')).resolves.toEqual(page);
+    await readPersonalAgentTaskHistory('owner', 'room/1', 'before &2', 'q/1+2');
+    await readPersonalAgentTask('owner', 'room/1', 'm+1');
+    const paths = fetchMock.mock.calls.map(([url])=>new URL(url,location.href));
+    expect(paths.every(url=>url.pathname.endsWith('/tasks/room%2F1'))).toBe(true);
+    expect(paths.map(url=>Object.fromEntries(url.searchParams))).toEqual([
+      {view:'history',beforeMessageId:'m+1'},
+      {view:'history',beforeMessageId:'before &2',requestId:'q/1+2'},
+      {beforeMessageId:'m+1'},
+    ]);
+  });
+
+  it.each([404,409,503])('keeps the status of an unsuccessful history read (%i)', async status => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Unavailable', { status })));
+    await expect(readPersonalAgentTaskHistory('owner','room','boundary')).rejects.toMatchObject({status});
   });
 
   it('loads recent task results with one direction and the exact anchor id', async () => {

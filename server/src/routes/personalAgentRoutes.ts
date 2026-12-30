@@ -15,7 +15,7 @@ import { PersonalAgentBrowserError, PersonalAgentBrowserService } from '../servi
 import { PersonalAgentResultService } from '../services/personalAgentResults';
 import express, { Express, Request, Response } from 'express';
 import { Logger } from '../logger';
-import { PersonalAgentGoalConflictError, PersonalAgentIdeaConflictError, RoomStore } from '../repositories/store';
+import { PersonalAgentGoalConflictError, PersonalAgentIdeaConflictError, RoomPaginationBoundaryExpiredError, RoomStore } from '../repositories/store';
 import { PersonalAgentProfile, Room } from '../types';
 import { PersonalAgentMemoryConflict, readPersonalMemories, savePersonalMemory, forgetPersonalMemory, mergePersonalMemories } from '../services/personalAgentMemory';
 import { cancelPersonalAgentGoal, PersonalAgentGoalExecution, savePersonalAgentGoal } from '../services/personalAgentGoals';
@@ -65,6 +65,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
       if (error instanceof PersonalGoogleError) return res.status(error.status).json({error:error.message,code:error.code});
       if (error instanceof GoogleApiError || error instanceof RecurringEventError) return res.status(error.status).json({error:error.message});
       if (error instanceof PersonalAgentTaskError) return res.status(error.statusCode).json({error:error.message});
+      if (error instanceof RoomPaginationBoundaryExpiredError) return res.status(409).json({error:'Task history changed'});
       if (error instanceof PdfError) return res.status(error.status).json({ error: error.message });
       if (error instanceof PersonalAgentFileError) return res.status(error.statusCode).json({ error: error.message });
       if (error instanceof PersonalAgentTrackingError) return res.status(error.statusCode).json({ error: error.message });
@@ -178,6 +179,7 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
 
   app.get('/api/personal-agent/tasks/:roomId',withProfile(async(req,res,profile)=>{
     if(!options.tasks)return res.status(503).json({error:'Tasks are unavailable'});
+    if(req.query.view==='history')return res.json(await options.tasks.history(profile.clientId,req.params.roomId,req.query.beforeMessageId,req.query.requestId));
     return res.json(await options.tasks.detail(profile.clientId,req.params.roomId,req.query.beforeMessageId,req.query.requestId));
   }));
   app.post('/api/personal-agent/tasks/:roomId/control',withProfile(async(req,res,profile)=>{

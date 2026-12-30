@@ -29,7 +29,7 @@ import {HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} from '../utils/accessibility';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Spinner,Textarea} from '@heroui/react';
 import {useTranslation} from 'react-i18next';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
-import {controlPersonalAgentTask,readPersonalAgentTask,PersonalAgentAnswerConflict,samePersonalAgentAnswer,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
+import {controlPersonalAgentTask,readPersonalAgentTask,readPersonalAgentTaskHistory,PersonalAgentAnswerConflict,samePersonalAgentAnswer,type PersonalAgentInputRequest,type PersonalAgentTaskDetail} from '../utils/personalAgent';
 import {PersonalAgentGoogleReview} from './PersonalAgentGoogleReview';
 import {personalTaskStatusKey} from './PersonalAgentActivity';
 import type {PersonalGoogleAction} from '../utils/personalAgent';
@@ -206,10 +206,16 @@ function refreshHistory(current: PersonalAgentTaskDetail | undefined, latest: Pe
 }
 
 function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, onUnavailable, onSnapshot, onAnswered }: TaskDetailProps) {
-  const {t,i18n}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>(),[error,setError]=React.useState('');
+  const {t,i18n}=useTranslation(),[detail,setDetail]=React.useState<PersonalAgentTaskDetail>();
   const [review,setReview]=React.useState<PersonalGoogleAction>();
   const [busy,setBusy]=React.useState(false);
   const [before,setBefore]=React.useState<string>();
+  const [historyFailedAt,setHistoryFailedAt]=React.useState<string>();
+  const [historyLoaded,setHistoryLoaded]=React.useState(false);
+  const staleBoundary=React.useRef<string>();
+  const historyTitle=React.useRef<HTMLHeadingElement>(null);
+  const historyButton=React.useRef<HTMLButtonElement>(null);
+  const historyErrorId=React.useId();
   const readVersion = React.useRef(0);
   // Ordinary refreshes and other questions must not invalidate a pending answer.
   const accessVersion = React.useRef(0);
@@ -250,12 +256,14 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     setDetail(undefined);
     setReview(undefined);
     setBefore(undefined);
+    staleBoundary.current=undefined;
+    setHistoryFailedAt(undefined);
+    setHistoryLoaded(false);
     // Only local, unsaved answers survive a missing question. A confirmed
     // answer or an untouched form must not keep an inaccessible receipt open.
     if (status!==404) unsaved.current.clear();
     const drafts=new Set(unsaved.current.keys());
     setDraftRequests(previous=>previous.filter(item=>drafts.has(item.id)));
-    setError('');
     setReadError({key:'personalPendingUnavailable'});
     setAnswerChecks(undefined);
     onUnavailable?.(drafts.size>0,status);
@@ -272,13 +280,24 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
         const local=unsaved.current.get(id);
         if (answer && local && samePersonalAgentAnswer(local,answer)) unsaved.current.delete(id);
       }
-      setDetail(current => refreshHistory(current, value));
+      if (staleBoundary.current) {
+        // A missing anchor invalidates even an overlapping prefix. Only a
+        // successful snapshot, including a later retry, can replace it.
+        staleBoundary.current=undefined;
+        setHistoryFailedAt(undefined);
+        setDetail(value);
+      } else setDetail(current => refreshHistory(current, value));
+      if (!value.hasMore && historyButton.current===document.activeElement) historyTitle.current?.focus({preventScroll:true});
       setAnswerChecks(undefined);
       // A decision read can lag the task failure. Retire the old confirmation immediately.
       if (value.room.personalAgentTaskStatus === 'error' || value.turns.at(-1)?.status === 'error') setReview(undefined);
       setReadError(undefined);
     } catch (failure) {
       if (version !== readVersion.current || clearUnavailable(failure)) return;
+      if (staleBoundary.current) {
+        setHistoryFailedAt(staleBoundary.current);
+        return;
+      }
       setReadError(previous => previous ?? {key:requestId ? 'personalPendingLoadFailed' : 'personalAgentLoadFailed'});
     } finally {
       if (version === readVersion.current) {
@@ -315,6 +334,7 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
 
   const messages = detail?.messages ?? [];
   const oldest = detail?.hasMore ? messages[0]?.id : undefined;
+  const historyFailed = !!oldest && historyFailedAt===oldest;
   React.useEffect(() => {
     if (!before) return;
     if (before !== oldest) {
@@ -322,17 +342,29 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
       return;
     }
     let active = true;
-    setError('');
-    void readPersonalAgentTask(clientId, roomId, before, requestId).then(page => {
-      if (!active) return;
-      setDetail(current => current?.hasMore && current.messages[0]?.id === before
-        ? {...current, messages:[...page.messages, ...current.messages], hasMore:page.hasMore}
-        : current);
-    }).catch(failure => {
-      if (active && !clearUnavailable(failure)) setError(failure.message);
-    }).finally(() => { if (active) setBefore(undefined); });
+    const readHistory = async () => {
+      if (staleBoundary.current) return load();
+      try {
+        const page = await readPersonalAgentTaskHistory(clientId, roomId, before, requestId);
+        if (!active) return;
+        if (!page.hasMore && historyButton.current===document.activeElement) historyTitle.current?.focus({preventScroll:true});
+        setDetail(current => current?.hasMore && current.messages[0]?.id === before
+          ? {...current, messages:[...page.messages, ...current.messages], hasMore:page.hasMore}
+          : current);
+        setHistoryFailedAt(undefined);
+        setHistoryLoaded(true);
+      } catch (failure) {
+        if (!active || clearUnavailable(failure)) return;
+        if ((failure as {status?:number})?.status===409) {
+          staleBoundary.current=before;
+          return load();
+        }
+        setHistoryFailedAt(before);
+      }
+    };
+    void readHistory().finally(() => { if (active) setBefore(undefined); });
     return () => { active = false; };
-  }, [clientId, roomId, requestId, before, oldest, clearUnavailable]);
+  }, [clientId, roomId, requestId, before, oldest, clearUnavailable, load]);
 
   const latestTurn=detail?.turns.at(-1);
   const latestPlan=latestTurn && messages.filter(message=>message.roomId===roomId && message.turnId===latestTurn.id &&
@@ -371,6 +403,9 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     else timeline.set(message.turnId, [message]);
   }
   const multipleRuns = detail && (detail.turns.length > 1 || detail.hasMore);
+  // Turn metadata covers the entire task. Avoid empty placeholders before
+  // the loaded window, without dropping status-only turns within it.
+  const firstRun = detail?.hasMore && messages[0]?.turnId ? detail.turns.findIndex(turn=>turn.id===messages[0].turnId) : 0;
   const cancelled=status==='cancelled',paused=status==='paused';
   const locked = busy || checking || !!readError;
   const act = async (action: 'pause' | 'resume' | 'retry' | 'cancel') => {
@@ -383,7 +418,6 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
     controlling.current = true;
     reading.current = true;
     setBusy(true);
-    setError('');
     try {
       const {room} = await controlPersonalAgentTask(clientId, roomId, action);
       if (version !== readVersion.current) return;
@@ -457,7 +491,6 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
   const roomTime = detail?.room.updatedAt || detail?.room.createdAt;
   const updatedAt = latestTurn && (!roomTime || Date.parse(latestTurn.updatedAt)>Date.parse(roomTime)) ? latestTurn.updatedAt : roomTime;
   return <><Modal ref={dialog} isOpen onClose={onClose} scrollBehavior="inside" size="3xl" classNames={{base:'max-h-[90dvh] rounded-xl bg-content1 shadow-none',closeButton:'flex size-11 items-center justify-center'}}><ModalContent className="personal-agent-theme"><ModalHeader ref={title} tabIndex={-1} className="pe-14 pb-1 [overflow-wrap:anywhere]">{detail?.room.name || t('personalTaskDetail')}</ModalHeader><ModalBody><div className="space-y-4 pb-6 [overflow-wrap:anywhere]">
-    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     {readError && <div className="flex flex-wrap items-center gap-x-2">
       <p role="alert" className="text-sm text-danger">{readError.message || t(detail && !requestId && readError.key==='personalAgentLoadFailed' ? 'personalTaskRefreshFailed' : readError.key)}</p>
       <Button size="sm" variant="flat" className="min-h-11 rounded-lg" isDisabled={checking} onPress={()=>{
@@ -521,9 +554,18 @@ function TaskDetail({ clientId, roomId, requestId, onClose, onSubmit, onLoaded, 
           {source.excerpt && <p className="select-text whitespace-pre-wrap text-xs text-default-500">{source.excerpt}</p>}
         </div>)}
       </section>}
-      {!detail.watch && (multipleRuns || timeline.size>0) && <section className="space-y-2" data-testid="personal-task-timeline"><h3 className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
-        {oldest && <Button size="sm" className="min-h-11 rounded-lg" variant="light" isLoading={!!before} onPress={()=>setBefore(oldest)}>{t('personalTaskMoreHistory')}</Button>}
-        {detail.turns.map(turn=><article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3">
+      {!detail.watch && (multipleRuns || timeline.size>0) && <section className="space-y-2" data-testid="personal-task-timeline">
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <h3 ref={historyTitle} tabIndex={-1} className="text-sm font-semibold">{t('personalTaskRuns')}</h3>
+          {oldest && <Button ref={historyButton} size="sm" className="min-h-11 h-auto max-w-full whitespace-normal rounded-lg" variant="light"
+            aria-disabled={!!before} aria-busy={!!before} aria-describedby={historyFailed ? historyErrorId : undefined}
+            onPress={()=>{if (!before) {setHistoryLoaded(false);setBefore(oldest);}}}>
+            {t(historyFailed?'retry':'personalTaskMoreHistory')}
+          </Button>}
+        </div>
+        {historyFailed && <p id={historyErrorId} role="alert" className="text-sm text-danger">{t('personalTaskHistoryFailed')}</p>}
+        <span role="status" className="sr-only">{before ? t('personalAgentLoading') : historyLoaded && t('personalTaskHistoryLoaded')}</span>
+        {detail.turns.map((turn,index)=> (index>=firstRun || timeline.has(turn.id)) && <article key={turn.id} className="space-y-1 border-l-2 border-default-200 pl-3">
           <div className="text-xs text-default-500"><time dateTime={turn.startedAt}>{new Date(turn.startedAt).toLocaleString(i18n.language)}</time>
             {multipleRuns && <> · {t(turn.id===latestTurn?.id ? taskStatusKey : turnStatus(turn))}</>}
           </div>

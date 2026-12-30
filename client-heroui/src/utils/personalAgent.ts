@@ -293,6 +293,11 @@ export const readPersonalAgentTask = (clientId:string,roomId:string,beforeMessag
   if (requestId) query.set('requestId',requestId);
   return request<PersonalAgentTaskDetail>(clientId,`/tasks/${encodeURIComponent(roomId)}${query.size ? `?${query}` : ''}`);
 };
+export const readPersonalAgentTaskHistory = (clientId:string,roomId:string,beforeMessageId:string,requestId?:string) => {
+  const query = new URLSearchParams({view:'history',beforeMessageId});
+  if (requestId) query.set('requestId',requestId);
+  return request<Pick<PersonalAgentTaskDetail,'messages'|'hasMore'>>(clientId,`/tasks/${encodeURIComponent(roomId)}?${query}`);
+};
 export const controlPersonalAgentTask=(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry')=>request<{room:Room}>(clientId,`/tasks/${encodeURIComponent(roomId)}/control`,'POST',{action});
 type PersonalAnswer = NonNullable<PersonalAgentInputRequest['answer']>;
 export function samePersonalAgentAnswer(a: PersonalAnswer, b: PersonalAnswer) {

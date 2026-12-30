@@ -900,6 +900,9 @@ export interface DurableRoomStore {
   continuePersonalAgentRound?(round: PersonalAgentRound, message: Message): Promise<PersonalAgentRoundResult>;
   controlPersonalAgentTask?(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',continuation:Message):Promise<{room:Room;interruptTurnId?:string}>;
   readPersonalAgentTask?(clientId:string,roomId:string):Promise<import('../types').PersonalAgentTask|null>;
+  readRoomByIdStrict?(roomId: string): Promise<Room | null>;
+  readPersonalAgentTaskMessages?(roomId: string, beforeMessageId?: string): Promise<Pick<RoomMessagePage, 'messages' | 'hasMore'>>;
+  readPersonalAgentTaskTurns?(roomId: string, latestOnly?: boolean): Promise<RoomAgentTurn[]>;
   startPersonalAgentGoalRun?(input: {
     clientId: string;
     goalId: string;
@@ -1355,6 +1358,13 @@ export class CompositeRoomStore implements RoomStore {
     return result;
   }
   readPersonalAgentTask(clientId:string,roomId:string){return this.durableStore.readPersonalAgentTask!(clientId,roomId);}
+  readRoomByIdStrict(roomId: string) { return this.durableStore.readRoomByIdStrict!(roomId); }
+  readPersonalAgentTaskMessages(roomId: string, beforeMessageId?: string) {
+    return this.durableStore.readPersonalAgentTaskMessages!(roomId, beforeMessageId);
+  }
+  readPersonalAgentTaskTurns(roomId: string, latestOnly?: boolean) {
+    return this.durableStore.readPersonalAgentTaskTurns!(roomId, latestOnly);
+  }
   startPersonalAgentGoalRun(input: { clientId: string; goalId: string; room: Room; message: Message; nextRunAt?: string; expectedNextRunAt?: string }) {
     if (!this.durableStore.startPersonalAgentGoalRun) throw new Error('Personal agents require PostgreSQL');
     return this.durableStore.startPersonalAgentGoalRun(input);

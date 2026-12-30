@@ -8852,13 +8852,14 @@ export class PostgresStore implements DurableRoomStore {
     return result.rows.map(mapRoom);
   }
 
+  async readRoomByIdStrict(roomId: string): Promise<Room | null> {
+    const result = await this.pool.query<RoomRow>(`SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1`, [roomId]);
+    return result.rows[0] ? mapRoom(result.rows[0]) : null;
+  }
+
   async getRoomById(roomId: string): Promise<Room | null> {
     try {
-      const result = await this.pool.query<RoomRow>(
-        `SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1`,
-        [roomId]
-      );
-      return result.rows[0] ? mapRoom(result.rows[0]) : null;
+      return await this.readRoomByIdStrict(roomId);
     } catch (error) {
       this.logger.error('Error reading PostgreSQL room by id', { error, roomId });
       return null;
@@ -9462,12 +9463,19 @@ export class PostgresStore implements DurableRoomStore {
     });
   }
 
+  readPersonalAgentTaskTurns(roomId: string, latestOnly = false) {
+    return this.readRoomAgentTurnsWithQueryable(this.pool, roomId, undefined, latestOnly);
+  }
+
+  readPersonalAgentTaskMessages(roomId: string, beforeMessageId?: string) {
+    return this.readMessageRowsWithQueryable(this.pool, roomId, { limit: 100, beforeMessageId });
+  }
+
   private async readMessagePageWithQueryable(
     queryable: PostgresQueryable,
     roomId: string,
     options: RoomMessagePageOptions,
   ) {
-    const limit = normalizeMessagePageLimit(options.limit);
     const room = await queryable.query<RoomRow>(
       `SELECT ${ROOM_COLUMNS} FROM rooms WHERE id = $1`,
       [roomId]
@@ -9475,7 +9483,14 @@ export class PostgresStore implements DurableRoomStore {
     if (room.rows.length === 0) {
       return { roomId, messages: [], turns: [], hasMore: false };
     }
+    const { messages, hasMore } = await this.readMessageRowsWithQueryable(queryable, roomId, options);
+    const turnIds = Array.from(new Set(messages.map(message => message.turnId).filter((id): id is string => Boolean(id))));
+    const turns = await this.readRoomAgentTurnsWithQueryable(queryable, roomId, turnIds);
+    return { roomId, messages, turns, hasMore, oldestMessageId: messages[0]?.id, room: mapRoom(room.rows[0]) };
+  }
 
+  private async readMessageRowsWithQueryable(queryable: PostgresQueryable, roomId: string, options: RoomMessagePageOptions) {
+    const limit = normalizeMessagePageLimit(options.limit);
     let boundaryPosition: number | undefined;
     if (options.beforeMessageId) {
       const target = await queryable.query<{ position: number | string; turn_id: string | null; client_id: string; client_batch_id: string | null }>(
@@ -9532,16 +9547,7 @@ export class PostgresStore implements DurableRoomStore {
     );
     const hasMore = Boolean(page.rows[0]?.has_more);
     const messages = orderMessageBatches(await this.attachMediaAssetsWithQueryable(queryable, roomId, page.rows.map(mapMessage)));
-    const turnIds = Array.from(new Set(messages.map(message => message.turnId).filter((id): id is string => Boolean(id))));
-    const turns = await this.readRoomAgentTurnsWithQueryable(queryable, roomId, turnIds);
-    return {
-      roomId,
-      messages,
-      turns,
-      hasMore,
-      oldestMessageId: messages[0]?.id,
-      room: mapRoom(room.rows[0]),
-    };
+    return { messages, hasMore };
   }
 
   private decodeRoomEvents(rows: RoomEventRow[]): RoomEvent[] {
@@ -9635,6 +9641,7 @@ export class PostgresStore implements DurableRoomStore {
     queryable: PostgresQueryable,
     roomId: string,
     turnIds?: string[],
+    latestOnly = false,
   ): Promise<RoomAgentTurn[]> {
     if (turnIds && turnIds.length === 0) return [];
     const result = turnIds
@@ -9643,7 +9650,8 @@ export class PostgresStore implements DurableRoomStore {
         [roomId, turnIds]
       )
       : await queryable.query<RoomAgentTurnRow>(
-        `SELECT ${ROOM_AGENT_TURN_COLUMNS} FROM room_agent_turns WHERE room_id = $1 ORDER BY started_at ASC, id ASC`,
+        `SELECT ${ROOM_AGENT_TURN_COLUMNS} FROM room_agent_turns WHERE room_id = $1
+         ORDER BY ${latestOnly ? 'started_at DESC, id DESC LIMIT 1' : 'started_at ASC, id ASC'}`,
         [roomId]
       );
     return result.rows.map(mapRoomAgentTurn);

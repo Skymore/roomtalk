@@ -817,7 +817,8 @@ describe('Personal Agent pending items', () => {
     expect(document.activeElement === screen.getByRole('dialog')).toBe(true);
     await act(async()=>reply());
     await screen.findByText('Main chat');
-    await waitFor(()=>expect(screen.queryByText(notice.title)).toBeNull());
+    // Keep HeroUI’s exit animation so focus transfers through both dialogs.
+    await waitFor(()=>expect(screen.queryByText(notice.title)).toBeNull(), {timeout:3000});
     expect(screen.getAllByLabelText('personalTaskAnswer')).toHaveLength(2);
     fireEvent.keyDown(document.activeElement!,{key:'Escape'});
     await waitFor(()=>expect(document.activeElement === bell).toBe(true));

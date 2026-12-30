@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { RoomStore, PersonalAgentRoundInput, PersonalAgentTaskControlError } from '../repositories/store';
-import { PersonalAgentInputRequest, PersonalAgentNotification, Message, Room } from '../types';
+import { PersonalAgentInputRequest, PersonalAgentNotification, Message, Room, RoomAgentTurn } from '../types';
 import { z } from 'openmuse-zod';
 import { analyzeSpending } from './personalAgentFinance';
 import { PersonalAgentTrackingService,personalWatchMetadata } from './personalAgentTracking';
@@ -11,10 +11,12 @@ const delegationSchema=z.object({kind:z.enum(['plan','document','finance','agent
 export const PERSONAL_TASK_API_PATH='/api/code-agent/room-context/personal-task';
 export class PersonalAgentTaskError extends Error { constructor(message:string,readonly statusCode:number){super(message);} }
 const metadata = ({ clientId: _owner, continuationPending: _pending, ...request }: PersonalAgentRoundInput) => request;
+const activeTurnId = (room: Room, latest?: RoomAgentTurn) => latest && (latest.status === 'running' || latest.status === 'complete'
+  || (latest.status === 'cancelled' && room.personalAgentResumedTurnId === latest.id)) ? latest.id : undefined;
 export class PersonalAgentTaskService {
   constructor(private readonly store:RoomStore,private readonly continuation?:{create:(clientId:string,roomId:string,content:string)=>Message;wake:(room:Room)=>Promise<void>;onNotification?:(notice:PersonalAgentNotification)=>Promise<void>;interrupt?:(roomId:string,clientId:string,turnId:string)=>Promise<unknown>;delegate?:(clientId:string,input:z.infer<typeof delegationSchema>)=>Promise<{room:Room}>;google?:Pick<PersonalAgentGoogleService,'message'>;tracking?:Pick<PersonalAgentTrackingService,'controlWatch'>}){}
   private async room(clientId:string,roomId:string){
-    const room=await this.store.getRoomById(roomId);
+    const room=await this.store.readRoomByIdStrict!(roomId);
     if(!room || room.creatorId!==clientId || room.personalAgentOwnerId!==clientId)throw new PersonalAgentTaskError('Task not found',404);
     return room;
   }
@@ -37,21 +39,39 @@ export class PersonalAgentTaskService {
     }
     return this.continuation.delegate(clientId,value);
   }
-  async detail(clientId:string,roomId:string,beforeMessageId?:unknown,requestId?:unknown){
-    if(beforeMessageId!==undefined && (typeof beforeMessageId!=='string' || !beforeMessageId || beforeMessageId.length>100))throw new RangeError('Invalid task history page');
-    if(requestId!==undefined && (typeof requestId!=='string' || !requestId || requestId.length>100))throw new RangeError('Invalid input request id');
+  private async openTask(clientId:string,roomId:string,beforeMessageId:unknown,requestId:unknown){
+    if(beforeMessageId!==undefined && (typeof beforeMessageId!=='string' || !beforeMessageId.trim() || beforeMessageId.length>100))throw new RangeError('Invalid task history page');
+    if(requestId!==undefined && (typeof requestId!=='string' || !requestId.trim() || requestId.length>100))throw new RangeError('Invalid input request id');
     const room=await this.room(clientId,roomId);
     const watch=(await this.store.readPersonalAgentWatches!(clientId,{roomId,limit:1})).watches[0];
+    if(watch && requestId)throw new PersonalAgentTaskError('Input request not found',404);
+    return {room,watch,beforeMessageId,requestId};
+  }
+  async history(clientId:string,roomId:string,before:unknown,questionId?:unknown){
+    if(before===undefined)throw new RangeError('Invalid task history page');
+    const {room,watch,beforeMessageId,requestId}=await this.openTask(clientId,roomId,before,questionId);
+    if(watch)return {messages:[],hasMore:false};
+    if(requestId){
+      const request=await this.store.readPersonalAgentInputRequest!(clientId,roomId,requestId);
+      if(!request)throw new PersonalAgentTaskError('Input request not found',404);
+      if(!request.answeredAt){
+        const [latest]=await this.store.readPersonalAgentTaskTurns!(roomId,true);
+        if(request.turnId!==activeTurnId(room,latest))throw new PersonalAgentTaskError('Input request not found',404);
+      }
+    }
+    return this.store.readPersonalAgentTaskMessages!(roomId,beforeMessageId);
+  }
+  async detail(clientId:string,roomId:string,before?:unknown,questionId?:unknown){
+    const {room,watch,beforeMessageId,requestId}=await this.openTask(clientId,roomId,before,questionId);
     if(watch){
-      if(requestId)throw new PersonalAgentTaskError('Input request not found',404);
       room.personalAgentTaskKind='monitor';
       room.personalAgentTaskStatus=watch.status==='active'?'scheduled':watch.status==='paused'?'paused':'cancelled';
       room.personalAgentTaskSummary=watch.error || watch.lastText?.slice(0,1000);
       return {room,canRetry:false,task:{kind:'monitor' as const,prompt:`Watch ${watch.url}. ${watch.condition==='change'?'Notify me when it changes.':watch.condition==='contains'?`Notify me when it contains “${watch.value}”.`:`Notify me when the price is below $${watch.value}.`}`},watch:personalWatchMetadata(watch),turns:[],messages:[],requests:[],actions:[],files:[],fileTotal:0,browsers:[],hasMore:false};
     }
     const [turns,page,requests,task,actions,roomArtifacts]=await Promise.all([
-      this.store.readRoomAgentTurns!(roomId),
-      this.store.readMessagePageByRoom(roomId,{limit:100,...(beforeMessageId?{beforeMessageId:beforeMessageId as string}:{})}),
+      this.store.readPersonalAgentTaskTurns!(roomId),
+      this.store.readPersonalAgentTaskMessages!(roomId,beforeMessageId),
       this.store.readPersonalAgentInputRequests!(clientId,roomId),
       this.store.readPersonalAgentTask?.(clientId,roomId),
       this.store.readPersonalAgentTaskReviews!(clientId,roomId),
@@ -61,9 +81,8 @@ export class PersonalAgentTaskService {
       ]),
     ]);
     const latest = turns.at(-1);
-    const validTurn = latest && (latest.status === 'running' || latest.status === 'complete'
-      || (latest.status === 'cancelled' && room.personalAgentResumedTurnId === latest.id));
-    const visible = (request: PersonalAgentInputRequest) => request.answeredAt || (validTurn && latest.id === request.turnId);
+    const validTurn = activeTurnId(room,latest);
+    const visible = (request: PersonalAgentInputRequest) => request.answeredAt || validTurn === request.turnId;
     const currentRequests = requests.filter(visible);
     let artifacts = roomArtifacts;
     if (requestId) {

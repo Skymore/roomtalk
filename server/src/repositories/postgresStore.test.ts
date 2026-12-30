@@ -122,6 +122,18 @@ const cost = (totalUsd: number): AICost => ({
 });
 
 describe('PostgresStore', () => {
+  it('propagates failed task reads without changing ordinary room reads', async () => {
+    const failure = new Error('read failed');
+    const pool = new ScriptedPool(Array(6).fill({error:failure}));
+    const store = new PostgresStore(pool, logger as any);
+    await assert.rejects(store.readRoomByIdStrict('room'), failure);
+    await assert.rejects(store.readPersonalAgentTaskTurns('room'), failure);
+    await assert.rejects(store.readPersonalAgentTaskMessages('room'), failure);
+    assert.equal(await store.getRoomById('room'), null);
+    assert.deepEqual(await store.readRoomAgentTurns('room'), []);
+    assert.deepEqual(await store.readMessagePageByRoom('room'), {roomId:'room', messages:[], hasMore:false});
+  });
+
   it('serializes schema migration checks without rerunning applied DDL', async () => {
     const requiredMigrationCount = POSTGRES_MIGRATIONS.length + 1;
     const clientResults: ScriptedResult[] = [

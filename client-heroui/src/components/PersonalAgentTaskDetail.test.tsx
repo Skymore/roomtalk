@@ -3,7 +3,7 @@ import {act, cleanup, fireEvent, render, screen, within} from '@testing-library/
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
 import type {PersonalAgentTaskDetail,PersonalGoogleAction} from '../utils/personalAgent';
 
-const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),controlPersonalAgentTask:vi.fn(),readPersonalAgentAction:vi.fn(),personalGoogleRequest:vi.fn()}));
+const api=vi.hoisted(()=>({readPersonalAgentTask:vi.fn(),readPersonalAgentTaskHistory:vi.fn(),controlPersonalAgentTask:vi.fn(),readPersonalAgentAction:vi.fn(),personalGoogleRequest:vi.fn()}));
 vi.mock('../utils/personalAgent',async importOriginal=>({...await importOriginal<typeof import('../utils/personalAgent')>(),...api}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'zh'},t:(key:string,args?:Record<string,unknown>)=>
   key.startsWith('personalWatch') && args ? [key,...Object.values(args)].join(' ').trim() : key})}));
@@ -36,7 +36,12 @@ function detail():PersonalAgentTaskDetail {
     files:[{id:'pdf',name:'Ski trip.pdf',byteSize:200,pageCount:1,fields:[],source:'task',createdAt:now}],
   };
 }
-beforeEach(()=>{localStorage.setItem('clientId','owner');vi.clearAllMocks();api.readPersonalAgentTask.mockResolvedValue(detail());});
+beforeEach(()=>{
+  localStorage.setItem('clientId','owner');
+  vi.clearAllMocks();
+  api.readPersonalAgentTask.mockReset().mockResolvedValue(detail());
+  api.readPersonalAgentTaskHistory.mockReset();
+});
 afterEach(()=>{cleanup();localStorage.clear();});
 const open=()=>render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
 
@@ -137,6 +142,116 @@ describe('task history refresh', () => {
   const more = () => fireEvent.click(screen.getByText('personalTaskMoreHistory'));
   const refresh = () => act(async () => { fireEvent.focus(window); });
 
+  it('shows only the currently loaded runs on a partial timeline',async()=>{
+    api.readPersonalAgentTask.mockResolvedValue(page(102,201));
+    await act(async()=>{open();});
+    const timeline=screen.getByTestId('personal-task-timeline');
+    expect(timeline.querySelectorAll('article')).toHaveLength(100);
+    expect(timeline.querySelector('article p')?.textContent).toBe('Answer t102');
+  });
+
+  it('keeps statuses in the loaded window and never guesses a missing turn boundary',async()=>{
+    const data=page(3,6);
+    data.messages=data.messages.filter(message=>message.turnId!=='t4');
+    const next=page(2,6);
+    next.messages[0].turnId=undefined;
+    api.readPersonalAgentTask.mockResolvedValueOnce(data).mockResolvedValue(next);
+    await act(async()=>{open();});
+    const timeline=screen.getByTestId('personal-task-timeline');
+    expect(timeline.querySelectorAll('article')).toHaveLength(4);
+    await refresh();
+    expect(timeline.querySelectorAll('article')).toHaveLength(6);
+    expect(screen.getByText('Answer t6')).toBeTruthy();
+  });
+
+  it('keeps the snapshot retry and the focused button when an older page succeeds',async()=>{
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(5,6)).mockRejectedValueOnce({status:503});
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(3,4));
+    await act(async()=>{open();});
+    await refresh();
+    const button=screen.getByText('personalTaskMoreHistory');
+    await act(async()=>{button.focus();more();});
+    expect(screen.getByText('Answer t3')).toBeTruthy();
+    expect(screen.getByText('personalTaskRefreshFailed')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'refresh'})).toBeTruthy();
+    expect(screen.getByText('personalTaskHistoryLoaded')).toBeTruthy();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('keeps history errors and keyboard focus at the timeline even across independent refreshes',async()=>{
+    const failure=Object.assign(new Error('History request unavailable'),{status:503});
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(3,4))
+      .mockRejectedValueOnce(new Error('Snapshot failed')).mockResolvedValue(page(4,5));
+    api.readPersonalAgentTaskHistory.mockRejectedValueOnce(failure).mockResolvedValueOnce(page(1,2));
+    await act(async()=>{open();});
+    const timeline=screen.getByTestId('personal-task-timeline');
+    const button=screen.getByText('personalTaskMoreHistory');
+    await act(async()=>{button.focus(); more();});
+    expect(within(timeline).queryByRole('alert')?.textContent).toBe('personalTaskHistoryFailed');
+    expect(document.activeElement).toBe(within(timeline).getByText('retry'));
+    await refresh();
+    expect(screen.getByText('personalTaskRefreshFailed')).toBeTruthy();
+    await act(async()=>{fireEvent.click(screen.getByText('refresh'));});
+    expect(screen.getByText('Answer t5')).toBeTruthy();
+    await act(async()=>{button.focus();fireEvent.click(within(timeline).getByText('retry'));});
+    expect(api.readPersonalAgentTaskHistory.mock.calls).toEqual(Array(2).fill(['owner','task','m3',undefined]));
+    expect(screen.getByText('Answer t1')).toBeTruthy();
+    expect(document.activeElement).toBe(within(timeline).getByText('personalTaskRuns'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('replaces a stale cursor and all earlier messages instead of joining to an overlapping snapshot',async()=>{
+    const conflict=Object.assign(new Error('Stale anchor'),{status:409});
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(5,6)).mockResolvedValue(page(5,7));
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(3,4)).mockRejectedValueOnce(conflict);
+    await act(async()=>{open();});
+    await act(async()=>{more();});
+    expect(screen.getByText('Answer t3')).toBeTruthy();
+    await act(async()=>{more();});
+    expect(screen.queryByText('Answer t3')).toBeNull();
+    expect(screen.getByText('Answer t7')).toBeTruthy();
+    expect(screen.getByText('personalTaskMoreHistory')).toBeTruthy();
+  });
+
+  it('retries the snapshot and not the lost anchor after an offline recovery',async()=>{
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(5,6))
+      .mockRejectedValueOnce({status:503}).mockResolvedValue(page(5,7));
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(3,4)).mockRejectedValueOnce({status:409});
+    await act(async()=>{open();});
+    await act(async()=>{more();});
+    await act(async()=>{more();});
+    const timeline=screen.getByTestId('personal-task-timeline');
+    expect(within(timeline).getByText('Answer t3')).toBeTruthy();
+    await act(async()=>{fireEvent.click(within(timeline).getByText('retry'));});
+    expect(api.readPersonalAgentTaskHistory).toHaveBeenCalledTimes(2);
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('Answer t3')).toBeNull();
+    expect(screen.getByText('Answer t7')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('paginates the selected question without moving focus out of the answer',async()=>{
+    const data=page(3,4);
+    data.room.personalAgentTaskStatus='waiting_input';
+    data.requests=[{id:'question',roomId:'task',turnId:'t4',question:'Airport?',fields:[],createdAt:now}];
+    api.readPersonalAgentTask.mockResolvedValue(data);
+    let finish!:()=>void;
+    api.readPersonalAgentTaskHistory.mockImplementationOnce(()=>new Promise(resolve=>{finish=()=>resolve(page(1,2));}));
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" requestId="question" isOpen onClose={()=>{}} onSubmit={vi.fn()}/>);
+    await screen.findByText('Airport?');
+    const button=screen.getByText('personalTaskMoreHistory');
+    await act(async()=>{button.focus(); more();});
+    expect(document.activeElement).toBe(button);
+    expect(api.readPersonalAgentTaskHistory).toHaveBeenCalledWith('owner','task','m3','question');
+    const answer=screen.getByRole('textbox');
+    answer.focus();
+    fireEvent.change(answer,{target:{value:'YVR'}});
+    await act(async()=>finish());
+    expect(document.activeElement).toBe(answer);
+    expect(screen.getByDisplayValue('YVR')).toBeTruthy();
+    expect(screen.getByText('Answer t1')).toBeTruthy();
+  });
+
   it('keeps the newest evidence for a repeated URL when older turns are prepended', async () => {
     const recent = page(101,200);
     recent.messages.push(...detail().messages.slice(1,3).map(message=>({
@@ -145,7 +260,8 @@ describe('task history refresh', () => {
         {...searchResult.results[0], title:'Updated opening dates', excerpts:['Now open in November.']},
       ]}) : '',
     })));
-    api.readPersonalAgentTask.mockResolvedValueOnce(recent).mockResolvedValueOnce(page(1,100,200));
+    api.readPersonalAgentTask.mockResolvedValueOnce(recent);
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(1,100,200));
     await act(async () => { open(); });
     await screen.findByText('Now open in November.');
     await act(async () => { more(); });
@@ -159,11 +275,11 @@ describe('task history refresh', () => {
   it('keeps all 201 answers when a refresh shifts the latest page after loading history', async () => {
     const latest = page(102,201);
     latest.messages[0].content = 'Updated t102';
-    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValueOnce(page(1,100,200))
-      .mockResolvedValue(latest);
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValue(latest);
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(1,100,200));
     await act(async () => { open(); });
     await act(async () => { more(); });
-    expect(api.readPersonalAgentTask.mock.calls[1][2]).toBe('m101');
+    expect(api.readPersonalAgentTaskHistory.mock.calls[0][2]).toBe('m101');
     expect(screen.getAllByText(/^Answer t/)).toHaveLength(200);
     await refresh();
     const timeline = screen.getByTestId('personal-task-timeline');
@@ -177,8 +293,8 @@ describe('task history refresh', () => {
 
   it.each(['empty','unrelated'])('resets old sources and pagination on an %s snapshot', async kind => {
     const next = kind === 'empty' ? {...detail(),turns:[],messages:[]} : page(201,300);
-    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValueOnce(page(1,100,200))
-      .mockResolvedValue(next);
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValue(next);
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(1,100,200));
     await act(async () => { open(); });
     await act(async () => { more(); });
     expect(screen.getByText('Resort opening dates')).toBeTruthy();
@@ -190,8 +306,8 @@ describe('task history refresh', () => {
 
   it.each([201,300])('only prepends a delayed page if its boundary still exists at turn %i', async total => {
     let finish!: (data:PersonalAgentTaskDetail)=>void;
-    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200))
-      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;})).mockResolvedValue(page(total-99,total));
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(101,200)).mockResolvedValue(page(total-99,total));
+    api.readPersonalAgentTaskHistory.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
     await act(async () => { open(); });
     more();
     await refresh();
@@ -203,9 +319,8 @@ describe('task history refresh', () => {
 
   it.each([401,403,404])('clears the view on a page %i and ignores a late snapshot', async status => {
     let deny!: () => void, finish!: (data:PersonalAgentTaskDetail)=>void;
-    api.readPersonalAgentTask.mockResolvedValueOnce(page(2,3))
-      .mockReturnValueOnce(new Promise((_,reject)=>{deny=()=>reject({status});}))
-      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(2,3)).mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    api.readPersonalAgentTaskHistory.mockReturnValueOnce(new Promise((_,reject)=>{deny=()=>reject({status});}));
     await act(async () => { open(); });
     more();
     await refresh();
@@ -217,8 +332,8 @@ describe('task history refresh', () => {
   });
 
   it('does not restore old pages or their sources after access is restored', async () => {
-    api.readPersonalAgentTask.mockResolvedValueOnce(page(3,4)).mockResolvedValueOnce(page(1,2,4))
-      .mockRejectedValueOnce({status:403}).mockResolvedValue(page(3,4));
+    api.readPersonalAgentTask.mockResolvedValueOnce(page(3,4)).mockRejectedValueOnce({status:403}).mockResolvedValue(page(3,4));
+    api.readPersonalAgentTaskHistory.mockResolvedValueOnce(page(1,2,4));
     await act(async () => { open(); });
     await act(async () => { more(); });
     expect(screen.getByText('Resort opening dates')).toBeTruthy();
@@ -288,8 +403,8 @@ describe('task controls and confirmation reads',()=>{
   it.each([401,403,404])('drops old content and a pending history page on control %i',async status=>{
     const onUnavailable=vi.fn();
     let finish!:(value:PersonalAgentTaskDetail)=>void;
-    api.readPersonalAgentTask.mockResolvedValueOnce({...running(),hasMore:true})
-      .mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    api.readPersonalAgentTask.mockResolvedValueOnce({...running(),hasMore:true});
+    api.readPersonalAgentTaskHistory.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
     api.controlPersonalAgentTask.mockRejectedValueOnce(failure(status));
     render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onUnavailable={onUnavailable} onClose={vi.fn()} onSubmit={vi.fn()}/>);
     await screen.findByTestId('saved-result');
@@ -308,8 +423,8 @@ describe('task controls and confirmation reads',()=>{
   it('ignores a late control response after a history read lost access',async()=>{
     let deny!:()=>void, finish!:()=>void;
     const data={...running(),hasMore:true};
-    api.readPersonalAgentTask.mockResolvedValueOnce(data)
-      .mockReturnValueOnce(new Promise((_,reject)=>{deny=()=>reject(failure(403));}));
+    api.readPersonalAgentTask.mockResolvedValueOnce(data);
+    api.readPersonalAgentTaskHistory.mockReturnValueOnce(new Promise((_,reject)=>{deny=()=>reject(failure(403));}));
     api.controlPersonalAgentTask.mockReturnValueOnce(new Promise(resolve=>{
       finish=()=>resolve({room:{...data.room,personalAgentTaskStatus:'paused',personalAgentTaskControl:'paused'}});
     }));
@@ -320,7 +435,8 @@ describe('task controls and confirmation reads',()=>{
     await act(async()=>finish());
     expect(screen.getByText('personalPendingUnavailable')).toBeTruthy();
     expect(screen.queryByTestId('saved-result')).toBeNull();
-    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(2);
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(1);
+    expect(api.readPersonalAgentTaskHistory).toHaveBeenCalledTimes(1);
   });
 });
 

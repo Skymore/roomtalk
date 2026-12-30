@@ -5,6 +5,8 @@ import express from 'express';
 import { registerPersonalAgentRoutes, PersonalAgentRouteOptions } from './personalAgentRoutes';
 import { PersonalAgentIdeaService } from '../services/personalAgentIdeas';
 import { PersonalAgentResultService } from '../services/personalAgentResults';
+import { PersonalAgentTaskService } from '../services/personalAgentTasks';
+import { RoomPaginationBoundaryExpiredError } from '../repositories/store';
 import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalGoogleError } from '../services/personalAgentGoogleAuth';
 import { getRoomActor, authorizeRoomAction } from '../socket/roomAuthorization';
@@ -92,6 +94,28 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('requires a task history boundary and separates expired, unavailable and failed reads', async () => {
+    const tasks = new PersonalAgentTaskService({
+      readRoomByIdStrict: async () => privateRoom,
+      readPersonalAgentWatches: async () => ({ watches: [] }),
+      readPersonalAgentInputRequest: async (_owner: string, _room: string, id: string) => id === 'old' ? {answeredAt: now} : null,
+      readPersonalAgentTaskMessages: async (room: string, before: string) => {
+        if (before === 'expired') throw new RoomPaginationBoundaryExpiredError(room, before);
+        if (before === 'offline') throw new Error('unavailable');
+        return {messages: [{id:'first'}], hasMore:false};
+      },
+    } as any);
+    const { request } = await startServer({tasks});
+    const page = '/api/personal-agent/tasks/private-main?view=history&clientId=owner';
+    for (const invalid of ['', '&beforeMessageId=', '&beforeMessageId=a&beforeMessageId=b', '&beforeMessageId=a&requestId=']) {
+      assert.equal((await request(page + invalid)).status, 400);
+    }
+    assert.equal((await request(page + '&beforeMessageId=expired')).status, 409);
+    assert.equal((await request(page + '&beforeMessageId=offline')).status, 500);
+    assert.equal((await request(page + '&beforeMessageId=a&requestId=missing')).status, 404);
+    assert.deepEqual(await (await request(page + '&beforeMessageId=a&requestId=old')).json(), {messages:[{id:'first'}], hasMore:false});
+  });
+
   it('serves newest results only for an authenticated room and rejects mixed pagination', async () => {
     const calls: unknown[] = [];
     const results = new PersonalAgentResultService({

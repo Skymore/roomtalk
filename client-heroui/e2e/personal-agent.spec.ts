@@ -2619,6 +2619,58 @@ test.describe('personal updates across devices', () => {
     await expect(page.getByRole('heading', {name: question})).toHaveCount(0);
   });
 
+  test('retries earlier task history in place and replaces the page after its boundary disappears', async ({page}) => {
+    const {headers, roomId, turnId, noticeId} = await prepare(page, false);
+    const clientId = headers['X-Client-Id'];
+    const {pool, store} = openReviewStore();
+    const taskUrl = `${root}/tasks/${roomId}`;
+    const anchors: string[] = [];
+    try {
+      await pool.query(`INSERT INTO room_agent_turns (id,room_id,status,started_at,backend,assistant_name,updated_at)
+        SELECT $1 || '-t-' || n, $1, 'complete', now() - (210-n)*interval '1 hour',
+          'codex-app-server', 'Agent', now() FROM generate_series(1,200) n`, [roomId]);
+      await pool.query(`INSERT INTO room_messages (id,room_id,client_id,content,timestamp,message_type,turn_id,position)
+        SELECT $1 || '-m-' || n, $1, $2, 'Station ' || n, now() - (210-n)*interval '1 hour', 'ai',
+          CASE WHEN n=201 THEN $3 ELSE $1 || '-t-' || n END, n FROM generate_series(1,201) n`,
+        [roomId,clientId,turnId]);
+      await store.savePersonalAgentNotification({id:noticeId, clientId, eventKey:noticeId, roomId,
+        kind:'task_complete', title, body:'Stations ready', createdAt:new Date().toISOString()});
+      await page.route(taskUrl+'?*', route => {
+        const params = new URL(route.request().url()).searchParams;
+        anchors.push(params.get('beforeMessageId')!);
+        if (anchors.length === 1) return route.fulfill({status:503, json:{error:'Offline'}});
+        return route.continue();
+      });
+      await page.setViewportSize({width:320, height:660});
+      await page.goto(`/?personal=1&notification=${encodeURIComponent(noticeId)}`);
+      const history = page.getByTestId('personal-task-timeline');
+      const entries = history.locator('article');
+      const earlier = history.getByRole('button', {name:'Load earlier task history'});
+      await expect(entries).toHaveCount(100);
+      await expect(entries.first()).toContainText('Station 102');
+      await earlier.press('Enter');
+      const retry = history.getByRole('button', {name:'Retry', exact:true});
+      await expect(retry).toBeFocused();
+      await expect(entries).toHaveCount(100);
+      await retry.press('Enter');
+      await expect(entries).toHaveCount(200);
+      await expect(earlier).toBeFocused();
+      await pool.query('DELETE FROM room_messages WHERE room_id=$1 AND id=$2', [roomId,roomId+'-m-2']);
+      const conflict = page.waitForResponse(res => res.status()===409 && res.url().startsWith(taskUrl+'?') &&
+        new URL(res.url()).searchParams.get('view')==='history');
+      await earlier.press('Enter');
+      await conflict;
+      await expect(entries).toHaveCount(100);
+      await expect(entries.first()).toContainText('Station 102');
+      await earlier.press('Enter');
+      await expect(earlier).toHaveCount(0);
+      await expect(history.getByRole('heading')).toBeFocused();
+      await expect(history.locator('article p')).toHaveText(
+        Array.from({length:201}, (_,i)=>i+1).filter(n=>n!==2).map(n=>'Station '+n));
+      expect(anchors).toEqual([102,102,2,102].map(n=>roomId+'-m-'+n));
+    } finally { await pool.end(); }
+  });
+
   test('shows newest task results first and retries the same older page after an insertion', async ({page}) => {
     const {headers, roomId, turnId, noticeId} = await prepare(page, false);
     const clientId = headers['X-Client-Id'];
