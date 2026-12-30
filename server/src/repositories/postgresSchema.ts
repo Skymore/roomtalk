@@ -3110,4 +3110,11 @@ export const POSTGRES_MIGRATIONS: PostgresMigration[] = [
         PRIMARY KEY (room_id, client_id, client_message_id)
       );`,
   },
+  {
+    id: '0064_personal_agent_watch_history',
+    sql: `CREATE UNIQUE INDEX personal_agent_watches_live ON personal_agent_watches (client_id, url, condition, value)
+        WHERE status <> 'stopped';
+      CREATE INDEX personal_agent_watches_owner_created ON personal_agent_watches (client_id, created_at DESC, id);
+      ALTER TABLE personal_agent_watches DROP CONSTRAINT personal_agent_watches_client_id_url_condition_value_key;`,
+  },
 ];

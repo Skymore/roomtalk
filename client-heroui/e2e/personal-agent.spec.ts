@@ -283,6 +283,27 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     await page.reload();await page.getByRole('button',{name:'Goals',exact:true}).click();
     await expect(page.getByTestId('personal-watch-card')).toContainText('Stopped');
     expect((await readWatch()).lastExcerpt).toBe('Available for $90');
+
+    text = 'Back in stock';
+    await page.getByRole('button', { name: 'Track', exact: true }).click();
+    await title.fill('Stock availability');
+    await tracking.getByRole('textbox', { name: 'Public page URL', exact: true }).fill(baseline.url);
+    await tracking.getByRole('button', { name: 'Start tracking', exact: true }).click();
+    const cards = page.getByTestId('personal-watch-card');
+    await expect(cards).toHaveCount(2);
+    await expect.poll(async () => (await readWatch()).lastExcerpt, { timeout: 30000 }).toBe('Back in stock');
+    const restarted = await readWatch();
+    expect(restarted.id).not.toBe(baseline.id);
+    expect(restarted.roomId).not.toBe(baseline.roomId);
+    await page.reload();
+    await page.getByRole('button', { name: 'Goals', exact: true }).click();
+    await cards.filter({ hasText: 'Stopped' }).click();
+    await expect(tracking.getByText('Available for $90', { exact: true })).toBeVisible();
+    await expect(tracking.getByRole('button', { name: 'Check now', exact: true })).toHaveCount(0);
+    await tracking.getByRole('button', { name: 'Close', exact: true }).click();
+    await cards.filter({ hasNotText: 'Stopped' }).click();
+    await expect(tracking.getByText('Back in stock', { exact: true })).toBeVisible();
+    await expect(tracking.getByRole('button', { name: 'Check now', exact: true })).toBeEnabled();
   } finally { const closed=new Promise<void>(resolve=>fixture.close(()=>resolve()));fixture.closeAllConnections();await closed; }
 });
 

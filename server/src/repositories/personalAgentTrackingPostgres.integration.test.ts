@@ -271,6 +271,51 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
     assert.equal(saved.watch.intervalMinutes,10080);
   });
 
+  it('creates one fresh watch after permanent stop and keeps old checks and notices with their room', async () => {
+    const original = await create('price_below', '100.00');
+    const checked = (await finish(original, 'USD 89'))!;
+    assert.ok(checked.notification);
+    const stopped = await tracking.control(owner, original.id, { action: 'stop' });
+    const before = (await store.readPersonalAgentRooms(owner)).length;
+    const body = { title: 'New price alert', url: original.url, condition: 'price_below', value: '100' };
+    const [saved, duplicate] = await Promise.all([tracking.create(owner, body), tracking.create(owner, body)]);
+    const next = saved.watch;
+    assert.equal(next.status, 'active');
+    assert.deepEqual(duplicate, saved);
+    assert.notEqual(next.id, original.id);
+    assert.notEqual(next.roomId, original.roomId);
+    assert.equal(next.checks, 0);
+    assert.equal(next.matched, false);
+    const rooms = await store.readPersonalAgentRooms(owner);
+    assert.equal(rooms.length, before + 1);
+    assert.equal(rooms.find(room => room.id === original.roomId)?.personalAgentTaskStatus, 'cancelled');
+    assert.equal(rooms.find(room => room.id === next.roomId)?.personalAgentTaskStatus, 'scheduled');
+    assert.deepEqual(await tracking.control(owner, original.id, { action: 'stop' }), stopped);
+    await assert.rejects(tracking.control(owner, original.id, { action: 'resume' }), { statusCode: 409 });
+    assert.equal(await finish(checked.watch, 'USD 95'), null);
+    const paused = await tracking.control(owner, next.id, { action: 'pause' });
+    assert.equal(paused.watch.checks, 0);
+    assert.deepEqual(await tracking.create(owner, body), paused);
+    await tracking.control(owner, next.id, { action: 'stop' });
+    const third = (await tracking.create(owner, body)).watch;
+    assert.deepEqual((await tracking.list(owner, { id: original.id })).watches, [stopped.watch]);
+    assert.deepEqual(await store.readPersonalAgentNotification(owner, checked.notification.id), checked.notification);
+    assert.equal((await fresh(next.id)).status, 'stopped');
+    const due = (await store.readDuePersonalAgentWatches(100)).filter(item => item.url === original.url);
+    assert.deepEqual(due.map(item => item.id), [third.id]);
+  });
+
+  it('separates watch owners, conditions and thresholds on one URL', async () => {
+    const body = { title: 'Price', url: `https://example.org/${randomUUID()}`, condition: 'price_below', value: '100' };
+    const first = await tracking.create(owner, body);
+    assert.deepEqual(await tracking.create(owner, { ...body, value: '100.00' }), first);
+    const lower = await tracking.create(owner, { ...body, value: '90' });
+    const text = await tracking.create(owner, { ...body, condition: 'contains' });
+    const foreign = await tracking.create(other, body);
+    assert.equal(new Set([first, lower, text, foreign].map(item => item.watch.id)).size, 4);
+    assert.deepEqual(await store.readPersonalAgentWatches(owner, { id: foreign.watch.id }), { watches: [], total: 0 });
+  });
+
   it('stores task completion and its update atomically and preserves preference revisions', async () => {
     const room = await store.createPersonalAgentThread(owner, 'Actual completed task');
     const now = new Date().toISOString(), turnId = randomUUID(), messageId = randomUUID();
