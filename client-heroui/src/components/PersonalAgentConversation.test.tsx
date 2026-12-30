@@ -4,6 +4,7 @@ import {act,render,screen,fireEvent,waitFor,cleanup} from '@testing-library/reac
 import {afterEach,expect,it,vi} from 'vitest';
 import {PersonalAgentConversation, type PersonalRoomDelivery} from './PersonalAgentConversation';
 import {encodeJevAction} from '../utils/personalChoiceDomain';
+import {COMPOSITION_END_GRACE_MS} from '../utils/keyboardComposition';
 import type {Message} from '../utils/types';
 const mocks=vi.hoisted(()=>({send:vi.fn(),queue:vi.fn(),upload:vi.fn(),add:vi.fn(),failed:vi.fn(),replace:vi.fn(),discard:vi.fn(),delivery:vi.fn(),choice:vi.fn(),initial:[] as Message[],retry:undefined as undefined|((message:Message)=>void)}));
 vi.mock('../utils/socket',()=>({sendMessageAndAskAI:mocks.send,queueCodeAgentInput:mocks.queue,uploadMediaMessage:mocks.upload,interruptCodeAgentTurn:vi.fn(),requestCodeWorkspaceAssetUrl:vi.fn(),requestCodeWorkspaceFile:vi.fn()}));
@@ -51,7 +52,41 @@ async function attachImage(id:string){
   fireEvent.change(file,{target:{files:[new File(['image'],id+'.jpg',{type:'image/jpeg'})]}});
   await screen.findByText(id+'.jpg');
 }
-afterEach(()=>{cleanup();localStorage.clear();vi.resetAllMocks();});
+afterEach(()=>{vi.useRealTimers();cleanup();localStorage.clear();vi.resetAllMocks();});
+
+it.each([false,true])('keeps an image draft through IME confirmation and sends once on a later Enter (queued %s)',async running=>{
+  openConversation(vi.fn().mockResolvedValue(undefined),vi.fn(),running);
+  await attachImage('train');
+  const editor=screen.getByRole('textbox');
+  const transport=running?mocks.queue:mocks.send;
+  transport.mockImplementationOnce(async params=>{
+    const saved={...params,id:'saved',turnId:'turn',clientId:'owner',codeAgentImageMessageIds:params.imageMessageIds};
+    return running?saved:{userMessage:saved};
+  });
+  vi.useFakeTimers({toFake:['Date']});
+  typeDraft('查一下车次');
+  const draft=localStorage.getItem('roomtalk.textDraft.owner.room');
+  fireEvent.keyDown(editor,{key:'Enter',isComposing:true});
+  fireEvent.keyDown(editor,{key:'Enter',keyCode:229});
+  fireEvent.compositionStart(editor);
+  fireEvent.keyDown(editor,{key:'Enter'});
+  fireEvent.compositionEnd(editor);
+  fireEvent.keyDown(editor,{key:'Enter',keyCode:229,isComposing:false});
+  await act(async()=>{fireEvent.keyDown(editor,{key:'Enter'});});
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.queue).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(COMPOSITION_END_GRACE_MS);
+  expect(fireEvent.keyDown(editor,{key:'Enter',shiftKey:true})).toBe(true);
+  expect(mocks.add).not.toHaveBeenCalled();
+  expect(editor.textContent).toBe('查一下车次');
+  expect(screen.getByText('train.jpg')).toBeTruthy();
+  expect(localStorage.getItem('roomtalk.textDraft.owner.room')).toBe(draft);
+  await act(async()=>{expect(fireEvent.keyDown(editor,{key:'Enter'})).toBe(false);});
+  expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({content:'查一下车次',imageMessageIds:['train']}));
+  expect(running?mocks.send:mocks.queue).not.toHaveBeenCalled();
+  expect(editor.textContent).toBe('');
+  expect(screen.queryByText('train.jpg')).toBeNull();
+});
 
 it.each([false,true])('retains failed image sends only in their room and retries the original ID (queued %s)',async running=>{
   const {deliveries,select}=openConversation(vi.fn().mockResolvedValue(undefined),vi.fn(),running);

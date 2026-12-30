@@ -15,6 +15,7 @@ import { isWorkspaceBrowserPreviewPath, isWorkspaceImagePreviewPath } from '../u
 import { jevActionPrefix } from '../utils/personalChoiceDomain';
 import { acknowledgeTextDraft, useRoomTextDraft } from '../hooks/useRoomTextDraft';
 import { sameDelivery } from '../utils/messageState';
+import { getKeyboardCompositionSnapshot, isConfirmingIMEComposition } from '../utils/keyboardComposition';
 
 // Retain only rooms with an unresolved send or an uploaded attachment.
 export type PersonalRoomDelivery = {
@@ -51,6 +52,8 @@ export const PersonalAgentConversation: React.FC<{
   const [taskOpen,setTaskOpen] = React.useState(false);
   const [attachments, setAttachments] = React.useState(delivery.attachments);
   const editor = React.useRef<HTMLDivElement>(null);
+  const composing = React.useRef(false);
+  const compositionEndedAt = React.useRef(0);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const mounted = React.useRef(true);
   const restoreDraft = React.useCallback((value: string) => setText(value), []);
@@ -258,7 +261,17 @@ export const PersonalAgentConversation: React.FC<{
         <div ref={editor} contentEditable={canSend} role="textbox" aria-label={t('personalAgentMessageInput')} aria-multiline="true" data-testid="message-editor" data-placeholder={t('personalAgentMessagePlaceholder')}
           className="max-h-40 min-h-10 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-sm outline-none empty:before:pointer-events-none empty:before:text-default-400 empty:before:content-[attr(data-placeholder)]"
           onInput={event => { const value = event.currentTarget.innerText; setText(value); saveDraft(value); }}
-          onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => {
+            composing.current = false;
+            compositionEndedAt.current = Date.now();
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.shiftKey) return;
+            if (isConfirmingIMEComposition(getKeyboardCompositionSnapshot(event, composing.current, compositionEndedAt.current))) return;
+            event.preventDefault();
+            send();
+          }} />
         {running && <Button isIconOnly radius="full" color="secondary" aria-label={t('personalAgentStop')} isLoading={stopping} isDisabled={!canSend} onPress={() => { setStopping(true); void ensureRoomSessionReady(room.id).then(() => interruptCodeAgentTurn(room.id)).catch(error => showError(error.message)).finally(() => { if (mounted.current) setStopping(false); }); }}><Square className="h-4 w-4 fill-current" /></Button>}
         {(!running || text.trim()) && <Button isIconOnly radius="full" color="secondary" aria-label={t('sendMessage')} isLoading={sending} isDisabled={!canSend || !text.trim()} onPress={() => void send()}><ArrowUp className="h-5 w-5" /></Button>}
       </div>

@@ -49,6 +49,20 @@ const createScheduler = (store: ScheduleStore, resumeQueuedTurns: () => Promise<
 };
 
 describe('personal agent scheduler', () => {
+  for (const schedule of ['manual', 'once', 'daily', 'weekly'] as const) {
+    it(`uses the title only for goals without descriptions (${schedule})`, async () => {
+      for (const [prompt, expected] of [['', 'Morning report'], ['   ', 'Morning report'], ['Review progress', 'Review progress']]) {
+        const store = new ScheduleStore();
+        store.goal = { ...goal(), schedule, weekday: 1, runAt: now().toISOString(), prompt };
+        const scheduler = createScheduler(store, async () => {});
+        if (schedule === 'manual') await scheduler.startGoal(store.goal);
+        else await scheduler.tick();
+        assert.deepEqual(store.messages.map(message => message.content), [expected]);
+        assert.equal(store.goal.prompt, prompt);
+      }
+    });
+  }
+
   it('queues a durable private task once when due and advances its local schedule', async () => {
     const store = new ScheduleStore();
     let wakes = 0;

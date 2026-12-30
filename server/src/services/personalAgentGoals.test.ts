@@ -37,6 +37,16 @@ describe('personal goal saving', () => {
       { ...input, schedule: 'once', runAt: '2026-10-05T09:00:00Z' },
     ]) await assert.rejects(savePersonalAgentGoal(store, 'owner', body, undefined, { now }), RangeError);
   });
+  it('checks the calendar date before applying the one-time offset', async () => {
+    const once = { ...input, schedule: 'once' };
+    for (const runAt of ['2027-02-29T09:00:00Z', '2028-02-30T00:15+05:30', '2027-04-31T23:30:00-07:00', '2100-02-29T12:00Z']) {
+      await assert.rejects(savePersonalAgentGoal(store, 'owner', { ...once, runAt }, undefined, { now }), RangeError, runAt);
+    }
+    const leap = await savePersonalAgentGoal(store, 'owner', { ...once, runAt: '2028-02-29T00:15+05:30' }, undefined, { now });
+    assert.equal(leap.nextRunAt, '2028-02-28T18:45:00.000Z');
+    const edited = await savePersonalAgentGoal(store, 'owner', { runAt: '2028-02-29T23:30:00.123-07:00' }, leap, { now });
+    assert.equal(edited.nextRunAt, '2028-03-01T06:30:00.123Z');
+  });
   it('completes and reopens a goal without changing its milestone progress', async () => {
     const goal = await savePersonalAgentGoal(store, 'owner', { ...input, milestones: ['Collect sources', 'Write plan'] }, undefined, { now });
     assert.equal(goal.milestones!.length, 2); assert.equal(goal.milestones![0].done, false);

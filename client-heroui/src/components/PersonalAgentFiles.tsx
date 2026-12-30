@@ -33,16 +33,25 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
   const { files, total = files.length } = library;
   const [working, setWorking] = React.useState(false);
   const [selected, setSelected] = React.useState<PersonalAgentFile>();
+  const [saveError, setSaveError] = React.useState<string>();
   // The first page can load while the user imports a PDF.
   const busy = working || (listState === 'loading' && library.total !== undefined);
   const [values,setValues] = React.useState<Record<string,string | boolean>>({});
   const [url,setUrl] = React.useState('');
   const picker = React.useRef<HTMLInputElement>(null),version = React.useRef(0),listVersion = React.useRef(0);
+  const retryPreview = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    const button = retryPreview.current;
+    if (!busy && button && (document.activeElement === document.body || document.activeElement === button.closest('[role="dialog"]'))) {
+      button.focus();
+    }
+  }, [busy, selected, url]);
   React.useEffect(() => () => { version.current++; },[]);
   React.useEffect(() => () => { if (url) URL.revokeObjectURL(url); },[url]);
   const resetPreview = React.useCallback(() => {
     version.current++;
     setSelected(undefined);
+    setSaveError(undefined);
     setValues({});
     setUrl('');
   }, []);
@@ -153,8 +162,31 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
       setWorking(false);
     }
   };
+  const openSaved = async (file: PersonalAgentFile, preview: number) => {
+    try {
+      await open(file, preview);
+    } catch (error) {
+      if (lostFileAccess(error)) throw error;
+      if (preview !== version.current) return;
+      // The write already succeeded. Retry the PDF read, never the original form.
+      setSelected(file);
+      setValues({});
+      setUrl('');
+    }
+  };
   const saveAndOpen = (write: () => Promise<{ file: PersonalAgentFile }>) => void act(async (preview, list) => {
-    const { file } = await write();
+    setSaveError(undefined);
+    let file: PersonalAgentFile;
+    try {
+      ({ file } = await write());
+    } catch (error) {
+      if (!selected || lostFileAccess(error)) throw error;
+      if (preview === version.current) {
+        const status = (error as {status?: number})?.status;
+        setSaveError(error instanceof Error && status && status < 500 ? error.message : t('personalFilesSaveCopyFailed'));
+      }
+      return;
+    }
     // Closing the preview leaves the library open to receive the saved copy.
     if (!detailOnly && list === listVersion.current) setLibrary(previous => {
       if (previous.files.some(item => item.id === file.id)) return previous;
@@ -163,7 +195,7 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
         total: previous.total === undefined ? undefined : previous.total + 1,
       };
     });
-    if (preview === version.current) await open(file, preview);
+    if (preview === version.current) await openSaved(file, preview);
   });
   const importFile = (file: File) => saveAndOpen(() => importPersonalAgentFile(clientId, file));
   const saveCopy = () => {
@@ -211,9 +243,15 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
     </>}
     <Modal isOpen={Boolean(selected)} onClose={close} isDismissable={!busy} scrollBehavior="inside" size="4xl" classNames={{base:'max-h-[90dvh] bg-content1',closeButton:'flex size-11 items-center justify-center'}}>
       <ModalContent className="personal-agent-theme">{selected && <><ModalHeader className="max-h-[30dvh] overflow-y-auto pe-14 [overflow-wrap:anywhere]">{selected.name}</ModalHeader><ModalBody>
-        {url && <iframe src={url} title={selected.name} className="h-[50dvh] w-full rounded-xl border border-default-200" />}
-        <Button className="min-h-11" variant="flat" onPress={() => { const link=document.createElement('a');link.href=url;link.download=selected.name;link.click(); }} startContent={<Icon icon="lucide:download" />}>{t('personalFilesDownload')}</Button>
-        {selected.fields.length > 0 && <section className="grid min-w-0 gap-4 pt-3 [overflow-wrap:anywhere]">
+        {!url ? <div className="flex flex-wrap items-center gap-2 text-sm">
+          <p role="alert" className="text-danger">{t('personalFilesSavedPreviewFailed')}</p>
+          <Button ref={retryPreview} variant="light" className="min-h-11 rounded-lg" isLoading={busy}
+            onPress={() => void act(preview => openSaved(selected,preview))}>{t('retry')}</Button>
+        </div> : <>
+          <iframe src={url} title={selected.name} className="h-[50dvh] w-full rounded-xl border border-default-200" />
+          <Button className="min-h-11" variant="flat" onPress={() => { const link=document.createElement('a');link.href=url;link.download=selected.name;link.click(); }} startContent={<Icon icon="lucide:download" />}>{t('personalFilesDownload')}</Button>
+        </>}
+        {url && selected.fields.length > 0 && <section className="grid min-w-0 gap-4 pt-3 [overflow-wrap:anywhere]" onChange={()=>setSaveError(undefined)}>
           <div className="space-y-1">
             <h3 className="font-semibold">{t('personalFilesFill')}</h3>
             <p className="text-sm text-default-600">{t('personalFilesCopyHint')}</p>
@@ -223,6 +261,7 @@ export const PersonalAgentFiles: React.FC<FileProps> = ({ clientId,initialFileId
             if (field.type === 'checkbox') return <Checkbox isDisabled={working} key={field.name} isSelected={values[field.name] === true} onValueChange={value => setValues(previous => ({ ...previous,[field.name]: value }))}>{field.name}</Checkbox>;
             return <p key={field.name} className="text-sm text-default-500">{field.name} · {t('personalFilesUnsupported')}</p>;
           })}
+          {saveError && <p role="alert" className="text-sm text-danger">{saveError}</p>}
           {selected.fields.some(field => field.type !== 'unsupported') && <Button color="secondary" className="min-h-11 justify-self-start rounded-lg"
             isLoading={busy} onPress={saveCopy}>{t('personalFilesSaveCopy')}</Button>}
         </section>}

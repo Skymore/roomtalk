@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'openmuse-zod';
 import { PersonalAgentGoalConflictError, RoomStore } from '../repositories/store';
 import { PersonalAgentGoal } from '../types';
 import { nextPersonalAgentGoalRunAt } from './personalAgentSchedule';
@@ -7,6 +8,8 @@ const text = (value: unknown, name: string, limit: number): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > limit) throw new RangeError(`Invalid ${name}`);
   return value.trim();
 };
+
+export const personalAgentGoalPrompt = (goal: PersonalAgentGoal) => goal.prompt.trim() || goal.title;
 
 /** The form and conversation tools share the same schedule and revision rules. */
 export const savePersonalAgentGoal = async (
@@ -45,6 +48,8 @@ export const savePersonalAgentGoal = async (
     if (typeof value !== 'string' || !/(Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) {
       throw new RangeError('Provide a one-time execution date with a timezone offset');
     }
+    // Date.parse can roll February 30 into March. Check the date in the supplied offset.
+    if (!z.iso.date().safeParse(value.slice(0, 10)).success) throw new RangeError('Invalid one-time execution date');
     runAt = new Date(value).toISOString();
   }
   const expected = body.expectedUpdatedAt;

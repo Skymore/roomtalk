@@ -15,6 +15,7 @@ import { AccountAIUsageInput, AccountAIUsageSettlement, AccountCreditGrantInput,
 import { POSTGRES_MIGRATIONS, POSTGRES_SCHEMA_SQL } from './postgresSchema';
 import { PersonalAgentGoalConflictError, PersonalAgentMemoryConflictError, PersonalGoogleAttachment, PersonalGoogleAttachmentRollback } from './store';
 import { nextPersonalAgentGoalRunAt } from '../services/personalAgentSchedule';
+import { personalAgentGoalPrompt } from '../services/personalAgentGoals';
 import { personalIdeaGoalTitle } from '../services/personalAgentIdeas';
 import { MediaObjectStorage } from '../services/mediaObjectStorage';
 import { getMediaThumbnailObjectKey } from '../services/mediaThumbnail';
@@ -2603,7 +2604,7 @@ export class PostgresStore implements DurableRoomStore {
         if (pending.rows[0]) return { goal, room: mapRoom(pending.rows[0]) };
       }
       const room = await this.insertPersonalAgentRoom(client, { ...input.room, name: goal.title, personalAgentThreadKind: 'task', personalAgentGoalId: goal.id });
-      await client.query(INSERT_MESSAGE_ROW_SQL, messageParams({ ...input.message, content: goal.prompt }, 0));
+      await client.query(INSERT_MESSAGE_ROW_SQL, messageParams({ ...input.message, content: personalAgentGoalPrompt(goal) }, 0));
       const updated = await client.query(
         `UPDATE personal_agent_goals SET last_run_at = $3, next_run_at = $4, last_run_room_id = $5,
           updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') WHERE id = $1 AND client_id = $2 RETURNING *`,

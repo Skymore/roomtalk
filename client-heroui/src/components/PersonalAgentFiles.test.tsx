@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PersonalAgentFiles } from './PersonalAgentFiles';
 
@@ -30,7 +30,7 @@ afterEach(() => {
 
 const pdf = {
   id: 'form', name: 'Private form.pdf', createdAt: '2026-12-28T10:00:00Z', pageCount: 1, byteSize: 1024,
-  fields: [{ name: 'City', type: 'text', value: 'My draft' }],
+  fields: [{ name: 'City', type: 'text' as const, value: 'My draft' }],
 };
 const taskFile = () => ({
   clientId: 'owner', initialFileId: 'form', detailOnly: true,
@@ -73,6 +73,107 @@ it('keeps the saved copy in the library without reopening a closed preview', asy
   expect(fileNames()).toEqual([copy.name, pdf.name]);
   expect(screen.queryByTitle(copy.name)).toBeNull();
   expect(api.readPersonalAgentFile).toHaveBeenCalledTimes(1);
+  expect(api.fillPersonalAgentFile).toHaveBeenCalledTimes(1);
+});
+
+const copy = { ...pdf, id: 'saved', parentId: pdf.id, name: 'Saved.pdf', fields: [] };
+async function failCopyPreview(from: 'library' | 'task' | 'mail') {
+  const props = { ...taskFile(), onFileOpen:vi.fn() };
+  if (from !== 'mail') api.readPersonalAgentFiles.mockResolvedValueOnce({ files: [pdf], total: 1 });
+  const view = render(from === 'mail'
+    ? <PersonalAgentFiles clientId="owner" detailOnly showError={props.showError} onFileOpen={props.onFileOpen}
+        initialFile={{...pdf,source:'Gmail'}}/>
+    : from === 'task' ? <PersonalAgentFiles {...props}/>
+    : <PersonalAgentFiles clientId="owner" showError={props.showError}/>);
+  if (from === 'library') fireEvent.click(await screen.findByTestId('personal-file-card'));
+  await screen.findByTitle(pdf.name);
+  api.fillPersonalAgentFile.mockResolvedValueOnce({ file: copy });
+  api.readPersonalAgentFile.mockRejectedValueOnce({status:503});
+  await act(async () => { fireEvent.click(screen.getByText('personalFilesSaveCopy')); });
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('alert').textContent).toBe('personalFilesSavedPreviewFailed');
+  expect(dialog.getByText(copy.name)).toBeTruthy();
+  expect(dialog.queryByText('personalFilesSaveCopy')).toBeNull();
+  expect(dialog.queryByText('personalFilesDownload')).toBeNull();
+  expect(screen.queryByTitle(pdf.name)).toBeNull();
+  expect(props.showError).not.toHaveBeenCalled();
+  return { props, view, retry:dialog.getByRole('button',{name:'retry'}) };
+}
+
+it.each(['library','task','mail'] as const)('retries only the confirmed PDF read from %s, even across another network failure', async from => {
+  const { props, retry } = await failCopyPreview(from);
+  await waitFor(() => expect(document.activeElement).toBe(retry));
+  api.readPersonalAgentFile.mockRejectedValueOnce(new TypeError('Offline'));
+  await act(async () => { fireEvent.click(retry); });
+  fireEvent.click(screen.getByRole('button',{name:'retry'}));
+  await screen.findByTitle(copy.name);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(api.readPersonalAgentFile.mock.calls).toEqual([pdf.id,copy.id,copy.id,copy.id].map(id=>['owner',id]));
+  expect(api.fillPersonalAgentFile).toHaveBeenCalledTimes(1);
+  expect(props.showError).not.toHaveBeenCalled();
+  if (from === 'mail') expect(props.onFileOpen).toHaveBeenLastCalledWith(copy);
+  fireEvent.click(screen.getByText('close'));
+  if (from === 'library') expect(fileNames()).toEqual([copy.name,pdf.name]);
+});
+
+it('keeps an editable original and an inline error when writing the copy failed', async () => {
+  const props = taskFile();
+  api.readPersonalAgentFiles.mockResolvedValueOnce({ files: [pdf], total: 1 });
+  api.fillPersonalAgentFile.mockRejectedValueOnce({status:503}).mockResolvedValueOnce({file:copy});
+  render(<PersonalAgentFiles {...props}/>);
+  fireEvent.change(await screen.findByDisplayValue('My draft'), {target:{value:'Kyoto'}});
+  await act(async () => { fireEvent.click(screen.getByText('personalFilesSaveCopy')); });
+  expect(screen.getByRole('alert').textContent).toBe('personalFilesSaveCopyFailed');
+  expect(screen.getByTitle(pdf.name)).toBeTruthy();
+  fireEvent.change(screen.getByDisplayValue('Kyoto'), {target:{value:'Tokyo'}});
+  fireEvent.click(screen.getByText('personalFilesSaveCopy'));
+  await screen.findByTitle(copy.name);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(api.fillPersonalAgentFile.mock.calls).toEqual(['Kyoto','Tokyo'].map(City=>['owner',pdf.id,{City}]));
+  expect(props.showError).not.toHaveBeenCalled();
+});
+
+it('can close a failed preview and open the imported file without uploading it again', async () => {
+  api.importPersonalAgentFile.mockResolvedValueOnce({file:pdf});
+  api.readPersonalAgentFile.mockRejectedValueOnce(new TypeError('Offline'));
+  render(<PersonalAgentFiles clientId="owner" showError={vi.fn()}/>);
+  importPdf();
+  await screen.findByText('personalFilesSavedPreviewFailed');
+  fireEvent.click(screen.getByText('close'));
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByTestId('personal-file-card'));
+  await screen.findByTitle(pdf.name);
+  expect(screen.queryByText('personalFilesSavedPreviewFailed')).toBeNull();
+  expect(api.importPersonalAgentFile).toHaveBeenCalledTimes(1);
+});
+
+it.each(['close','file','account'])('ignores a delayed retry after the preview changes (%s)', async change => {
+  const {props,view,retry} = await failCopyPreview('task');
+  let finish!: (value:Blob)=>void;
+  api.readPersonalAgentFile.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+  fireEvent.click(retry);
+  if (change === 'close') fireEvent.click(screen.getByText('close'));
+  else {
+    view.rerender(change==='account'
+      ? <PersonalAgentFiles {...props} clientId="other"/>
+      : <PersonalAgentFiles {...props} initialFileId="next"/>);
+    await screen.findByTitle(change==='account'?'form.pdf':'next.pdf');
+  }
+  await act(async () => finish(new Blob()));
+  await waitFor(()=>expect(screen.queryByText(copy.name)).toBeNull());
+  expect(screen.queryByTitle(copy.name)).toBeNull();
+  expect(props.onFileOpen).not.toHaveBeenCalledWith(copy);
+  if (change === 'close') expect(props.onFileClose).toHaveBeenCalledTimes(1);
+  else expect(screen.getByTitle(change==='account'?'form.pdf':'next.pdf')).toBeTruthy();
+});
+
+it('withdraws a saved copy on lost task access during retry', async () => {
+  const {props,retry} = await failCopyPreview('task');
+  api.readPersonalAgentFile.mockRejectedValueOnce({status:403});
+  await act(async () => { fireEvent.click(retry); });
+  expect(props.onUnavailable).toHaveBeenCalledTimes(1);
+  await waitFor(()=>expect(screen.queryByText(copy.name)).toBeNull());
+  expect(screen.queryByText('retry')).toBeNull();
   expect(api.fillPersonalAgentFile).toHaveBeenCalledTimes(1);
 });
 

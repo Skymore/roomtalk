@@ -5,6 +5,7 @@ import { AIModelOption, CodeAgentMode, PersonalAgentGoal, Room, Message, Persona
 import { CodeAgentSessionService } from './codeAgentSessionService';
 import { CodexRunSettings, normalizeCodexRunSettings } from './codexRunSettings';
 import { createRoomRecord, createUserMessage } from './messageDomain';
+import { personalAgentGoalPrompt } from './personalAgentGoals';
 import { nextPersonalAgentGoalRunAt } from './personalAgentSchedule';
 
 export interface PersonalAgentSchedulerOptions {
@@ -108,7 +109,7 @@ export class PersonalAgentScheduler {
 
   private async queueGoal(goal: PersonalAgentGoal, expectedNextRunAt?: string): Promise<{ room: Room } | null> {
     if (!this.store.startPersonalAgentGoalRun) throw new Error('Durable personal agent scheduling is unavailable');
-    const {room,message} = await this.prepareTask(goal.clientId,goal.title,goal.prompt,goal.id);
+    const {room,message} = await this.prepareTask(goal.clientId,goal.title,personalAgentGoalPrompt(goal),goal.id);
     const result = await this.store.startPersonalAgentGoalRun({
       clientId: goal.clientId, goalId: goal.id, room, message,
       nextRunAt: nextPersonalAgentGoalRunAt(goal, new Date(message.timestamp)),

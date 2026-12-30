@@ -106,9 +106,13 @@ describe('personal agent PostgreSQL persistence', { skip: !databaseUrl }, () => 
     const room = { ...main, id: randomUUID(), name: 'Old name', personalAgentThreadKind: 'task' as const };
     const message = { id: randomUUID(), clientId: owner, roomId: room.id, content: goal.prompt, timestamp: now,
       messageType: 'text' as const, codeAgentQueuedInput: { state: 'queued' as const, queuedAt: now, updatedAt: now, selectedModel: model } };
+    // The owner renamed the goal and cleared its description after the scheduler read it.
+    const edited = await store.savePersonalAgentGoal({ ...saved, title: 'Updated report', prompt: '' }, saved.updatedAt);
     const admission = await store.startPersonalAgentGoalRun({ clientId: owner, goalId: saved.id, room, message, expectedNextRunAt: runAt });
     assert.ok(admission); assert.equal(admission.goal.nextRunAt, undefined);
-    assert.equal(admission.room.name, goal.title);
+    assert.equal(admission.room.name, edited.title);
+    assert.equal(admission.goal.prompt, '');
+    assert.deepEqual((await store.readMessagesByRoom(room.id)).map(item => item.content), [edited.title]);
     const restarted = new PostgresStore(pool, logger as any);
     assert.equal((await restarted.readPersonalAgentGoals(owner)).find(item => item.id === goal.id)!.runAt, runAt);
     const secondRoom = { ...room, id: randomUUID() };
