@@ -252,11 +252,16 @@ describe('personal computer',()=>{
     };
     const failure=(status:number,message='Unavailable')=>Object.assign(new Error(message),{status});
 
-    it.each(['Run','Start','Stop'])('keeps keyboard focus in the panel while %s waits and after a 503',async action=>{
+    it.each(['Run','Start','Stop','SaveFile','CreateFolder'])('keeps keyboard focus in the panel while %s waits and after a 503',async action=>{
       if(action==='Start')api.readComputer.mockResolvedValue({...running,status:'stopped'});
       const view=sheet();
       render(view);
-      select('Terminal');
+      if(action==='SaveFile' || action==='CreateFolder'){
+        select('Files');
+        await screen.findByText('personalComputerFilesEmpty');
+        fireEvent.click(button(action==='SaveFile'?'personalComputerNewFile':'personalComputerNewFolder'));
+        change(action==='SaveFile'?'personalComputerFileContents':'personalComputerFolderName','Draft');
+      }else select('Terminal');
       const submit=await screen.findByRole('button',{name:'personalComputer'+action});
       if(action==='Run')change('personalComputerCommand','pwd');
       const panel=screen.getByRole('tabpanel');
@@ -272,6 +277,7 @@ describe('personal computer',()=>{
       expect(panel.matches(':focus')).toBe(true);
       expect(submit).toHaveProperty('disabled',false);
       if(action==='Run')expect(screen.getByLabelText('personalComputerCommand')).toHaveProperty('value','pwd');
+      if(action==='SaveFile')expect(screen.getByLabelText('personalComputerFileContents')).toHaveProperty('value','Draft');
       fireEvent.keyDown(panel,{key:'Escape',code:'Escape'});
       expect(view.props.onClose).toHaveBeenCalledOnce();
       expect(api.changeComputer).toHaveBeenCalledOnce();
@@ -771,6 +777,32 @@ describe('personal computer',()=>{
       expect(screen.queryByText('personalComputerChoosePdf')).toBeNull();
       expect(screen.queryByText('/workspace/Rail.pdf')).toBeNull();
       expect(api.changeComputer.mock.calls).toEqual([['owner','stop',{history:'none'}]]);
+    });
+
+    it('locks the folder name while creating it and clears it only after a successful retry',async()=>{
+      await openFiles();
+      const label='personalComputerFolderName';
+      fireEvent.click(button('personalComputerNewFolder'));
+      const input=screen.getByLabelText(label);
+      change(label,'first');
+      let reject!:(error:Error)=>void;
+      api.changeComputer.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+      fireEvent.click(button('personalComputerCreateFolder'));
+      expect(input).toHaveProperty('readOnly',true);
+      input.focus();
+      await act(async()=>reject(failure(503)));
+      expect(document.activeElement).toBe(input);
+      expect(input).toHaveProperty('value','first');
+      expect(input).toHaveProperty('readOnly',false);
+      change(label,'next');
+      await act(async()=>{fireEvent.click(button('personalComputerCreateFolder'));});
+      expect(screen.queryByLabelText(label)).toBeNull();
+      fireEvent.click(button('personalComputerNewFolder'));
+      expect(screen.getByLabelText(label)).toHaveProperty('value','');
+      expect(api.changeComputer.mock.calls).toEqual([
+        ['owner','mkdir',{path:'/workspace/first'}],
+        ['owner','mkdir',{path:'/workspace/next'}],
+      ]);
     });
 
     it('saves after returning from Terminal despite a slow directory and keeps newer edits',async()=>{

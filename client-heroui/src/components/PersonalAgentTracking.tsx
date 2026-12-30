@@ -27,6 +27,7 @@ import React from 'react';
 import {Button,Input,Modal,ModalContent,ModalHeader,ModalBody} from '@heroui/react';
 import {Check,ChevronRight,CircleStop,Globe,Pause,Plus} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
+import {visibleFieldLabel} from '../utils/accessibility';
 import {useInertOnExit} from '../hooks/useInertOnExit';
 import {readPersonalAgentWatches,createPersonalAgentWatch,controlPersonalAgentWatch,type PersonalAgentWatch} from '../utils/personalAgent';
 import {PersonalSourceLink} from './PersonalInlineTools';
@@ -89,6 +90,7 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
   const [showAll,setShowAll]=React.useState(false);
   const [createError,setCreateError]=React.useState('');
   const [controlError,setControlError]=React.useState<{id:string;message:string}>();
+  const fieldId=React.useId();
   const createHint=React.useRef<HTMLParagraphElement>(null);
   const watchStatus=React.useRef<HTMLParagraphElement>(null);
   const [title,setTitle]=React.useState(''),[url,setUrl]=React.useState(''),[condition,setCondition]=React.useState<PersonalAgentWatch['condition']>('change');
@@ -176,11 +178,11 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
     {showAll && watches.length<total && <Button size="sm" isLoading={loading} onPress={()=>void refresh(true)}>{t('loadMore')}</Button>}
     <Modal ref={createDialog} isOpen={creating} onClose={()=>setCreating(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t('personalWatchCreateTitle')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();void create();}}>
       <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
-        <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceTitle')} value={title} onValueChange={setTitle} maxLength={160}/>
-        <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceURL')} value={url} onValueChange={setUrl} maxLength={4096} autoCapitalize="none" autoCorrect="off" placeholder="https://example.com/product"/>
+        <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-title',t('personalWatchSourceTitle'))} value={title} onValueChange={setTitle} maxLength={160}/>
+        <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-url',t('personalWatchSourceURL'))} value={url} onValueChange={setUrl} maxLength={4096} autoCapitalize="none" autoCorrect="off" placeholder="https://example.com/product"/>
         <fieldset className="min-w-0"><legend className="mb-2 text-sm">{t('personalWatchNotifyWhen')}</legend><div className="flex flex-wrap gap-2">{(['change','contains','price_below'] as const).map(item=><Button key={item} isDisabled={saving} size="sm" variant="flat" color={condition===item?'secondary':'default'} aria-pressed={condition===item} startContent={condition===item && <Check size={16} aria-hidden="true"/>} onPress={()=>setCondition(item)}>{t(item==='change'?'personalWatchSourceChange':item==='contains'?'personalWatchSourceContains':'personalWatchSourcePrice')}</Button>)}</div></fieldset>
-        {condition!=='change' && <Input variant="bordered" labelPlacement="outside" label={t(condition==='contains'?'personalWatchSourceText':'personalWatchSourcePriceValue')} value={value} onValueChange={setValue}/>}
-        <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceInterval')} value={interval} onValueChange={setInterval} inputMode="numeric"/>
+        {condition!=='change' && <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-value',t(condition==='contains'?'personalWatchSourceText':'personalWatchSourcePriceValue'))} value={value} onValueChange={setValue}/>}
+        <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-interval',t('personalWatchSourceInterval'))} value={interval} onValueChange={setInterval} inputMode="numeric"/>
       </fieldset>
       <p ref={createHint} tabIndex={-1} className="text-xs text-default-600">{t('personalWatchSourceHint')}</p>
       {createError && <p role="alert" className="text-sm text-danger">{createError}</p>}

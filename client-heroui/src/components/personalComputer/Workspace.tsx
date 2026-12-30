@@ -2,6 +2,7 @@ import React from 'react';
 import {Button,Input,Spinner,Textarea} from '@heroui/react';
 import {ChevronDown,FilePlus2,FileText,Folder,FolderPlus,RefreshCw} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
+import {visibleFieldLabel} from '../../utils/accessibility';
 import {readComputer,changeComputer,type ComputerSnapshot,type ComputerCommand,type ComputerDirectory} from '../../utils/personalComputer';
 import type {PersonalAgentFile} from '../../utils/personalAgent';
 import {ComputerDocuments,computerDocumentPath} from './Documents';
@@ -34,6 +35,7 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
   const [executing,setExecuting]=React.useState(false);
   const [historyRequest,setHistoryRequest]=React.useState<'loading'|'failed'>();
   const historyId=React.useId();
+  const fieldId=React.useId();
   const showHistory=snapshot?.history==='full';
   const history:History=tab!=='Terminal'?'none':showHistory?'full':'recent';
   const [editingCommand,setEditingCommand]=React.useState(false);
@@ -174,9 +176,11 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
       {tab==='Terminal' && (snapshot.history!=='none' || editingCommand || command.length>0) && <div className="space-y-4">
         {editing &&
         <div className="flex flex-col gap-3">
-          <Input variant="bordered" labelPlacement="outside" label={t('personalComputerCwd')} value={cwd} onValueChange={value=>{editDraft();setCwd(value);}}
+          <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-cwd',t('personalComputerCwd'))} value={cwd} onValueChange={value=>{editDraft();setCwd(value);}}
             isInvalid={commandError?.cwd} errorMessage={commandError?.cwd?t('personalComputerCwdInvalid'):undefined} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off"/>
-          <Textarea variant="bordered" labelPlacement="outside" label={t('personalComputerCommand')} placeholder={t('personalComputerCommandExample')} value={command} onValueChange={value=>{editDraft();setCommand(value);}} maxLength={16000} minRows={3} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off" spellCheck="false"/>
+          {/* A self-referencing textarea can include its initial text in the accessible name. */}
+          <Textarea variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-command',t('personalComputerCommand'))} placeholder={t('personalComputerCommandExample')} value={command} onValueChange={value=>{editDraft();setCommand(value);}}
+            maxLength={16000} minRows={3} classNames={{input:'font-mono'}} autoCapitalize="none" autoCorrect="off" spellCheck="false"/>
           {commandError && !commandError.cwd && <p role="alert" className="text-sm text-danger">{commandError.message}</p>}
           {/[‘’“”]/.test(command) && <Button size="sm" onPress={()=>{editDraft();setCommand(text=>text.replace(/[‘’]/g,"'").replace(/[“”]/g,'"'));}}>{t('personalComputerStraightQuotes')}</Button>}
           <div className="flex flex-wrap items-center gap-3">
@@ -209,6 +213,7 @@ export function LinuxWorkspace({clientId,tab,onSnapshot,documents}:{clientId:str
 function ComputerFiles({clientId,running,documents,onDenied}:{clientId:string;running:boolean;documents?:DocumentList;onDenied:DocumentList['onDenied']}){
   const {t}=useTranslation();const [path,setPath]=useComputerDraft('path');
   const [editor,setEditor]=useComputerDraft('editor');
+  const fieldId=React.useId();
   const [directory,setDirectory]=React.useState<ComputerDirectory>();
   const active=Boolean(documents);
   const browsing=active && running && !editor;
@@ -271,14 +276,25 @@ function ComputerFiles({clientId,running,documents,onDenied}:{clientId:string;ru
   if(importing && browsing)return <ComputerDocuments {...documents} copy={{
     path,busy,error:copyError,onCancel:()=>setImporting(false),onConfirm:file=>void importDocument(file),
   }}/>;
+  const feedback=<>
+    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+    {notice && !dirty && <p role="status" className="text-sm text-default-600">{notice}</p>}
+  </>;
   return <>
   <section className="flex flex-col gap-3" data-testid="personal-computer-files">
-    {error && <p role="alert" className="text-sm text-danger">{error}</p>}{notice && !dirty && <p role="status" className="text-sm text-default-600">{notice}</p>}{!running && <p className="text-sm text-default-500">{t('personalComputerStartFiles')}</p>}
+    {!running && <p className="text-sm text-default-500">{t('personalComputerStartFiles')}</p>}
     {editor?<>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalComputerFilePath')} value={editor.path} onValueChange={path=>setEditor({...editor,path})} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none"/>
-      <Textarea variant="bordered" labelPlacement="outside" label={t('personalComputerFileContents')} value={editor.text} onValueChange={text=>setEditor({...editor,text})} minRows={10} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none" spellCheck="false"/>
-      <div className="flex flex-wrap gap-2"><Button color="secondary" isLoading={busy} isDisabled={!running || !editor.path.trim()} onPress={()=>void save()}>{t('personalComputerSaveFile')}</Button><Button isDisabled={busy} onPress={()=>{setEditor(undefined);setNotice('');}}>{t(dirty?'personalComputerDiscard':'personalComputerBackFiles')}</Button></div>
+      <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-path',t('personalComputerFilePath'))} value={editor.path} onValueChange={path=>setEditor({...editor,path})} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none"/>
+      <Textarea variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-contents',t('personalComputerFileContents'))} value={editor.text} onValueChange={text=>setEditor({...editor,text})}
+        minRows={10} classNames={{input:'font-mono'}} autoCorrect="off" autoCapitalize="none" spellCheck="false"/>
+      {feedback}
+      <div className="flex flex-wrap gap-2">
+        <Button color="secondary" isLoading={busy} isDisabled={!running || !editor.path.trim()}
+          onPress={event=>{focusPanelBeforeLoading(event.target);void save();}}>{t('personalComputerSaveFile')}</Button>
+        <Button isDisabled={busy} onPress={()=>{setEditor(undefined);setNotice('');}}>{t(dirty?'personalComputerDiscard':'personalComputerBackFiles')}</Button>
+      </div>
     </>:<>
+      {feedback}
       <div className="flex flex-wrap items-center gap-x-2">
         <div className="flex min-w-0 flex-1 basis-40 items-center gap-1">
           <p className="min-w-0 break-all font-mono text-xs text-default-600">{path}</p>
@@ -301,7 +317,15 @@ function ComputerFiles({clientId,running,documents,onDenied}:{clientId:string;ru
             onPress={()=>{setCopyError(undefined);setImporting(true);}}>{t('personalComputerCopyDocument')}</Button>
         </div>
       </div>
-      {folder!==undefined && <section className={panel}><Input variant="bordered" labelPlacement="outside" label={t('personalComputerFolderName')} value={folder} onValueChange={setFolder} autoCapitalize="none" autoCorrect="off"/><div className="flex flex-wrap gap-2"><Button color="secondary" isDisabled={!running || loading || !folder.trim()} isLoading={busy} onPress={()=>void mkdir()}>{t('personalComputerCreateFolder')}</Button><Button isDisabled={busy} onPress={()=>setFolder(undefined)}>{t('cancel')}</Button></div></section>}
+      {folder!==undefined && <section className={panel}>
+        <Input variant="bordered" labelPlacement="outside" {...visibleFieldLabel(fieldId+'-folder',t('personalComputerFolderName'))}
+          isReadOnly={busy} value={folder} onValueChange={setFolder} autoCapitalize="none" autoCorrect="off"/>
+        <div className="flex flex-wrap gap-2">
+          <Button color="secondary" isDisabled={!running || loading || !folder.trim()} isLoading={busy}
+            onPress={event=>{focusPanelBeforeLoading(event.target);void mkdir();}}>{t('personalComputerCreateFolder')}</Button>
+          <Button isDisabled={busy} onPress={()=>setFolder(undefined)}>{t('cancel')}</Button>
+        </div>
+      </section>}
       {running && directory?.path===path && directory.entries.map(entry=><button key={entry.path} type="button" disabled={busy || loading} className="flex w-full items-center gap-3 border-b border-default-200 py-3 text-left" onClick={()=>{
         if(entry.type==='directory'){setNotice('');setPath(entry.path);}else if(/\.pdf$/i.test(entry.name))void openPdf(entry.path);else void read(entry.path);
       }}>{entry.type==='directory'?<Folder size={16} className="shrink-0"/>:<FileText size={16} className="shrink-0"/>}<span className="min-w-0 flex-1 break-all text-sm">{entry.name}</span><span className="text-xs text-default-500">{entry.type==='directory'?t('personalComputerFolder'):entry.type==='symlink'?t('personalComputerSymlink'):`${Math.max(1,Math.ceil(entry.size/1024))} KB`}</span></button>)}

@@ -1346,22 +1346,30 @@ export class PostgresStore implements DurableRoomStore {
           AND EXISTS (SELECT 1 FROM code_agent_room_leases lease WHERE lease.room_id=room.id AND lease.turn_id=$3 AND lease.expires_at>clock_timestamp()) FOR SHARE`,[claim.roomId,watch.clientId,claim.turnId]);
         if(!active.rows[0])throw new RangeError('This agent turn ended before the watch was saved');
       }
-      // The deferred room FK lets the unique watch admit its private room once.
-      const inserted = await client.query(`INSERT INTO personal_agent_watches(id,client_id,room_id,title,url,condition,value,interval_minutes,next_check_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(client_id,url,condition,value) DO NOTHING RETURNING *`,
+      // Return the conflicting row under the same lock, without changing its settings or version.
+      const saved = await client.query(`INSERT INTO personal_agent_watches(id,client_id,room_id,title,url,condition,value,interval_minutes,next_check_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        ON CONFLICT (client_id,url,condition,value) WHERE status<>'stopped'
+        DO UPDATE SET title=personal_agent_watches.title RETURNING *`,
         [watch.id,watch.clientId,watch.roomId,watch.title,watch.url,watch.condition,watch.value,watch.intervalMinutes,watch.nextCheckAt]);
-      if (inserted.rows[0]) { await this.insertPersonalAgentRoom(client, room); return this.mapPersonalWatch(inserted.rows[0]); }
-      const existing = await client.query('SELECT * FROM personal_agent_watches WHERE client_id=$1 AND url=$2 AND condition=$3 AND value=$4', [watch.clientId,watch.url,watch.condition,watch.value]);
-      return this.mapPersonalWatch(existing.rows[0]);
+      // Only the newly admitted watch needs a room. The room FK is deferred until commit.
+      if (saved.rows[0].id === watch.id) await this.insertPersonalAgentRoom(client, room);
+      return this.mapPersonalWatch(saved.rows[0]);
     });
   }
   async readPersonalAgentWatches(clientId: string, options: { id?: string; roomId?:string; limit?: number; offset?: number } = {}) {
-    const where='client_id=$1 AND ($2::text IS NULL OR id=$2) AND ($3::text IS NULL OR room_id=$3)', params=[clientId,options.id ?? null,options.roomId ?? null];
-    const [rows,count] = await Promise.all([
-      this.pool.query(`SELECT * FROM personal_agent_watches WHERE ${where} ORDER BY created_at DESC,id LIMIT $4 OFFSET $5`, [...params,options.limit ?? 50,options.offset ?? 0]),
-      this.pool.query(`SELECT count(*) AS total FROM personal_agent_watches WHERE ${where}`,params),
-    ]);
-    return { watches: rows.rows.map(row => this.mapPersonalWatch(row)), total: Number(count.rows[0].total) };
+    // Count and page the same snapshot. Fetch stored page text only for the selected IDs.
+    const result = await this.pool.query(`WITH matched AS (
+        SELECT id, created_at FROM personal_agent_watches
+        WHERE client_id=$1 AND ($2::text IS NULL OR id=$2) AND ($3::text IS NULL OR room_id=$3)
+      )
+      SELECT totals.total, watch.* FROM (SELECT count(*) AS total FROM matched) totals
+      LEFT JOIN (SELECT * FROM matched ORDER BY created_at DESC, id LIMIT $4 OFFSET $5) page ON TRUE
+      LEFT JOIN LATERAL (SELECT * FROM personal_agent_watches WHERE id=page.id LIMIT 1) watch ON TRUE
+      ORDER BY page.created_at DESC, page.id`,
+      [clientId, options.id ?? null, options.roomId ?? null, options.limit ?? 50, options.offset ?? 0]);
+    const watches = result.rows.filter(row => row.id != null).map(row => this.mapPersonalWatch(row));
+    return { watches, total: Number(result.rows[0].total) };
   }
   async readDuePersonalAgentWatches(limit: number) {
     const rows=await this.pool.query(`SELECT watch.* FROM personal_agent_watches watch WHERE status='active' AND next_check_at <= clock_timestamp()

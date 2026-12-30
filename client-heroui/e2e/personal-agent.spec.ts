@@ -196,8 +196,20 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     const readWatch = async () => (await (await request.get(`${serverURL}/api/personal-agent/watches`, { headers })).json()).watches[0];
     await page.getByRole('button', { name: 'Goals', exact: true }).click();
     await page.getByRole('button', { name: 'Track', exact: true }).click();
-    await page.getByLabel('What are you watching?', { exact: true }).fill('Stock availability');
-    await page.getByLabel('Public page URL', { exact: true }).fill(`http://127.0.0.1:${address.port}/`);
+    const tracking = page.getByRole('dialog');
+    const title = tracking.getByRole('textbox', { name: 'What are you watching?', exact: true });
+    // Chromium can repeat the label when aria-labelledby also references the field itself.
+    await expect(title).toHaveAttribute('aria-labelledby', /^\S+$/);
+    await tracking.getByText('What are you watching?', { exact: true }).click();
+    await expect(title).toBeFocused();
+    await title.fill('Stock availability');
+    await tracking.getByRole('textbox', { name: 'Public page URL', exact: true }).fill(`http://127.0.0.1:${address.port}/`);
+    await expect(tracking.getByRole('textbox', { name: 'Check every (minutes)', exact: true })).toHaveValue('15');
+    await tracking.getByRole('button', { name: 'Text appears', exact: true }).click();
+    await expect(tracking.getByRole('textbox', { name: 'Text to look for', exact: true })).toBeVisible();
+    await tracking.getByRole('button', { name: 'Price drops below', exact: true }).click();
+    await expect(tracking.getByRole('textbox', { name: 'Target price (USD)', exact: true })).toBeVisible();
+    await tracking.getByRole('button', { name: 'Page changes', exact: true }).click();
     await page.getByRole('button', { name: 'Start tracking', exact: true }).click();
     await expect(page.getByTestId('personal-watch-card')).toBeVisible();
     await expect.poll(async () => (await readWatch())?.checks || 0, { timeout: 30000 }).toBe(1);
@@ -213,7 +225,6 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     const update = page.getByTestId('personal-update-card');
     await expect(update).toContainText('Available for $90');
     await update.getByRole('button', { name: 'View task', exact: true }).press('Enter');
-    const tracking = page.getByRole('dialog');
     await expect(tracking.getByText('Tracking', { exact: true })).toBeVisible();
     await expect(tracking.getByText('Page text changes', { exact: true })).toBeVisible();
     await expect(tracking.getByRole('link')).toHaveAttribute('href', `http://127.0.0.1:${address.port}/`);
@@ -1835,6 +1846,56 @@ test('uses the personal computer source tabs and preserves unsent work on mobile
   await expect(sheet.getByRole('tab',{name:'Browser',exact:true})).toBeVisible();
 });
 
+
+test('names terminal and file fields once and keeps failed saves visible on mobile',async({page})=>{
+  await page.setViewportSize({width:320,height:568});
+  const writes:string[]=[];
+  await page.route(url=>url.pathname==='/api/personal-agent/computer',route=>{
+    const request=route.request();
+    if(request.method()!=='GET'){
+      writes.push(request.postDataJSON().operation);
+      return route.fulfill({status:503,json:{error:'Computer unavailable'}});
+    }
+    const operation=new URL(request.url()).searchParams.get('operation');
+    if(operation==='list')return route.fulfill({json:{path:'/workspace',entries:[{name:'plan.txt',path:'/workspace/plan.txt',type:'file',size:6}]}});
+    if(operation==='read')return route.fulfill({json:{path:'/workspace/plan.txt',text:'Plan A'}});
+    return route.fulfill({json:{enabled:true,status:'running',provider:'docker',network:'disabled',workspacePath:'/workspace',commands:[]}});
+  });
+  await signInToPersonalAgent(page);
+  await page.getByRole('button',{name:'Agent computer',exact:true}).click();
+  const sheet=page.getByRole('dialog');
+  const field=(name:string)=>sheet.getByRole('textbox',{name,exact:true});
+  await sheet.getByRole('tab',{name:'Terminal',exact:true}).click();
+  await expect(field('Working directory')).toHaveValue('/workspace');
+  await expect(field('Working directory')).toHaveAttribute('aria-labelledby',/^\S+$/);
+  await field('Command').fill('Synthetic draft');
+  await sheet.getByRole('button',{name:'Run command',exact:true}).press('Enter');
+  await expect(sheet.getByRole('alert')).toHaveText('Computer unavailable');
+  await expect(field('Command')).toHaveValue('Synthetic draft');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole('button',{name:'Agent computer',exact:true}).click();
+  await sheet.getByRole('tab',{name:'Terminal',exact:true}).click();
+  await expect(field('Command')).toHaveValue('Synthetic draft');
+  await sheet.getByRole('tab',{name:'Files',exact:true}).click();
+  await sheet.getByRole('button',{name:'New folder',exact:true}).click();
+  await sheet.getByText('Folder name',{exact:true}).click();
+  await expect(field('Folder name')).toBeFocused();
+  await sheet.getByRole('button',{name:'Cancel',exact:true}).click();
+  await sheet.getByRole('button',{name:/plan\.txt/}).click();
+  await expect(field('File path')).toHaveValue('/workspace/plan.txt');
+  await expect(field('File contents')).toHaveValue('Plan A');
+  await field('File contents').fill('Unsaved text');
+  await page.keyboard.press('Tab');
+  await expect(sheet.getByRole('button',{name:'Save file',exact:true})).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(sheet.getByRole('alert')).toHaveText('Computer unavailable');
+  await expect(sheet.getByRole('alert')).toBeInViewport();
+  await expect(field('File contents')).toHaveValue('Unsaved text');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  expect(writes).toEqual(['run','write']);
+});
 
 test('controls the real personal desktop, terminal and persisted files through the source UI',async({page,context})=>{
   test.skip(process.env.ROOMTALK_COMPUTER_REAL_E2E!=='true','Explicit real desktop acceptance only');

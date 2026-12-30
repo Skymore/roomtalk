@@ -66,13 +66,50 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
 
   it('deduplicates concurrent creation without orphan rooms and keeps watches private', async () => {
     const body = { title: 'One page', url: `https://example.org/${randomUUID()}`, condition: 'contains', value: 'Available' };
+    const before = (await store.readPersonalAgentRooms(owner)).length;
     const saved = await Promise.all([tracking.create(owner, body), tracking.create(owner, body)]);
-    assert.equal(saved[0].watch.id, saved[1].watch.id);
+    assert.deepEqual(saved[0].watch, saved[1].watch);
+    const duplicate = { ...body, title: 'Another title', intervalMinutes: 30 };
+    assert.deepEqual(await tracking.create(owner, duplicate), saved[0]);
+    await finish(await fresh(saved[0].watch.id), 'Sold out');
+    const paused = await tracking.control(owner, saved[0].watch.id, { action: 'pause' });
+    assert.equal(paused.watch.lastExcerpt, 'Sold out');
+    assert.deepEqual(await tracking.create(owner, duplicate), paused);
+    assert.equal((await store.readPersonalAgentRooms(owner)).length, before + 1);
     const rooms = (await store.readPersonalAgentRooms(owner)).filter(room => room.name === body.title);
     assert.equal(rooms.length, 1); assert.equal(rooms[0].personalAgentThreadKind, 'watch');
     assert.equal(rooms[0].codeAgentMode, 'fullAccess'); assert.equal(rooms[0].codeAgentAccess, 'owner');
     assert.equal((await tracking.list(other)).total, 0);
     await assert.rejects(tracking.control(other, saved[0].watch.id, { action: 'pause', expectedUpdatedAt: saved[0].watch.updatedAt }), /not found/);
+  });
+
+  it('reads watch pages and totals from one snapshot even when another device adds a watch', async () => {
+    const add = (title: string) => tracking.create(other, { title, url: `https://example.org/${randomUUID()}` });
+    const first = await add('First'), second = await add('Second');
+    await pool.query("UPDATE personal_agent_watches SET created_at=now()-interval '1 day' WHERE client_id=$1", [other]);
+    // Commit after the first statement, before any second statement may see a different total.
+    let inserted: Promise<unknown> | undefined;
+    const reader = new PostgresStore({
+      connect: () => pool.connect(),
+      async query<T>(sql: string, params?: unknown[]) {
+        if (inserted) await inserted;
+        const result = pool.query<T>(sql, params);
+        inserted ??= result.then(() => add('Third'));
+        await inserted;
+        return result;
+      },
+    }, logger as any);
+    const page = await reader.readPersonalAgentWatches(other);
+    assert.equal(page.total, 2);
+    assert.deepEqual(page.watches.map(item => item.id), [first.watch.id, second.watch.id].sort());
+    const tail = await store.readPersonalAgentWatches(other, { offset: 2, limit: 1 });
+    assert.deepEqual(tail, { watches: [page.watches[1]], total: 3 });
+    assert.deepEqual(await store.readPersonalAgentWatches(other, { offset: 3 }), { watches: [], total: 3 });
+    const { id, roomId } = page.watches[0];
+    assert.deepEqual(await store.readPersonalAgentWatches(other, { roomId }), { watches: [page.watches[0]], total: 1 });
+    assert.deepEqual(await store.readPersonalAgentWatches(other, { id, offset: 1 }), { watches: [], total: 1 });
+    assert.deepEqual(await store.readPersonalAgentWatches(other, { id, roomId: randomUUID() }), { watches: [], total: 0 });
+    assert.deepEqual(await store.readPersonalAgentWatches(owner, { id, roomId }), { watches: [], total: 0 });
   });
 
   it('exposes a source monitor task in Activity and controls it without queuing model work',async()=>{
