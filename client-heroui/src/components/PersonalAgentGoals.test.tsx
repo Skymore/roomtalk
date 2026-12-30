@@ -4,7 +4,7 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {PersonalAgentGoals} from './PersonalAgentGoals';
 import type {PersonalAgentGoal} from '../utils/personalAgent';
 
-const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn(),runPersonalAgentGoal:vi.fn()}));
+const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn(),runPersonalAgentGoal:vi.fn(),createPersonalAgentGoal:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
 vi.mock('react-i18next',()=>({useTranslation:()=>({
   i18n:{language:'en-US'},
@@ -97,6 +97,93 @@ it('hides placeholder times for manual goals and gives completion priority over 
   view.rerender(page({...goal,schedule:'daily',completedAt:'2026-12-29T00:00:00Z'}));
   expect(dialog.textContent).toContain('personalAgentGoalCompleted');
   expect(dialog.textContent).not.toMatch(/personalAgentPaused|personalAgentNextRun/);
+});
+
+const editSchedule=(item:PersonalAgentGoal)=>{
+  const view=render(page(item));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  fireEvent.click(button('personalGoalEditSchedule'));
+  return view;
+};
+const change=(name:string,value:string)=>fireEvent.change(screen.getByLabelText(name),{target:{value}});
+
+it('creates a weekly goal with the chosen day and time and never runs it on submit',async()=>{
+  render(page(goal));
+  fireEvent.click(screen.getAllByRole('button',{name:'personalGoalCreateCategory'})[0]);
+  fireEvent.change(screen.getByRole('textbox',{name:'personalGoalYourGoal'}),{target:{value:'  My plan  '}});
+  expect((screen.getByLabelText('personalAgentSchedule') as HTMLSelectElement).value).toBe('manual');
+  change('personalAgentSchedule','weekly');
+  change('personalAgentWeekday','0');
+  change('personalAgentScheduleTime','12:40');
+  change('personalAgentTimezone','Europe/Berlin');
+  api.createPersonalAgentGoal.mockResolvedValue({goal});
+  await act(async()=>fireEvent.click(button('personalGoalCreateButton')));
+  expect(api.createPersonalAgentGoal).toHaveBeenCalledWith('owner',{
+    title:'My plan',prompt:'',category:'Health',schedule:'weekly',weekday:0,time:'12:40',timezone:'Europe/Berlin',milestones:[],
+  });
+  expect(api.createPersonalAgentGoal).toHaveBeenCalledTimes(1);
+  expect(api.runPersonalAgentGoal).not.toHaveBeenCalled();
+});
+
+it('reschedules an expired paused slot only with explicit activation and a new future time',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2027-01-01T00:00:00Z')});
+  const paused={...once,enabled:false};
+  render(page(paused));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  expect(screen.queryByRole('button',{name:'personalAgentResume'})).toBeNull();
+  fireEvent.click(button('personalGoalEditSchedule'));
+  await act(async()=>fireEvent.click(button('personalGoalSaveAndEnable')));
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalFutureSlot');
+  expect(api.updatePersonalAgentGoal).not.toHaveBeenCalled();
+  change('personalAgentExecutionDate','2027-01-02');
+  api.updatePersonalAgentGoal.mockResolvedValue({goal:once});
+  await act(async()=>fireEvent.click(button('personalGoalSaveAndEnable')));
+  expect(api.updatePersonalAgentGoal).toHaveBeenCalledWith('owner',goal.id,{
+    schedule:'once',timezone:once.timezone,time:'00:15',runAt:'2027-01-01T18:30:00.000Z',enabled:true,
+  },paused.updatedAt);
+  expect(api.runPersonalAgentGoal).not.toHaveBeenCalled();
+});
+
+it('does not re-arm an early consumed slot and switching to manual does not pause work',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:new Date('2026-12-29T00:00:00Z')});
+  editSchedule({...once,lastRun:{status:'running'}});
+  await act(async()=>fireEvent.click(button('save')));
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalSelectNewSlot');
+  expect(api.updatePersonalAgentGoal).not.toHaveBeenCalled();
+  change('personalAgentSchedule','manual');
+  api.updatePersonalAgentGoal.mockResolvedValue({goal});
+  await act(async()=>fireEvent.click(button('save')));
+  expect(api.updatePersonalAgentGoal.mock.calls).toEqual([['owner',goal.id,{schedule:'manual'},goal.updatedAt]]);
+});
+
+it('keeps the schedule draft but blocks stale saves after another device changes the goal',()=>{
+  const active={...goal,schedule:'daily' as const,enabled:true};
+  const view=editSchedule(active);
+  expect(document.activeElement).toBe(screen.getByLabelText('personalAgentSchedule'));
+  change('personalAgentScheduleTime','10:45');
+  view.rerender(page({...active,time:'11:00',updatedAt:'2027-01-01'}));
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalChanged');
+  expect((screen.getByLabelText('personalAgentScheduleTime') as HTMLInputElement).value).toBe('10:45');
+  expect((button('save') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button('cancel'));
+  expect(document.activeElement).toBe(button('personalGoalEditSchedule'));
+  fireEvent.click(button('personalGoalEditSchedule'));
+  expect((screen.getByLabelText('personalAgentScheduleTime') as HTMLInputElement).value).toBe('11:00');
+  expect(api.updatePersonalAgentGoal).not.toHaveBeenCalled();
+});
+
+it('allows retry after a network failure and locks the same draft after a 409',async()=>{
+  editSchedule({...goal,schedule:'daily',enabled:true});
+  change('personalAgentScheduleTime','13:15');
+  api.updatePersonalAgentGoal.mockRejectedValueOnce(new Error('Offline'))
+    .mockRejectedValueOnce(Object.assign(new Error('Conflict'),{status:409}));
+  await act(async()=>fireEvent.click(button('save')));
+  expect(screen.getByRole('alert').textContent).toBe('Offline');
+  await act(async()=>fireEvent.click(button('save')));
+  expect(screen.getByRole('alert').textContent).toBe('personalGoalChanged');
+  expect((screen.getByLabelText('personalAgentScheduleTime') as HTMLInputElement).value).toBe('13:15');
+  expect((button('save') as HTMLButtonElement).disabled).toBe(true);
+  expect(api.updatePersonalAgentGoal.mock.calls).toEqual(Array(2).fill(['owner',goal.id,{schedule:'daily',time:'13:15',timezone:'UTC'},goal.updatedAt]));
 });
 
 it('keeps the full goal name accessible in the list, details and delete confirmation',()=>{

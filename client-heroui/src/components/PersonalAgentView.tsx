@@ -153,6 +153,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   }, [clientId]);
 
   const refreshVersion = React.useRef(0);
+  const goalVersion = React.useRef(0);
   const accessVersion = React.useRef(0);
   const denyAccess = React.useCallback(()=>{
     refreshVersion.current += 1;
@@ -176,13 +177,16 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const {receive:receiveIdeas,clear:clearIdeas} = ideas;
   const refresh = React.useCallback(async () => {
     const version = ++refreshVersion.current;
+    const goalsAtStart = goalVersion.current;
     const isCurrent = () => version === refreshVersion.current;
     void refreshConnection();
     try {
       const agent = await getPersonalAgent(clientId);
       if (!isCurrent()) return;
       setRequiresSignIn(false);
-      setSnapshot(agent);
+      // A goal write can finish during this read. Still accept the other sections.
+      const keepGoals = goalsAtStart !== goalVersion.current;
+      setSnapshot(previous => keepGoals && previous ? {...agent,goals:previous.goals} : agent);
       receiveIdeas(agent.ideas,agent.ideasTotal);
       if (!profileDirty.current) setProfileDraft(agent.profile);
     } catch (error) {
@@ -348,7 +352,10 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         {tab === 'ideas' && <PersonalAgentIdeas clientId={clientId} list={ideas} />}
 
         {tab === 'goals' && <><PersonalAgentTracking key={`${clientId}:goals`} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} /><PersonalAgentGoals clientId={clientId} goals={snapshot.goals} rooms={rooms} isConnected={isConnected}
-          onRoomSelect={onRoomSelect} onGoalsChange={update => setSnapshot(previous => previous ? { ...previous, goals:update(previous.goals) } : previous)}
+          onRoomSelect={onRoomSelect} onGoalsChange={update => {
+            goalVersion.current++;
+            setSnapshot(previous => previous ? { ...previous, goals:update(previous.goals) } : previous);
+          }}
           onRefresh={()=>{setInboxRevision(revision=>revision+1);void refresh();}}
           showSuccess={showSuccess} showError={showError} /></>}
 

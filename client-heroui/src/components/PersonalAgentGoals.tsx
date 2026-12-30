@@ -25,10 +25,12 @@ Ported from OpenMuse GoalsScreen, GoalForm and GoalCard in agent-ui.tsx (73a7149
 */
 import React from 'react';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Textarea} from '@heroui/react';
-import {ChevronRight,CircleCheck,CirclePause,Heart,LoaderCircle,Target,Users,Wallet} from 'lucide-react';
+import {CalendarClock,ChevronRight,CircleCheck,CirclePause,Heart,LoaderCircle,Target,Users,Wallet} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
+import {HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} from '../utils/accessibility';
 import {createPersonalAgentGoal,updatePersonalAgentGoal,cancelPersonalAgentGoal,deletePersonalAgentGoal,delegatePersonalAgentTask,answerPersonalAgentTaskInput,type PersonalAgentGoal} from '../utils/personalAgent';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
+import {goalScheduleDraft,goalScheduleInput,PersonalGoalScheduleFields} from './PersonalGoalScheduleFields';
 import {personalTaskStatusKey} from './PersonalAgentActivity';
 import type {Room} from '../utils/types';
 interface PersonalAgentGoalsProps {
@@ -89,6 +91,16 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const [category,setCategory]=React.useState<string>();
   const [selected,setSelected]=React.useState<string>();
   const [confirmation,setConfirmation]=React.useState<{action:'cancel'|'delete';goal:PersonalAgentGoal}>();
+  const [editing,setEditing]=React.useState<{base:PersonalAgentGoal;conflict?:boolean}>();
+  const [draft,setDraft]=React.useState(()=>goalScheduleDraft());
+  const scheduleButton=React.useRef<HTMLButtonElement>(null);
+  const scheduleForm=React.useRef<HTMLFormElement>(null);
+  const wasEditing=React.useRef(false);
+  React.useLayoutEffect(()=>{
+    if (editing) scheduleForm.current?.querySelector('select')?.focus();
+    else if (wasEditing.current) scheduleButton.current?.focus();
+    wasEditing.current=!!editing;
+  },[editing]);
   const [taskId,setTaskId]=React.useState<string>();
   const [title,setTitle]=React.useState('');
   const [description,setDescription]=React.useState('');
@@ -97,6 +109,8 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const busy=!!pending;
   const [error,setError]=React.useState('');
   const goal=goals.find(item=>item.id===selected);
+  const stale=editing && (editing.conflict || editing.base.updatedAt!==goal?.updatedAt);
+  const enable=editing && !editing.base.enabled && draft.schedule!=='manual';
   const activeGoals=goals.filter(item=>!item.completedAt);
   const completedGoals=goals.filter(item=>item.completedAt);
   // A loading HeroUI button becomes disabled and drops keyboard focus outside
@@ -117,7 +131,9 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     } catch (failure) {
       if (goal && [404,409].includes((failure as {status?:number})?.status ?? 0)) {
         setConfirmation(undefined);
+        if (editing) setEditing({...editing,conflict:true});
         onRefresh();
+        if (editing) return;
         setError(t('personalGoalChanged'));
         showError(t('personalGoalChanged'));
       } else setError(failure instanceof Error ? failure.message : String(failure));
@@ -126,6 +142,23 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const update=(name:GoalAction,body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(name,async()=>{
     if(!goal)return;const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);onGoalsChange(previous=>previous.map(item=>item.id===goal.id?saved.goal:item));
     if(saved.goal.completedAt && !goal.completedAt)setSelected(undefined);
+  });
+  const fields=<PersonalGoalScheduleFields draft={draft} onChange={value=>{setDraft(value);setError('');}}/>;
+  const saveSchedule=()=>act('schedule',async()=>{
+    if (!editing || stale) return;
+    const {base}=editing;
+    const result=goalScheduleInput(draft,base);
+    if ('error' in result) return setError(t(result.error));
+    const input=result.fields;
+    if (base.schedule==='once' && input.schedule==='once' && base.enabled && !base.nextRunAt
+      && Date.parse(base.runAt!)===Date.parse(input.runAt!)) {
+      return setError(t('personalGoalSelectNewSlot'));
+    }
+    // Stopping a schedule leaves existing work alone. Pausing the goal would interrupt it.
+    const body=input.schedule==='manual' ? {schedule:input.schedule} : enable ? {...input,enabled:true} : input;
+    const saved=await updatePersonalAgentGoal(clientId,base.id,body,base.updatedAt);
+    onGoalsChange(previous=>previous.map(item=>item.id===base.id?saved.goal:item));
+    setEditing(undefined);
   });
   const confirm = (action:'cancel'|'delete') => {
     if (!goal || busy) return;
@@ -154,7 +187,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     const descriptionId=goal.schedule==='manual'?undefined:`${scheduleId}-${goal.id}`;
     return <button key={goal.id} type="button" className={rowClass} aria-label={t('personalGoalOpen',{title:goal.title})}
       aria-describedby={descriptionId}
-      onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setError('');}}>
+      onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setEditing(undefined);setError('');}}>
       <GoalIcon size={18} className="shrink-0 text-default-600" aria-hidden="true"/>
       <span className="min-w-0 flex-1">
         <span className="line-clamp-2 font-medium">{goal.title}</span>
@@ -182,23 +215,32 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
           const label=t(`personalGoalCategory_${name}`);
           return <button key={name} type="button" className={`${rowClass} rounded-lg`}
             aria-label={t('personalGoalCreateCategory',{category:label})}
-            onClick={()=>{setCategory(name);setTitle('');setDescription('');setMilestones('');setError('');}}>
+            onClick={()=>{setCategory(name);setTitle('');setDescription('');setMilestones('');setDraft(goalScheduleDraft());setError('');}}>
             <CategoryIcon size={19} aria-hidden="true" className="shrink-0 text-secondary"/>
             <span className="min-w-0">{label}</span>
           </button>;
         })}
       </div>
     </section>
-    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();void act('create',async()=>{
-      const saved=await createPersonalAgentGoal(clientId,{title:title.trim(),prompt:description,category,schedule:'manual',time:'09:00',timezone:'UTC',milestones:milestones.split('\n').map(line=>line.trim()).filter(Boolean).map(title=>({id:crypto.randomUUID(),title,done:false}))});onGoalsChange(previous=>[saved.goal,...previous.filter(item=>item.id!==saved.goal.id)]);setCategory(undefined);
+    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex min-w-0 flex-col gap-4" onSubmit={event=>{event.preventDefault();void act('create',async()=>{
+      if (!title.trim()) return;
+      const result=goalScheduleInput(draft);
+      if ('error' in result) return setError(t(result.error));
+      const saved=await createPersonalAgentGoal(clientId,{title:title.trim(),prompt:description,category,...result.fields,
+        milestones:milestones.split('\n').map(line=>line.trim()).filter(Boolean).map(title=>({id:crypto.randomUUID(),title,done:false}))});
+      onGoalsChange(previous=>[saved.goal,...previous.filter(item=>item.id!==saved.goal.id)]);
+      setCategory(undefined);
     });}}>
-      <Input variant="bordered" labelPlacement="outside" label={t('personalGoalYourGoal')} placeholder={t('personalGoalExample')} value={title} onValueChange={setTitle} maxLength={160}/>
-      <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoalSuccess')} value={description} onValueChange={setDescription} maxLength={4000}/>
-      <Textarea variant="bordered" labelPlacement="outside" label={t('personalGoalMilestoneLines')} value={milestones} onValueChange={setMilestones}/>
+      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
+      <Input variant="bordered" labelPlacement="outside" label={t('personalGoalYourGoal')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} placeholder={t('personalGoalExample')} value={title} onValueChange={setTitle} maxLength={160}/>
+      <Textarea variant="bordered" minRows={2} labelPlacement="outside" label={t('personalGoalSuccess')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} value={description} onValueChange={setDescription} maxLength={4000}/>
+      <Textarea variant="bordered" minRows={2} labelPlacement="outside" label={t('personalGoalMilestoneLines')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} value={milestones} onValueChange={setMilestones}/>
+      {fields}
+      </fieldset>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Button type="submit" color="secondary" {...progress('create',!title.trim())}>{t('personalGoalCreateButton')}</Button>
     </form></ModalBody></ModalContent></Modal>
-    <Modal isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);}} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
+    <Modal isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);setEditing(undefined);}} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
       <ModalContent className="personal-agent-theme max-h-[90dvh] overflow-y-auto rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
         <ModalHeader className="pr-10 text-base">{confirmation ? t(confirmation.action==='delete'?'personalGoalDelete':'personalAgentCancelWork') : goal?.title}</ModalHeader>
         <ModalBody className="pb-6">{confirmation ? <div className="space-y-4" data-testid="personal-goal-confirmation">
@@ -212,8 +254,20 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
               {t(confirmation.action==='delete'?'personalGoalConfirmDelete':'personalGoalConfirmCancel')}
             </Button>
           </div>
-        </div> : goal && <div className="space-y-3">
-      <p className="text-sm font-medium text-default-600">{goal.schedule==='manual'?t(status(goal)):<GoalSchedule goal={goal} detail/>}</p>
+        </div> : editing ? <form ref={scheduleForm} className="min-w-0 space-y-4" onSubmit={event=>{event.preventDefault();void saveSchedule();}}>
+          <fieldset disabled={busy || stale} className="min-w-0">{fields}</fieldset>
+          {(stale || error) && <p role="alert" className="text-sm text-danger">{stale?t('personalGoalChanged'):error}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="light" isDisabled={busy} onPress={()=>{setEditing(undefined);setError('');}}>{t('cancel')}</Button>
+            <Button type="submit" color="secondary" {...progress('schedule',stale)}>{t(enable?'personalGoalSaveAndEnable':'save')}</Button>
+          </div>
+        </form> : goal && <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <p className="min-w-0 text-sm font-medium text-default-600">{goal.schedule==='manual'?t(status(goal)):<GoalSchedule goal={goal} detail/>}</p>
+        {!goal.completedAt && <Button ref={scheduleButton} size="sm" variant="light" color="secondary" className="px-1" isDisabled={busy}
+          startContent={<CalendarClock size={16} aria-hidden="true"/>}
+          onPress={()=>{setEditing({base:goal});setDraft(goalScheduleDraft(goal));setError('');}}>{t('personalGoalEditSchedule')}</Button>}
+      </div>
       {goal.prompt && <p className="whitespace-pre-wrap text-sm">{goal.prompt}</p>}
       {Boolean(goal.milestones?.length) && <p className="text-xs text-default-500">{t('personalGoalProgress',{done:goal.milestones!.filter(item=>item.done).length,total:goal.milestones!.length})}</p>}
       {goal.milestones?.map(milestone=>{
@@ -227,7 +281,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       })}
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {!goal.completedAt && <div className="flex flex-wrap gap-2">
-        <Button size="sm" {...progress('schedule')} onPress={()=>void update('schedule',{enabled:!goal.enabled,completed:false})}>{t(goal.enabled?'personalAgentPause':'personalAgentResume')}</Button>
+        {(goal.enabled || goal.schedule!=='once') && <Button size="sm" {...progress('schedule')} onPress={()=>void update('schedule',{enabled:!goal.enabled,completed:false})}>{t(goal.enabled?'personalAgentPause':'personalAgentResume')}</Button>}
         <Button size="sm" {...progress('complete')} onPress={()=>void update('complete',{completed:true})}>{t('personalAgentCompleteGoal')}</Button>
         <Button size="sm" color="secondary" {...progress('plan')} onPress={()=>void act('plan',async()=>{
           const taskTitle=`Plan: ${goal.title}`;

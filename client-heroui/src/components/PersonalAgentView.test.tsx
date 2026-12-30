@@ -621,6 +621,43 @@ describe('PersonalAgentView', () => {
     return callbacks;
   };
 
+  it('keeps a resumed schedule when an earlier refresh arrives, then accepts later changes', async () => {
+    const paused = {...snapshot.goals[0],enabled:false};
+    const saved = {...paused,enabled:true,nextRunAt:'2099-01-01T17:00:00Z',updatedAt:'2026-10-06T15:00:00Z'};
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[paused]});
+    await openGoal();
+    let finish!: (value:PersonalAgentSnapshot)=>void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    fireEvent.focus(window);
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:saved});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentResume'}));});
+    const nextRun = () => screen.getByRole('dialog').querySelector('time')?.dateTime;
+    expect(nextRun()).toBe(saved.nextRunAt);
+    await act(async()=>finish({...snapshot,goals:[paused],profile:{...snapshot.profile,name:'Revised name'}}));
+    expect(screen.getByText('Revised name')).toBeTruthy();
+    expect(nextRun()).toBe(saved.nextRunAt);
+    expect(api.updatePersonalAgentGoal).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(screen.getByRole('dialog'),{key:'Escape'});
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentChats'}));
+    api.getPersonalAgent.mockResolvedValue({...snapshot,goals:[{...saved,title:'Revised goal',updatedAt:'2026-10-07T15:00:00Z'}]});
+    fireEvent.click(screen.getByRole('button',{name:'personalAgentGoals'}));
+    await screen.findByText('Revised goal');
+  });
+
+  it.each([401,403])('still clears the saved goal when the pending refresh returns %i', async status => {
+    await openGoal();
+    let reject!: (error:Error)=>void;
+    api.getPersonalAgent.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+    fireEvent.focus(window);
+    api.updatePersonalAgentGoal.mockResolvedValueOnce({goal:{...snapshot.goals[0],enabled:false}});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));});
+    expect(within(screen.getByRole('dialog')).getByText('personalAgentPaused')).toBeTruthy();
+    await act(async()=>reject(Object.assign(new Error('denied'),{status})));
+    expect(screen.getByText('personalAgentSignInHint')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText(snapshot.goals[0].title)).toBeNull();
+  });
+
   it('uses the new goal version after planning a task on this device', async () => {
     await openGoal();
     const goal={...snapshot.goals[0],updatedAt:'2026-10-06T15:00:00Z'};

@@ -68,8 +68,10 @@ export const savePersonalAgentGoal = async (
     milestones, completedAt: completed ? existing?.completedAt || now.toISOString() : undefined,
     createdAt: existing?.createdAt || now.toISOString(), updatedAt: now.toISOString(),
   };
-  const changed = !existing || existing.schedule !== schedule || existing.time !== time || existing.timezone !== timezone
-    || existing.enabled !== enabled || existing.weekday !== weekday || existing.runAt !== runAt;
+  // A claimed one-time slot stays consumed when only its display zone or fallback time changes.
+  const changed = !existing || existing.schedule !== schedule || existing.enabled !== enabled
+    || (schedule === 'once' ? existing.runAt !== runAt
+      : existing.time !== time || existing.timezone !== timezone || existing.weekday !== weekday);
   if (changed) {
     if (enabled && schedule === 'once' && Date.parse(runAt!) <= now.getTime()) throw new RangeError('Choose a future execution date');
     goal.nextRunAt = nextPersonalAgentGoalRunAt(goal, now);

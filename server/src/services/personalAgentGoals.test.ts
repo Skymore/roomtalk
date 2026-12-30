@@ -37,6 +37,34 @@ describe('personal goal saving', () => {
       { ...input, schedule: 'once', runAt: '2026-10-05T09:00:00Z' },
     ]) await assert.rejects(savePersonalAgentGoal(store, 'owner', body, undefined, { now }), RangeError);
   });
+  for (const [when, at] of [['before', now], ['after', new Date('2026-10-08T00:00:00Z')]] as const) {
+    it(`preserves a claimed one-time slot when editing time or timezone ${when} it is due`, async () => {
+      const runAt = '2026-10-07T09:00:19.251-07:00';
+      const goal = await savePersonalAgentGoal(store, 'owner', { ...input, schedule: 'once', runAt }, undefined, { now });
+      const claimed = { ...goal, lastRunAt: now.toISOString(), nextRunAt: undefined };
+      for (const patch of [{ time: '11:00' }, { timezone: 'US/Pacific', runAt }]) {
+        const edited = await savePersonalAgentGoal(store, 'owner', patch, claimed, { now: at });
+        assert.equal(edited.enabled, true);
+        assert.equal(edited.time, patch.time ?? goal.time);
+        assert.equal(edited.timezone, patch.timezone ?? goal.timezone);
+        assert.equal(edited.runAt, goal.runAt);
+        assert.equal(edited.nextRunAt, undefined);
+      }
+    });
+  }
+  it('rearms a claimed one-time goal on explicit resume, a new date or a switch to recurring', async () => {
+    const goal = await savePersonalAgentGoal(store, 'owner', { ...input, schedule: 'once', runAt: '2026-10-07T16:00:00Z' }, undefined, { now });
+    const claimed = { ...goal, lastRunAt: now.toISOString(), nextRunAt: undefined };
+    const paused = await savePersonalAgentGoal(store, 'owner', { enabled: false }, claimed, { now });
+    const resumed = await savePersonalAgentGoal(store, 'owner', { enabled: true }, paused, { now });
+    assert.equal(resumed.nextRunAt, goal.runAt);
+    const runAt = '2026-10-08T16:00:00.000Z';
+    const moved = await savePersonalAgentGoal(store, 'owner', { runAt }, claimed, { now });
+    assert.equal(moved.nextRunAt, runAt);
+    const daily = await savePersonalAgentGoal(store, 'owner', { schedule: 'daily' }, claimed, { now });
+    assert.equal(daily.nextRunAt, '2026-10-06T16:00:00.000Z');
+    assert.equal(daily.runAt, undefined);
+  });
   it('checks the calendar date before applying the one-time offset', async () => {
     const once = { ...input, schedule: 'once' };
     for (const runAt of ['2027-02-29T09:00:00Z', '2028-02-30T00:15+05:30', '2027-04-31T23:30:00-07:00', '2100-02-29T12:00Z']) {
