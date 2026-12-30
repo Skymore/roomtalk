@@ -2587,10 +2587,25 @@ test('confirms goal cancellation and deletion and rejects a stale answer on mobi
   await select('Back');
   expect((await state())[0].enabled).toBe(false);
   await select('Delete goal');
+  const deletions: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'DELETE' && req.url() === `${root}/goals/${goal.id}`) deletions.push(req.url());
+  });
+  const confirmDelete = dialog.getByRole('button', {name:'Confirm deletion', exact:true});
+  await confirmDelete.focus();
+  await page.keyboard.press('Escape');
+  // Enter during the exit animation must not confirm the dismissed action.
+  await page.keyboard.press('Enter');
+  await expect(confirmDelete).toHaveCount(0);
+  expect(deletions).toHaveLength(0);
+  // When focus has already returned to the row, Enter opens its details again.
+  if (!await dialog.isVisible()) await row.click();
+  await select('Delete goal');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await select('Confirm deletion');
   await expect(dialog).toHaveCount(0);
   await expect(row).toHaveCount(0);
+  expect(deletions).toHaveLength(1);
   expect(await state()).toEqual([]);
   expect((await submit()).status()).toBe(409);
 });

@@ -306,6 +306,36 @@ describe('personal goal cancellation', {skip: !url}, () => {
     }
   });
 
+  it('filters unavailable main rooms before limiting the due goals', async () => {
+    const other = randomUUID();
+    const at = (offset: number) => new Date(Date.parse(now) + offset * 60000).toISOString();
+    const schedule = (clientId: string, offset: number, enabled = true) => store.savePersonalAgentGoal({
+      ...goal, id: randomUUID(), clientId, schedule: 'once', runAt: at(offset), nextRunAt: at(offset), enabled,
+    });
+    const due = async (limit?: number) => (await store.readDuePersonalAgentGoals(at(4), limit)).map(item => item.id);
+    try {
+      await store.createPasswordAccountForClient({ clientId: other, accountId: other, now });
+      const peer = await store.ensurePersonalAgentProfile(other);
+      const first = await schedule(owner, 1);
+      const later = await schedule(other, 4), earlier = await schedule(other, 2);
+      await schedule(other, 5);
+      await schedule(other, 0, false);
+
+      const main = (await store.getPersonalAgentProfile(owner))!.mainRoomId;
+      assert.equal(await store.deleteRoom(main, owner), true);
+      assert.deepEqual(await due(1), [earlier.id]);
+      assert.deepEqual(await due(), [earlier.id, later.id]);
+      assert.equal((await store.getPersonalAgentProfile(owner))!.mainRoomId, '');
+      await store.ensurePersonalAgentProfile(owner);
+      assert.deepEqual(await due(), [first.id, earlier.id, later.id]);
+      await pool.query('UPDATE personal_agent_profiles SET main_room_id=$2 WHERE client_id=$1', [owner, peer.mainRoomId]);
+      assert.deepEqual(await due(1), [earlier.id]);
+    } finally {
+      await pool.query('DELETE FROM rooms WHERE creator_id=$1', [other]);
+      await pool.query('DELETE FROM accounts WHERE id=$1', [other]);
+    }
+  });
+
   it('rejects an outdated manual run without consuming a changed occurrence or waking the queue', async () => {
     const runAt = '2027-01-10T09:00:00.000Z', moved = '2027-01-11T12:00:00.000Z';
     const opened = await store.savePersonalAgentGoal({ ...goal, schedule: 'once', runAt, nextRunAt: runAt }, goal.updatedAt);

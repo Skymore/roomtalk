@@ -27,6 +27,7 @@ import React from 'react';
 import {Button,Input,Modal,ModalContent,ModalHeader,ModalBody} from '@heroui/react';
 import {Check,ChevronRight,CircleStop,Globe,Pause,Plus} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
+import {useInertOnExit} from '../hooks/useInertOnExit';
 import {readPersonalAgentWatches,createPersonalAgentWatch,controlPersonalAgentWatch,type PersonalAgentWatch} from '../utils/personalAgent';
 import {PersonalSourceLink} from './PersonalInlineTools';
 
@@ -64,6 +65,8 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
   },[clientId,showError]);
   React.useEffect(()=>{void refresh();const timer=window.setInterval(()=>{if(!document.hidden&&!pending.current)void refresh(0,true)},15000);return()=>window.clearInterval(timer)},[refresh]);
   const watch=watches.find(item=>item.id===selected);
+  const createDialog=useInertOnExit(creating);
+  const watchDialog=useInertOnExit(Boolean(watch));
   const act=async(watch:PersonalAgentWatch,action:'pause'|'resume'|'check'|'stop')=>{
     if(busy)return;setBusy(action);setError('');
     try{const saved=await controlPersonalAgentWatch(clientId,watch,action);if(live.current)setWatches(previous=>previous.map(item=>item.id===watch.id?saved.watch:item));}
@@ -90,7 +93,7 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
     </div>
     {total>3 && <Button size="sm" isLoading={loading} onPress={()=>{setShowAll(!showAll);if(!showAll && watches.length<total)void refresh(watches.length);}}>{t(showAll?'personalWatchShowLess':'personalWatchShowMore',{count:total-3})}</Button>}
     {showAll && watches.length<total && <Button size="sm" isLoading={loading} onPress={()=>void refresh(watches.length)}>{t('loadMore')}</Button>}
-    <Modal isOpen={creating} onClose={()=>setCreating(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t('personalWatchCreateTitle')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();if(busy)return;const minutes=Number(interval);if(!Number.isInteger(minutes)||minutes<1||minutes>10080){setError(t('personalWatchIntervalError'));return;}setBusy('create');setError('');
+    <Modal ref={createDialog} isOpen={creating} onClose={()=>setCreating(false)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{t('personalWatchCreateTitle')}</ModalHeader><ModalBody className="pb-6"><form className="flex flex-col gap-4" onSubmit={event=>{event.preventDefault();if(busy)return;const minutes=Number(interval);if(!Number.isInteger(minutes)||minutes<1||minutes>10080){setError(t('personalWatchIntervalError'));return;}setBusy('create');setError('');
       void createPersonalAgentWatch(clientId,{title:title.trim(),url:url.trim(),condition,value,intervalMinutes:minutes}).then(saved=>{if(live.current){setWatches(previous=>[saved.watch,...previous]);setTotal(total=>total+1);setCreating(false);}}).catch(error=>{if(live.current)setError(error.message);}).finally(()=>{if(live.current)setBusy(undefined);});
     }}>
       <Input variant="bordered" labelPlacement="outside" label={t('personalWatchSourceTitle')} value={title} onValueChange={setTitle} maxLength={160}/>
@@ -100,7 +103,7 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
       <p className="text-xs text-default-600">{t('personalWatchSourceHint')}</p>{error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Button type="submit" color="secondary" isLoading={busy==='create'} isDisabled={!title.trim()||!url.trim()||(condition!=='change'&&!value.trim())}>{t('personalWatchStart')}</Button>
     </form></ModalBody></ModalContent></Modal>
-    <Modal isOpen={Boolean(watch)} onClose={()=>setSelected(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{watch?.title}</ModalHeader><ModalBody className="pb-6">{watch && <div className="space-y-2">
+    <Modal ref={watchDialog} isOpen={Boolean(watch)} onClose={()=>setSelected(undefined)} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-12">{watch?.title}</ModalHeader><ModalBody className="pb-6">{watch && <div className="space-y-2">
       <p className="font-medium">{t(watch.status==='active'?'personalWatchActive':watch.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</p>
       <PersonalWatchSummary watch={watch}/>
       {watch.status==='active' && <p className="text-xs text-default-600">{t('personalWatchSourceNext',{time:watch.nextCheckAt?new Date(watch.nextCheckAt).toLocaleString(i18n.language):'—'})}</p>}

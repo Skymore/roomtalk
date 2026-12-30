@@ -2339,9 +2339,16 @@ export class PostgresStore implements DurableRoomStore {
   }
 
   async readDuePersonalAgentGoals(now: string, limit = 20): Promise<PersonalAgentGoal[]> {
+    // Check the owner's one main room before LIMIT so the due index can stop at a full batch.
     const result = await this.pool.query(
-      `SELECT * FROM personal_agent_goals WHERE enabled = TRUE AND next_run_at <= $1
-      ORDER BY next_run_at LIMIT $2`, [now, limit],
+      `SELECT goal.* FROM personal_agent_goals goal
+      WHERE goal.enabled AND goal.next_run_at <= $1
+        AND goal.client_id = (
+          SELECT main.personal_agent_owner_id FROM personal_agent_profiles profile
+          JOIN rooms main ON main.id = profile.main_room_id
+          WHERE profile.client_id = goal.client_id
+        )
+      ORDER BY goal.next_run_at LIMIT $2`, [now, limit],
     );
     return result.rows.map(mapPersonalAgentGoal);
   }

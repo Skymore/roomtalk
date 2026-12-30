@@ -2,6 +2,7 @@ import React from 'react';
 import {Button,Input,Modal,ModalBody,ModalContent,ModalHeader} from '@heroui/react';
 import {ChevronDown,Folder,Globe,Monitor,RefreshCw,Terminal} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
+import {useInertOnExit} from '../hooks/useInertOnExit';
 import {requestPersonalAgent,readPersonalBrowserPreview,readPersonalAgentFiles,type PersonalAgentFile,type PersonalBrowserFrame} from '../utils/personalAgent';
 import type {CodexConnectionState} from '../utils/codexConnection';
 import type {ComputerSnapshot} from '../utils/personalComputer';
@@ -32,6 +33,8 @@ function ComputerSheet({clientId,connection,onConnectionAction,initialTab,isOpen
   const [url,setUrl]=React.useState('');
   const address=React.useRef<HTMLInputElement>(null);
   const [browser,setBrowser]=React.useState<{roomId:string;url?:string}>();
+  const showComputer=isOpen && !browser;
+  const computerDialog=useInertOnExit(showComputer);
   const onSnapshot=React.useCallback((value:ComputerSnapshot)=>{if(value.status!=='error')setDesktop(value.provider==='e2b-desktop' && value.status==='running');},[]);
   const selected=!opened && initialTab ? initialTab : tab;
   const shown=!desktop && selected==='Desktop'?'Terminal':selected;
@@ -160,7 +163,7 @@ function ComputerSheet({clientId,connection,onConnectionAction,initialTab,isOpen
     reauth_required:'personalComputerBrowserOfflineHint',
   }[connection];
   return <>
-    <Modal isOpen={isOpen && !browser} onClose={onClose} size="4xl" scrollBehavior="inside"
+    <Modal ref={computerDialog} isOpen={showComputer} onClose={onClose} size="4xl" scrollBehavior="inside"
       classNames={{base:'max-h-[90dvh] bg-content1',closeButton:'flex size-11 items-center justify-center rounded-lg'}}>
       <ModalContent className="personal-agent-theme rounded-xl shadow-none [overflow-wrap:anywhere]">
         <ModalHeader className="shrink-0 pb-1 pl-4 pr-14 sm:pl-6"><h2>{t('personalComputerTitle')}</h2></ModalHeader>

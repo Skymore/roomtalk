@@ -5,7 +5,7 @@ import {PersonalAgentGoals} from './PersonalAgentGoals';
 import type {PersonalAgentGoal} from '../utils/personalAgent';
 import type {Room} from '../utils/types';
 
-const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn(),runPersonalAgentGoal:vi.fn(),createPersonalAgentGoal:vi.fn()}));
+const api=vi.hoisted(()=>({delegatePersonalAgentTask:vi.fn(),updatePersonalAgentGoal:vi.fn(),runPersonalAgentGoal:vi.fn(),createPersonalAgentGoal:vi.fn(),deletePersonalAgentGoal:vi.fn()}));
 vi.mock('../utils/personalAgent',()=>api);
 vi.mock('react-i18next',()=>({useTranslation:()=>({
   i18n:{language:'en-US'},
@@ -23,8 +23,8 @@ const goal:PersonalAgentGoal={
   milestones:[{id:'draft',title:'Draft report',done:false},{id:'review',title:'Review',done:false}],
 };
 const button=(name:string)=>screen.getByRole('button',{name});
-const page=(item:PersonalAgentGoal,rooms:Room[]=[]) => <HeroUIProvider disableAnimation>
-  <PersonalAgentGoals clientId={item.clientId} goals={[item]} rooms={rooms} isConnected
+const page=(item:PersonalAgentGoal|PersonalAgentGoal[],rooms:Room[]=[],animate=false) => <HeroUIProvider disableAnimation={!animate}>
+  <PersonalAgentGoals clientId={goal.clientId} goals={Array.isArray(item)?item:[item]} rooms={rooms} isConnected
     onRoomSelect={vi.fn()} onGoalsChange={vi.fn()} onRefresh={vi.fn()} showSuccess={vi.fn()} showError={vi.fn()}/>
 </HeroUIProvider>;
 function openGoal(title=goal.title){
@@ -306,6 +306,88 @@ it('keeps the full goal name accessible in the list, details and delete confirma
   expect(screen.getByText('personalGoalExternalHint')).toBeTruthy();
   fireEvent.click(button('personalGoalBack'));
   expect(screen.getByRole('dialog',{name:title})).toBeTruthy();
+});
+
+it.each(['create','delete','removed'])('blocks a second action during the %s exit animation',async mode=>{
+  const view=render(page(goal,[],true));
+  if(mode==='create'){
+    fireEvent.click(screen.getAllByRole('button',{name:'personalGoalCreateCategory'})[0]);
+    change('personalGoalYourGoal','New report');
+  }else{
+    fireEvent.click(button('personalGoalOpen '+goal.title));
+    fireEvent.click(button('personalGoalDelete'));
+  }
+  const target=button(mode==='create'?'personalGoalCreateButton':'personalGoalConfirmDelete');
+  act(()=>target.focus());
+  // Wait for HeroUI's lazy motion features before starting the exit transition.
+  await act(async()=>{await vi.dynamicImportSettled();});
+  if(mode==='removed') view.rerender(page([],[],true));
+  else fireEvent.keyDown(target,{key:'Escape',code:'Escape'});
+  expect(target.isConnected).toBe(true);
+  fireEvent.click(target);
+  expect(api.deletePersonalAgentGoal).not.toHaveBeenCalled();
+  expect(api.createPersonalAgentGoal).not.toHaveBeenCalled();
+});
+
+it.each(['first','last','only','completed'])('restores a nearby keyboard target when the %s goal moves out of the list',async mode=>{
+  const other={...goal,id:'other',title:'Another report'};
+  const view=render(page(mode==='last'?[other,goal]:mode==='first'?[goal,other]:[goal]));
+  const trigger=button('personalGoalOpen '+goal.title);
+  act(()=>trigger.focus());
+  fireEvent.click(trigger);
+  const completed={...goal,updatedAt:'2027-01-01',completedAt:'2027-01-01'};
+  view.rerender(page(mode==='completed'?[completed]:mode==='only'?[]:[other]));
+  if(mode==='completed')fireEvent.keyDown(screen.getByRole('dialog'),{key:'Escape',code:'Escape'});
+  const expected=mode==='completed'?screen.getByTestId('personal-completed-goals').querySelector('summary'):
+    mode==='only'?screen.getByRole('heading',{name:'personalGoalCreate'}):button('personalGoalOpen '+other.title);
+  await waitFor(()=>expect(document.activeElement).toBe(expected));
+});
+
+it.each(['personalGoalConfirmDelete','personalGoalBack'])('keeps focus in a changed confirmation from %s',async name=>{
+  const view=render(page(goal));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  fireEvent.click(button('personalGoalDelete'));
+  act(()=>button(name).focus());
+  view.rerender(page({...goal,updatedAt:'2027-01-01'}));
+  const alert=screen.getByRole('alert');
+  expect(alert.textContent).toBe('personalGoalChanged');
+  expect(document.activeElement).toBe(name==='personalGoalBack'?button(name):alert);
+  fireEvent.keyDown(document.activeElement!,{key:'Escape',code:'Escape'});
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+  expect(api.deletePersonalAgentGoal).not.toHaveBeenCalled();
+});
+
+it.each([true,false])('returns from a deleted history item with other history = %s',async more=>{
+  const completed={...goal,completedAt:'2027-01-01'};
+  const last={...goal,id:'last',title:'Last active goal'};
+  const remaining=[{...goal,id:'first',title:'First active goal'},last];
+  if(more)remaining.push({...completed,id:'other',title:'Other completed goal'});
+  const view=render(page([...remaining,completed]));
+  fireEvent.click(screen.getByTestId('personal-completed-goals').querySelector('summary')!);
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  fireEvent.click(button('personalGoalDelete'));
+  api.deletePersonalAgentGoal.mockResolvedValueOnce({success:true});
+  await act(async()=>{
+    fireEvent.click(button('personalGoalConfirmDelete'));
+    view.rerender(page(remaining));
+  });
+  const expected=more?screen.getByTestId('personal-completed-goals').querySelector('summary'):button('personalGoalOpen '+last.title);
+  await waitFor(()=>expect(document.activeElement).toBe(expected));
+});
+
+it('does not open a late plan over a different goal after the original was removed',async()=>{
+  const view=render(page(goal));
+  fireEvent.click(button('personalGoalOpen '+goal.title));
+  let finish!:(reply:unknown)=>void;
+  api.delegatePersonalAgentTask.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+  fireEvent.click(button('personalGoalPlan'));
+  const other={...goal,id:'other',title:'Another report'};
+  view.rerender(page(other));
+  fireEvent.click(button('personalGoalOpen '+other.title));
+  await act(async()=>finish({room:{id:'late-room'}}));
+  expect(screen.getByRole('dialog',{name:other.title})).toBeTruthy();
+  expect(screen.queryByText('owner late-room')).toBeNull();
+  expect(api.delegatePersonalAgentTask).toHaveBeenCalledTimes(1);
 });
 
 it.each([154,155,160])('preserves a %i character goal when planning a new task',async length=>{

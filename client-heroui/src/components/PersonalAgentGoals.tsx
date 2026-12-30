@@ -27,6 +27,7 @@ import React from 'react';
 import {Button,Checkbox,Input,Modal,ModalBody,ModalContent,ModalHeader,Textarea} from '@heroui/react';
 import {CalendarClock,ChevronRight,CircleCheck,CirclePause,Heart,LoaderCircle,Target,Users,Wallet} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
+import {useInertOnExit} from '../hooks/useInertOnExit';
 import {HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} from '../utils/accessibility';
 import {createPersonalAgentGoal,updatePersonalAgentGoal,cancelPersonalAgentGoal,deletePersonalAgentGoal,delegatePersonalAgentTask,answerPersonalAgentTaskInput,type PersonalAgentGoal} from '../utils/personalAgent';
 import {PersonalAgentTaskDetailView} from './PersonalAgentTaskDetail';
@@ -97,6 +98,10 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const scheduleId=React.useId();
   const [category,setCategory]=React.useState<string>();
   const [selected,setSelected]=React.useState<string>();
+  const createDialog=useInertOnExit(Boolean(category));
+  const list=React.useRef<HTMLElement>(null);
+  const createHeading=React.useRef<HTMLHeadingElement>(null);
+  const trigger=React.useRef<{row:HTMLButtonElement;id:string;index:number}>();
   const [confirmation,setConfirmation]=React.useState<{action:'cancel'|'delete';goal:PersonalAgentGoal}>();
   const [editing,setEditing]=React.useState<{base:PersonalAgentGoal;conflict?:boolean}>();
   const [draft,setDraft]=React.useState(()=>goalScheduleDraft());
@@ -112,18 +117,42 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const busy=!!pending;
   const [error,setError]=React.useState('');
   const goal=goals.find(item=>item.id===selected);
+  const detailDialog=useInertOnExit(Boolean(goal));
   const taskGoal=task && goals.find(item=>item.id===task.goalId);
   const runTimeZone=goal?.schedule==='manual'?undefined:goal?.timezone;
   const stale=editing && (editing.conflict || editing.base.updatedAt!==goal?.updatedAt);
+  const changed=confirmation && confirmation.goal.updatedAt!==goal?.updatedAt;
+  React.useLayoutEffect(()=>{
+    if (selected && !goal) {
+      setSelected(undefined);
+      setEditing(undefined);
+      setConfirmation(undefined);
+    }
+  },[goal,selected]);
+  // The title detaches with the dialog, including when animations are disabled.
+  const onTitleRef=React.useCallback((title:HTMLSpanElement|null)=>{
+    const source=trigger.current;
+    if (title || !source) return;
+    requestAnimationFrame(()=>{
+      if (source!==trigger.current || source.row.isConnected || document.activeElement!==document.body) return;
+      const rows=list.current?.querySelectorAll<HTMLButtonElement>(':scope > button');
+      const history=list.current?.querySelector('summary');
+      const completed=source.index<0 || Array.from(list.current?.querySelectorAll('details button')??[])
+        .some(row=>row.getAttribute('data-goal-id')===source.id);
+      const nearby=rows?.[source.index] ?? rows?.[rows.length-1];
+      const destination=completed ? history??nearby : nearby??history;
+      (destination??createHeading.current)?.focus();
+    });
+  },[]);
   React.useLayoutEffect(()=>{
     const active=document.activeElement;
     const lostFocus=active===document.body || active?.matches(':disabled');
-    if (stale) {
-      if (lostFocus) scheduleForm.current?.querySelector<HTMLElement>('[role="alert"]')?.focus();
+    if (stale || changed) {
+      if (lostFocus) detailDialog.current?.querySelector<HTMLElement>('[role="alert"]')?.focus();
     } else if (editing) scheduleForm.current?.querySelector('select')?.focus();
     else if (wasEditing.current && lostFocus) (scheduleButton.current ?? scheduleSummary.current)?.focus();
     wasEditing.current=!!editing;
-  },[editing,stale]);
+  },[editing,stale,changed,detailDialog]);
   const enable=editing && !editing.base.enabled && draft.schedule!=='manual';
   const activeGoals=goals.filter(item=>!item.completedAt);
   const completedGoals=goals.filter(item=>item.completedAt);
@@ -136,13 +165,16 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     'aria-busy':pending===action || undefined,
     startContent:pending===action ? spinner : undefined,
   });
-  async function act(name:GoalAction,action:()=>Promise<void>) {
-    if (busy) return;
+  async function act(name:GoalAction,action:(active:()=>boolean)=>Promise<void>) {
+    const panel=name==='create'?createDialog.current:detailDialog.current;
+    const active=()=>!!panel?.isConnected && !panel.inert && (name==='create' || trigger.current?.id===goal?.id);
+    if (busy || !active()) return;
     setPending(name);
     setError('');
     try {
-      await action();
+      await action(active);
     } catch (failure) {
+      if (!active()) return;
       if (goal && [404,409].includes((failure as {status?:number})?.status ?? 0)) {
         setConfirmation(undefined);
         if (editing) setEditing({...editing,conflict:true});
@@ -153,14 +185,15 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       } else setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setPending(undefined); }
   }
-  const update=(name:GoalAction,body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(name,async()=>{
+  const update=(name:GoalAction,body:Parameters<typeof updatePersonalAgentGoal>[2])=>act(name,async active=>{
     if(!goal)return;
     const saved=await updatePersonalAgentGoal(clientId,goal.id,body,goal.updatedAt);
+    if (!active()) return;
     onGoalsChange(saved.goal);
     if(saved.goal.completedAt && !goal.completedAt)setSelected(undefined);
   });
   const fields=<PersonalGoalScheduleFields draft={draft} goal={editing?.base} onChange={value=>{setDraft(value);setError('');}}/>;
-  const saveSchedule=()=>act('schedule',async()=>{
+  const saveSchedule=()=>act('schedule',async active=>{
     if (!editing || stale) return;
     const {base}=editing;
     const result=goalScheduleInput(draft,base);
@@ -173,6 +206,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     // Stopping a schedule leaves existing work alone. Pausing the goal would interrupt it.
     const body=input.schedule==='manual' ? {schedule:input.schedule} : enable ? {...input,enabled:true} : input;
     const saved=await updatePersonalAgentGoal(clientId,base.id,body,base.updatedAt);
+    if (!active()) return;
     onGoalsChange(saved.goal);
     setEditing(undefined);
   });
@@ -181,17 +215,18 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
     setError('');
     setConfirmation({action,goal});
   };
-  const changed = confirmation && confirmation.goal.updatedAt !== goal?.updatedAt;
-  const submitConfirmation = () => act('confirm',async () => {
+  const submitConfirmation = () => act('confirm',async active => {
     if (!confirmation || changed) return;
     const {action,goal:target} = confirmation;
     if (action === 'delete') {
       await deletePersonalAgentGoal(clientId,target.id,target.updatedAt);
+      if (!active()) return;
       onGoalsChange(target,'delete');
       setSelected(undefined);
       showSuccess(t('personalGoalDeleted'));
     } else {
       const saved = await cancelPersonalAgentGoal(clientId,target.id,target.updatedAt);
+      if (!active()) return;
       onGoalsChange(saved.goal);
       showSuccess(t('personalAgentCancellationRequested'));
     }
@@ -201,9 +236,12 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   const renderGoal=(goal:PersonalAgentGoal)=>{
     const GoalIcon=goal.completedAt?CircleCheck:!goal.enabled?CirclePause:categories.find(item=>item.name===goal.category)?.icon ?? Target;
     const descriptionId=goal.schedule==='manual'?undefined:`${scheduleId}-${goal.id}`;
-    return <button key={goal.id} type="button" className={rowClass} aria-label={t('personalGoalOpen',{title:goal.title})}
+    return <button key={goal.id} data-goal-id={goal.id} type="button" className={rowClass} aria-label={t('personalGoalOpen',{title:goal.title})}
       aria-describedby={descriptionId}
-      onClick={()=>{setSelected(goal.id);setConfirmation(undefined);setEditing(undefined);setError('');}}>
+      onClick={event=>{
+        trigger.current={row:event.currentTarget,id:goal.id,index:activeGoals.indexOf(goal)};
+        setSelected(goal.id);setConfirmation(undefined);setEditing(undefined);setError('');
+      }}>
       <GoalIcon size={18} className="shrink-0 text-default-600" aria-hidden="true"/>
       <span className="min-w-0 flex-1">
         <span className="line-clamp-2 font-medium">{goal.title}</span>
@@ -215,7 +253,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
   };
 
   return <>
-    {goals.length>0 && <section className="divide-y divide-divider border-t border-divider pt-1" aria-label={t('personalAgentGoals')}>
+    {goals.length>0 && <section ref={list} className="divide-y divide-divider border-t border-divider pt-1" aria-label={t('personalAgentGoals')}>
       {activeGoals.map(renderGoal)}
       {completedGoals.length>0 && <details data-testid="personal-completed-goals">
         <summary className="min-h-11 cursor-pointer py-3 text-sm text-default-600 focus-visible:outline-secondary">
@@ -225,7 +263,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       </details>}
     </section>}
     <section className="border-t border-divider pt-4">
-      <h3 className="mb-1 text-base font-semibold">{t('personalGoalCreate')}</h3>
+      <h3 ref={createHeading} tabIndex={-1} className="mb-1 text-base font-semibold">{t('personalGoalCreate')}</h3>
       <div className="grid grid-cols-2 gap-x-2 sm:grid-cols-4">
         {categories.map(({name,icon:CategoryIcon})=>{
           const label=t(`personalGoalCategory_${name}`);
@@ -238,7 +276,7 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
         })}
       </div>
     </section>
-    <Modal isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex min-w-0 flex-col gap-4" onSubmit={event=>{event.preventDefault();void act('create',async()=>{
+    <Modal ref={createDialog} isOpen={Boolean(category)} onClose={()=>setCategory(undefined)} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy} scrollBehavior="inside"><ModalContent className="personal-agent-theme rounded-xl shadow-none [&_button]:min-h-11 [&_button]:rounded-lg"><ModalHeader className="pr-10 text-base">{t('personalGoalCreate')}</ModalHeader><ModalBody className="pb-6"><form className="flex min-w-0 flex-col gap-4" onSubmit={event=>{event.preventDefault();void act('create',async()=>{
       if (!title.trim()) return;
       const result=goalScheduleInput(draft);
       if ('error' in result) return setError(t(result.error));
@@ -256,14 +294,14 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Button type="submit" color="secondary" {...progress('create',!title.trim())}>{t('personalGoalCreateButton')}</Button>
     </form></ModalBody></ModalContent></Modal>
-    <Modal isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);setEditing(undefined);}} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
+    <Modal ref={detailDialog} isOpen={Boolean(goal)} onClose={()=>{setSelected(undefined);setConfirmation(undefined);setEditing(undefined);}} isDismissable={!busy} hideCloseButton={busy} isKeyboardDismissDisabled={busy}>
       <ModalContent className="personal-agent-theme max-h-[90dvh] overflow-y-auto rounded-xl shadow-none [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:rounded-lg">
-        <ModalHeader className="pr-10 text-base">{confirmation ? t(confirmation.action==='delete'?'personalGoalDelete':'personalAgentCancelWork') : goal?.title}</ModalHeader>
+        <ModalHeader className="pr-10 text-base"><span ref={onTitleRef}>{confirmation ? t(confirmation.action==='delete'?'personalGoalDelete':'personalAgentCancelWork') : goal?.title}</span></ModalHeader>
         <ModalBody className="pb-6">{confirmation ? <div className="space-y-4" data-testid="personal-goal-confirmation">
           <h3 className="font-semibold">{confirmation.goal.title}</h3>
           <p className="text-sm">{t(confirmation.action==='delete'?'personalGoalDeleteHint':'personalGoalCancelHint')}</p>
           <p className="text-sm text-default-500">{t('personalGoalExternalHint')}</p>
-          {(changed || error) && <p role="alert" className="text-sm text-danger">{changed ? t('personalGoalChanged') : error}</p>}
+          {(changed || error) && <p role="alert" tabIndex={-1} className="text-sm text-danger">{changed ? t('personalGoalChanged') : error}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button autoFocus size="sm" variant="light" isDisabled={busy} onPress={()=>{setConfirmation(undefined);setError('');}}>{t('personalGoalBack')}</Button>
             <Button size="sm" color="danger" {...progress('confirm',changed)} onPress={()=>void submitConfirmation()}>
@@ -299,9 +337,10 @@ export const PersonalAgentGoals:React.FC<PersonalAgentGoalsProps>=({clientId,goa
       {!goal.completedAt && <div className="flex flex-wrap gap-2">
         {(goal.enabled || goal.schedule!=='once') && <Button size="sm" {...progress('schedule')} onPress={()=>void update('schedule',{enabled:!goal.enabled,completed:false})}>{t(goal.enabled?'personalAgentPause':'personalAgentResume')}</Button>}
         <Button size="sm" {...progress('complete')} onPress={()=>void update('complete',{completed:true})}>{t('personalAgentCompleteGoal')}</Button>
-        <Button size="sm" color="secondary" {...progress('plan')} onPress={()=>void act('plan',async()=>{
+        <Button size="sm" color="secondary" {...progress('plan')} onPress={()=>void act('plan',async active=>{
           const taskTitle=`Plan: ${goal.title}`;
           const saved=await delegatePersonalAgentTask(clientId,{kind:'plan',title:taskTitle.length<=160?taskTitle:goal.title,prompt:`Create a practical plan for this goal: ${goal.title}. ${goal.prompt}`,goalId:goal.id,expectedGoalUpdatedAt:goal.updatedAt,input:{}});
+          if (!active()) return;
           setSelected(undefined);
           setTask({roomId:saved.room.id,goalId:goal.id});
           onRefresh();
