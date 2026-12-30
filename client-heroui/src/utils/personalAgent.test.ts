@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -16,6 +16,18 @@ describe('personalAgent API', () => {
     await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toBeNull();
     await expect(readPersonalAgentMemory('owner', memory.id)).resolves.toBeNull();
     expect(fetchMock.mock.calls[0][0]).toContain('/memories?id=a%2Fb%26c&limit=1');
+  });
+
+  it('loads recent task results with one direction and the exact anchor id', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json({results:[],hasMore:false}));
+    vi.stubGlobal('fetch', fetchMock);
+    await readRecentPersonalAgentResults('owner', 'room&1');
+    await readRecentPersonalAgentResults('owner', 'room&1', {beforeId:'old/1+2'});
+    await readRecentPersonalAgentResults('owner', 'room&1', {afterId:'new &3'});
+    const page = {roomId:'room&1', order:'newest', limit:'10'};
+    expect(fetchMock.mock.calls.map(([url])=>Object.fromEntries(new URL(url,location.href).searchParams))).toEqual([
+      page, {...page,beforeId:'old/1+2'}, {...page,afterId:'new &3'},
+    ]);
   });
 
   it('distinguishes room pages, individual turns and task files', async () => {

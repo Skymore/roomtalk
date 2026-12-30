@@ -267,6 +267,10 @@ export function registerPersonalAgentRoutes(app: Express, options: PersonalAgent
   app.get('/api/personal-agent/results', withProfile(async (req, res, profile) => {
     res.setHeader('Cache-Control', 'private, no-store');
     if (!options.results) return res.status(503).json({ error: 'Personal results are unavailable' });
+    if (req.query.order !== undefined || req.query.beforeId !== undefined || req.query.afterId !== undefined) {
+      const page = await options.results.newest(profile.clientId, req.query);
+      return page ? res.json(page) : res.status(404).json({ error: 'Result not found' });
+    }
     return res.json(await options.results.list(profile.clientId, req.query));
   }));
   app.get('/api/personal-agent/results/:id/content', withProfile(async (req, res, profile) => {

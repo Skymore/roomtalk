@@ -7,7 +7,7 @@ import type { PersonalAgentResult } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
 
 const api = vi.hoisted(() => ({
-  readPersonalAgentResults: vi.fn(), readPersonalAgentResultFile: vi.fn(),
+  readPersonalAgentResults: vi.fn(), readRecentPersonalAgentResults: vi.fn(), readPersonalAgentResultFile: vi.fn(),
   translate: (key: string, values?: Record<string, unknown>) => key === 'personalResultLimited' ? `${key} ${values?.count ?? values?.total}` : key,
 }));
 vi.mock('../utils/personalAgent', () => api);
@@ -107,6 +107,129 @@ function interceptPoll() {
     tick();
   };
 }
+
+describe('results from all turns of a task', () => {
+  const current: RoomAgentTurn = {...turn,id:'latest',status:'running'};
+  const view = (latest = current) => <PersonalAgentResults clientId="owner" roomId="room" turns={[turn,latest]} canInteract/>;
+  const page = (from:number,to:number,hasMore=false) => ({
+    results:Array.from({length:from-to+1},(_,i)=>{
+      const n=from-i;
+      return {...result,id:String(n),turnId:n>20?'latest':'turn',title:'Plan '+n,
+        ...(n===4?{kind:'comparison',data:{choices:['one','two','three','four','five','six']}}:{})};
+    }),hasMore,
+  });
+  const titles = () => screen.getAllByTestId('personal-result-card').map(row=>row.querySelector('h3')?.textContent);
+  const click = (button:HTMLElement) => act(async()=>{ button.focus(); fireEvent.click(button); });
+  const cursors = () => api.readRecentPersonalAgentResults.mock.calls.map(call=>call[2]);
+  const offline = Object.assign(new Error('Page offline'),{status:503});
+
+  it('keeps the failed older page and keyboard position through polls, insertions and completion', async()=>{
+    const tick=interceptPoll();
+    api.readRecentPersonalAgentResults.mockResolvedValueOnce(page(21,12,true))
+      .mockRejectedValueOnce(offline).mockResolvedValueOnce(page(22,22))
+      .mockResolvedValueOnce(page(11,2,true)).mockRejectedValueOnce(offline)
+      .mockResolvedValueOnce(page(32,23,true)).mockResolvedValueOnce(page(33,33))
+      .mockResolvedValueOnce(page(1,1)).mockResolvedValueOnce(page(34,34));
+    const rendered=render(view());
+    await screen.findByText('Plan 21');
+    expect(titles()).toEqual(page(21,12).results.map(r=>r.title));
+    expect(api.readPersonalAgentResults).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    await click(screen.getByText('personalResultMore'));
+    expect(document.activeElement).toBe(screen.getByText('retry'));
+    await act(async()=>tick());
+    expect(screen.getByRole('alert').textContent).toContain(offline.message);
+    await click(screen.getByText('retry'));
+    expect(document.activeElement?.closest('article')?.textContent).toContain('Plan 11');
+    await click(screen.getByText('personalResultMore'));
+    await click(screen.getByText('personalResultExplore'));
+    const summary=screen.getByText('personalResultSummary');
+    expect(document.activeElement).toBe(summary);
+    await act(async()=>tick());
+    expect(document.activeElement).toBe(summary);
+    expect(screen.getByText('six')).toBeTruthy();
+    await click(screen.getByText('retry'));
+    expect(document.activeElement?.closest('article')?.querySelector('h3')?.textContent).toBe('Plan 1');
+    expect(screen.queryByText('personalResultMore')).toBeNull();
+    await act(async()=>{rendered.rerender(view({...current,status:'complete'}));});
+    expect(titles()).toEqual(page(34,1).results.map(r=>r.title));
+    expect(cursors()).toEqual([undefined,{beforeId:'12'},{afterId:'21'},{beforeId:'12'},
+      {beforeId:'2'},{afterId:'22'},{afterId:'32'},{beforeId:'2'},{afterId:'33'}]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('resumes a partial forward read without replacing older cards and clears a missing anchor', async()=>{
+    const tick=interceptPoll();
+    api.readRecentPersonalAgentResults.mockResolvedValueOnce(page(21,12,true))
+      .mockResolvedValueOnce(page(31,22,true)).mockRejectedValueOnce(offline)
+      .mockResolvedValueOnce(page(32,32)).mockRejectedValueOnce(Object.assign(new Error('Gone'),{status:404}))
+      .mockResolvedValueOnce(page(35,35));
+    render(view());
+    await screen.findByText('Plan 21');
+    await act(async()=>tick());
+    expect(titles()).toEqual(page(31,12).results.map(r=>r.title));
+    await click(screen.getByText('retry'));
+    expect(document.activeElement?.closest('article')?.textContent).toContain('Plan 32');
+    await click(screen.getByText('personalResultMore'));
+    expect(screen.queryByTestId('personal-result-card')).toBeNull();
+    await click(screen.getByText('retry'));
+    expect(titles()).toEqual(['Plan 35']);
+    expect(cursors()).toEqual([undefined,{afterId:'21'},{afterId:'31'},{afterId:'31'},{beforeId:'12'},undefined]);
+  });
+
+  it('does not move focus back from another action while an older read finishes',async()=>{
+    let finish!: (value: ReturnType<typeof page>)=>void;
+    api.readRecentPersonalAgentResults.mockResolvedValueOnce(page(11,2,true))
+      .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    render(view());
+    await click(await screen.findByText('personalResultMore'));
+    const other=screen.getByText('personalResultExplore');
+    other.focus();
+    await act(async()=>finish(page(1,1)));
+    expect(document.activeElement).toBe(other);
+    expect(titles()).toHaveLength(11);
+  });
+
+  it('keeps the summary with the title and identifies each open, download and failed action',async()=>{
+    api.readRecentPersonalAgentResults.mockResolvedValue(page(2,1));
+    api.readPersonalAgentResultFile.mockRejectedValue(offline);
+    render(view());
+    const name='Plan 1';
+    const row=within((await screen.findByText(name)).closest('article')!);
+    const open=row.getByRole('button',{name:'personalResultOpen',description:name});
+    expect(row.getByRole('button',{name:'personalResultDownload',description:name})).toBeTruthy();
+    expect(row.getByText(result.summary).compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await click(open);
+    expect(row.getByRole('button',{name:'retry',description:/Plan 1.*Page offline/})).toBeTruthy();
+    expect(api.readPersonalAgentResultFile).toHaveBeenCalledWith('owner','1');
+  });
+
+  it('retries a failed final refresh even when the older page also fails',async()=>{
+    api.readRecentPersonalAgentResults.mockResolvedValueOnce(page(11,2,true))
+      .mockRejectedValueOnce(new Error('Newer offline')).mockRejectedValueOnce(new Error('Older offline'))
+      .mockResolvedValueOnce(page(1,1)).mockResolvedValueOnce(page(12,12));
+    const rendered=render(view());
+    await screen.findByText('Plan 11');
+    await act(async()=>{rendered.rerender(view({...current,status:'complete'}));});
+    await click(screen.getByText('personalResultMore'));
+    expect(screen.getByText('Older offline')).toBeTruthy();
+    expect(screen.getByText('Newer offline')).toBeTruthy();
+    await click(screen.getByRole('button',{name:'retry',description:'Older offline'}));
+    await click(screen.getByRole('button',{name:'retry',description:'Newer offline'}));
+    expect(titles()).toEqual(page(12,1).results.map(r=>r.title));
+    expect(cursors()).toEqual([undefined,{afterId:'11'},{beforeId:'2'},{beforeId:'2'},{afterId:'11'}]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps an explicitly requested older turn on its original endpoint and in server order',async()=>{
+    api.readPersonalAgentResults.mockResolvedValue({results:page(2,1).results.reverse(),total:2});
+    render(<PersonalAgentResults clientId="owner" roomId="room" turns={[turn,current]} turnId="turn" canInteract/>);
+    await screen.findByText('Plan 1');
+    expect(titles()).toEqual(['Plan 1','Plan 2']);
+    expect(api.readPersonalAgentResults).toHaveBeenCalledWith('owner','room','turn');
+    expect(api.readRecentPersonalAgentResults).not.toHaveBeenCalled();
+  });
+});
 
 describe('result file actions', () => {
   const other = {...result,id:'sunday',title:'Sunday',filename:'sunday.md'};

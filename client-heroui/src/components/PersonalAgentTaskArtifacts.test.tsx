@@ -35,12 +35,12 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('task result scope', () => {
   it('loads one room page for 150 turns, reports its source and ignores identical polling snapshots', async () => {
-    const fetchMock = vi.fn().mockImplementation(async () => resultPage());
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ results: [result], hasMore: false }));
     vi.stubGlobal('fetch',fetchMock);
     const view = render(<PersonalAgentTaskArtifacts clientId="owner" detail={detail} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(fetchMock.mock.calls[0][0]).toContain('/results?');
-    expect(params(fetchMock.mock.calls[0][0])).toEqual({roomId:'child',limit:'50',offset:'0'});
+    expect(params(fetchMock.mock.calls[0][0])).toEqual({roomId:'child',limit:'10',order:'newest'});
     await screen.findByText(/^Turn 105 ·/);
     expect(view.container.querySelector('time')?.dateTime).toBe(date);
     await act(async () => view.rerender(<PersonalAgentTaskArtifacts clientId="owner" detail={structuredClone(detail)} />));

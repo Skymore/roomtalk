@@ -2,7 +2,7 @@ import { normalizeAIContextMessageLimit, selectAIHistory } from '../services/aiH
 import { jevActionPrefix } from '../services/personalChoices/domain';
 import { supportsChatImages } from '../services/aiModels';
 import { MAX_TURN_IMAGE_BYTES, TURN_IMAGE_MIME_TYPES } from '../services/codeAgentTurnImages';
-import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentHistoryReplacement, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
+import type { ChatPromptRun, MessageUpdateAndTruncateResult, PersonalAgentHistoryReplacement, PersonalAgentResultPageOptions, PersonalAgentWatchVersion, PersonalComputerRecords } from './store';
 import { PersonalAgentRound, PersonalAgentRoundInput, PersonalAgentRoundResult, PersonalAgentTaskControlError } from './store';
 import type { PersonalGoogleAction, PersonalGoogleCredential, PersonalGoogleOAuthState, PersonalGoogleRecord } from '../services/personalAgentGoogleTypes';
 import { PersonalAgentInputRequest, PersonalAgentPendingItem } from '../types';
@@ -1975,6 +1975,24 @@ export class PostgresStore implements DurableRoomStore {
     return { id: row.id, clientId: row.client_id, roomId: row.room_id, turnId: row.turn_id,
       kind: row.kind, ...(row.data ? { data: row.data } : {}), title: row.title, summary: row.summary, filename: row.filename, mimeType: row.mime_type,
       byteSize: Number(row.byte_size), objectKey: row.object_key, createdAt: toIsoString(row.created_at) };
+  }
+
+  async readPersonalAgentResultPage(clientId: string, { roomId, limit, beforeId, afterId }: PersonalAgentResultPageOptions) {
+    // Compare the stored timestamps directly to retain sub-millisecond precision.
+    // A missing anchor has no row. A valid but exhausted page has one null match.
+    const order = afterId ? 'ASC' : 'DESC';
+    const { rows } = await this.pool.query(`
+      SELECT r.* FROM (
+        SELECT created_at, id FROM personal_agent_results WHERE client_id = $1 AND room_id = $2 AND id = $3
+        UNION ALL SELECT NULL, NULL WHERE $3::text IS NULL
+      ) anchor
+      LEFT JOIN personal_agent_results r ON r.client_id = $1 AND r.room_id = $2
+        AND (anchor.id IS NULL OR (r.created_at, r.id) ${afterId ? '>' : '<'} (anchor.created_at, anchor.id))
+      ORDER BY r.created_at ${order}, r.id ${order}
+      LIMIT $4`, [clientId, roomId, beforeId ?? afterId ?? null, limit + 1]);
+    if (!rows.length) return null;
+    const results = rows[0].id ? rows.slice(0, limit).map(row => this.mapPersonalAgentResult(row)) : [];
+    return { results: afterId ? results.reverse() : results, hasMore: rows.length > limit };
   }
 
   async readPersonalAgentResults(clientId: string, options: { id?: string; roomId?: string; turnId?: string; limit?: number; offset?: number } = {}): Promise<{ results: PersonalAgentResult[]; total: number }> {

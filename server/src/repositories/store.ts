@@ -38,6 +38,12 @@ export interface PersonalAgentRound {
 }
 export type PersonalAgentRoundResult = { room: Room } | { notification: PersonalAgentNotification } | null;
 export type PersonalAgentRoundInput = PersonalAgentInputRequest & { continuationPending?: boolean };
+export interface PersonalAgentResultPageOptions {
+  roomId: string;
+  limit: number;
+  beforeId?: string;
+  afterId?: string;
+}
 export type PersonalAgentWatchVersion = string | Pick<PersonalAgentWatch, 'epoch' | 'status'>;
 
 export interface ClientPresenceEventInput {
@@ -866,6 +872,7 @@ export interface DurableRoomStore {
   linkPersonalAgentTaskFile?(clientId:string,fileId:string,claim:{roomId:string;turnId:string}):Promise<boolean>;
   readPersonalAgentFiles?(clientId: string, options?: { id?: string; roomId?:string; limit?: number; offset?: number }): Promise<{ files: PersonalAgentFile[]; total: number }>;
   savePersonalAgentResult?(result: PersonalAgentResult): Promise<PersonalAgentResult | null>;
+  readPersonalAgentResultPage?(clientId: string, options: PersonalAgentResultPageOptions): Promise<{ results: PersonalAgentResult[]; hasMore: boolean } | null>;
   readPersonalAgentResults?(clientId: string, options?: { id?: string; roomId?: string; turnId?: string; limit?: number; offset?: number }): Promise<{ results: PersonalAgentResult[]; total: number }>;
   getPersonalAgentProfile?(clientId: string): Promise<PersonalAgentProfile | null>;
   ensurePersonalAgentProfile?(clientId: string): Promise<PersonalAgentProfile>;
@@ -1244,6 +1251,10 @@ export class CompositeRoomStore implements RoomStore {
   savePersonalAgentResult(result: PersonalAgentResult) {
     if (!this.durableStore.savePersonalAgentResult) throw new Error('Personal results require PostgreSQL');
     return this.durableStore.savePersonalAgentResult(result);
+  }
+
+  readPersonalAgentResultPage(clientId: string, options: PersonalAgentResultPageOptions) {
+    return this.durableStore.readPersonalAgentResultPage!(clientId, options);
   }
 
   readPersonalAgentResults(clientId: string, options?: { id?: string; roomId?: string; turnId?: string; limit?: number; offset?: number }) {

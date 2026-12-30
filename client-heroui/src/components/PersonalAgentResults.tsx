@@ -4,7 +4,7 @@ import { Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PersonalAgentStructuredResult } from './PersonalAgentStructuredResult';
 import { MarkdownContent } from './MarkdownContent';
-import { readPersonalAgentResultFile, readPersonalAgentResults, type PersonalAgentResult } from '../utils/personalAgent';
+import { readPersonalAgentResultFile, readPersonalAgentResults, readRecentPersonalAgentResults, type PersonalAgentResult } from '../utils/personalAgent';
 import type { RoomAgentTurn } from '../utils/types';
 
 // The opaque frame keeps generated HTML away from the app's account credentials.
@@ -32,8 +32,8 @@ export function PersonalAgentResults(props: ResultProps) {
 const accessLost = (failure: unknown) => [401,403,404].includes((failure as {status?:number})?.status ?? 0);
 
 // Each action retries its own original file, independently of list refreshes.
-function ResultFileButton({ result, download = false, busy, open }: {
-  result: PersonalAgentResult; download?: boolean; busy: string;
+function ResultFileButton({ result, download = false, busy, open, titleId }: {
+  result: PersonalAgentResult; download?: boolean; busy: string; titleId?:string;
   open: (file: PersonalAgentResult, download: boolean) => Promise<string | undefined>;
 }) {
   const { t } = useTranslation();
@@ -43,7 +43,7 @@ function ResultFileButton({ result, download = false, busy, open }: {
   const pending = busy === (download ? 'download:' + result.id : result.id);
   return <>
     <Button size="sm" className="min-h-11 rounded-lg" color={download ? 'default' : 'secondary'} variant={download ? 'light' : 'flat'}
-      aria-disabled={Boolean(busy)} aria-busy={pending} aria-describedby={message ? errorId : undefined}
+      aria-disabled={Boolean(busy)} aria-busy={pending} aria-describedby={message ? [titleId,errorId].filter(Boolean).join(' ') : titleId}
       onPress={() => { if (!busy) void open(result, download).then(setMessage); }}
       startContent={pending ? <Spinner size="sm" /> : download ? <Download size={16} aria-hidden /> : undefined}>
       {message ? t('retry') : action}
@@ -77,15 +77,21 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
   clientId: string; current: RoomAgentTurn; inline: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const [results, setResults] = React.useState<PersonalAgentResult[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [pageError, setPageError] = React.useState<{message:string; more:boolean}>();
+  const listId = React.useId();
+  const recent = turnId === undefined;
+  const [{results,hasMore}, setPage] = React.useState<{results:PersonalAgentResult[];hasMore:boolean}>({results:[],hasMore:false});
+  const [refreshError, setRefreshError] = React.useState<string>();
+  const [moreError, setMoreError] = React.useState<string>();
   const [revoked, setRevoked] = React.useState(false);
   const [busy, setBusy] = React.useState('');
   const [preview, setPreview] = React.useState<{ result: PersonalAgentResult; text?: string; url?: string }>();
   const [account] = React.useState(() => localStorage.getItem('clientId'));
   const revision = React.useRef(0);
   const queue = React.useRef(Promise.resolve());
+  const newest = React.useRef<string>();
+  const moreButton = React.useRef<HTMLButtonElement>(null);
+  const retryButton = React.useRef<HTMLButtonElement>(null);
+  const focusResult = React.useRef<string>();
   const urls = React.useRef(new Set<string>());
   const release = React.useCallback((url: string) => {
     if (urls.current.delete(url)) URL.revokeObjectURL(url);
@@ -101,12 +107,12 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
     const message = failure instanceof Error ? failure.message : '';
     if (accessLost(failure)) {
       invalidate();
-      setPageError({message, more:false});
-      setRevoked(true); setPreview(undefined); setResults([]); setTotal(0); setBusy('');
-    } else {
-      // Keep the user's pending page even if the first-page poll also fails.
-      setPageError(previous => !offset && previous?.more ? previous : {message, more:!!offset});
-    }
+      setRefreshError(message);
+      setMoreError(undefined);
+      newest.current = undefined;
+      setRevoked(true); setPreview(undefined); setPage({results:[],hasMore:false}); setBusy('');
+    } else if (offset) setMoreError(message);
+    else setRefreshError(message);
   }, [invalidate]);
   const active = React.useCallback((version: number) => {
     if (revision.current !== version) return false;
@@ -115,31 +121,61 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
     return false;
   }, [account, fail]);
 
+  // Follow new saves from the nearest page out. A failed batch resumes at the last accepted ID.
+  const loadRecent = React.useCallback(async (version:number, beforeId?:string) => {
+    do {
+      const afterId = beforeId ? undefined : newest.current;
+      const cursor = beforeId ? {beforeId} : afterId ? {afterId} : undefined;
+      const found = await readRecentPersonalAgentResults(clientId, roomId, cursor);
+      if (!active(version)) return;
+      const first = found.results[0]?.id;
+      if (!beforeId && first) newest.current = first;
+      const button = beforeId ? moreButton.current : retryButton.current;
+      if (button && document.activeElement === button) focusResult.current = first ?? beforeId ?? newest.current;
+      if (first || !afterId) setPage(previous => {
+        const items = beforeId ? [...previous.results,...found.results] : [...found.results,...previous.results];
+        return {
+          results: [...new Map(items.map(item => [item.id,item])).values()],
+          hasMore: afterId ? previous.hasMore : found.hasMore,
+        };
+      });
+      if (!afterId || !found.hasMore || !first || first === afterId) break;
+    } while (true);
+    if (beforeId) setMoreError(undefined);
+    else setRefreshError(undefined);
+  }, [clientId, roomId, active]);
+
   // Serialize refreshes and pagination so a slow first page cannot undo "more".
-  const load = React.useCallback((offset = 0) => {
+  const load = React.useCallback((offset = 0, beforeId?:string) => {
     const version = revision.current;
     if (offset) setBusy('more');
     queue.current = queue.current.then(async () => {
       if (!active(version)) return;
       try {
+        if (turnId === undefined) {
+          await loadRecent(version,beforeId);
+          return;
+        }
         const found = offset
           ? await readPersonalAgentResults(clientId, roomId, turnId, offset)
           : await readPersonalAgentResults(clientId, roomId, turnId);
         if (!active(version)) return;
-        setResults(previous => {
-          if (offset) return previous.length === offset ? [...previous, ...found.results] : previous;
+        setPage(previous => {
+          if (offset && previous.results.length !== offset) return previous;
           // Saved results are immutable and ordered oldest first. Only retain a matching prefix's tail.
-          if (!found.results.length || !found.results.every((item, i) => item.id === previous[i]?.id)) return found.results;
-          return [...found.results, ...previous.slice(found.results.length, found.total)];
+          const prefix = found.results.length && found.results.every((item, i) => item.id === previous.results[i]?.id);
+          const results = offset ? [...previous.results, ...found.results] : prefix
+            ? [...found.results, ...previous.results.slice(found.results.length, found.total)] : found.results;
+          return {results, hasMore:results.length < found.total};
         });
         // A successful first-page poll does not recover a failed next page.
-        setPageError(previous => !offset && previous?.more && found.total > found.results.length ? previous : undefined);
-        setTotal(found.total);
+        setRefreshError(undefined);
+        if (offset || found.total <= found.results.length) setMoreError(undefined);
       } catch (failure) { if (active(version)) fail(failure,offset); }
       finally { if (offset && active(version)) setBusy(''); }
     });
     return queue.current;
-  }, [clientId, roomId, turnId, active, fail]);
+  }, [clientId, roomId, turnId, active, fail, loadRecent]);
   React.useEffect(() => {
     if (revoked) return;
     let reading = false;
@@ -182,40 +218,62 @@ function ResultList({ clientId, current, roomId, turns, turnId, inline }: Result
       else return (failure instanceof Error && failure.message.trim()) || t('personalAgentLoadFailed');
     } finally { if (active(version)) setBusy(''); }
   };
-  const failure = pageError?.message;
+  const retryOffset = !recent && moreError !== undefined;
+  const failure = retryOffset ? moreError : refreshError;
   if (!results.length && failure === undefined && !preview) return null;
+  const retry = failure !== undefined && <div className="text-sm" role="alert">
+    <p id={listId+'-error'} className="text-danger">{failure || t('personalAgentLoadFailed')}</p>
+    <Button ref={retryButton} size="sm" variant="light" className="min-h-11 rounded-lg" aria-describedby={listId+'-error'}
+      isDisabled={!recent && Boolean(busy)} aria-disabled={Boolean(busy)} onPress={() => {
+        if (busy) return;
+        if (revoked) setRevoked(false);
+        else void load(retryOffset ? results.length : 0);
+      }}>{t('retry')}</Button>
+  </div>;
   const ordinals = new Map(turns.map((turn, index) => [turn.id, index + 1]));
-  return <div className="mx-auto w-full max-w-3xl space-y-3 px-1">
+  return <div className={`mx-auto w-full max-w-3xl px-1 ${recent ? '' : 'space-y-3'}`}>
+    {recent && retry}
     {results.map(result => {
       const canPreview = !result.data && (result.mimeType.startsWith('text/') || result.mimeType.startsWith('image/') || result.mimeType === 'application/pdf');
+      const titleId = recent ? `${listId}-${result.id}` : undefined;
+      const summary = result.kind !== 'finance' && result.summary && <p className="whitespace-pre-wrap text-sm leading-6 text-default-600">{result.summary}</p>;
       const format = result.kind === 'web' ? t('personalResultKind_web') : result.kind === 'plan' ? t('personalResultKind_plan')
         : result.kind === 'document' ? result.filename.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase() : undefined;
-      return <article key={result.id} className="space-y-2 rounded-lg bg-content2 px-3 py-2 [overflow-wrap:anywhere]" data-testid="personal-result-card">
+      return <article key={result.id} data-testid="personal-result-card"
+        className={`space-y-2 [overflow-wrap:anywhere] ${recent ? 'border-b border-divider py-3 first:pt-0 last:border-0' : 'rounded-lg bg-content2 px-3 py-2'}`}
+        ref={row => {
+          if (row && focusResult.current === result.id) {
+            focusResult.current = undefined;
+            row.querySelector('button')?.focus();
+          }
+        }}>
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div className={`min-w-0 flex-1 ${result.kind === 'finance' ? 'basis-24' : 'basis-32'}`}>
-            {result.kind !== 'finance' && <h3 className="text-base font-semibold">{result.title}</h3>}
+          <div className={`min-w-0 flex-1 ${recent ? 'basis-48 space-y-1' : result.kind === 'finance' ? 'basis-24' : 'basis-32'}`}>
+            {result.kind !== 'finance' ? <h3 id={titleId} className="text-base font-semibold">{result.title}</h3>
+              : recent && <span id={titleId} className="sr-only">{result.title}</span>}
             <p className="text-xs text-default-600" title={result.turnId}>
               {!inline && <>{t('personalResultSourceTurn', {turn: ordinals.get(result.turnId) ?? result.turnId})} · </>}
               {format && <><span>{format}</span> · </>}
               <time className="inline-block" dateTime={result.createdAt} title={new Date(result.createdAt).toLocaleString(i18n.language)}>{new Date(result.createdAt).toLocaleString(i18n.language, {dateStyle:'short',timeStyle:'short'})}</time>
             </p>
+            {recent && summary}
           </div>
           <div className="flex min-w-0 max-w-full flex-wrap gap-1">
-            {canPreview && <ResultFileButton result={result} busy={busy} open={open}/>}
-            <ResultFileButton result={result} download busy={busy} open={open}/>
+            {canPreview && <ResultFileButton result={result} busy={busy} open={open} titleId={titleId}/>}
+            <ResultFileButton result={result} download busy={busy} open={open} titleId={titleId}/>
           </div>
         </div>
-        {result.kind !== 'finance' && result.summary && <p className="whitespace-pre-wrap text-sm leading-6 text-default-600">{result.summary}</p>}
+        {!recent && summary}
         {result.data && <PersonalAgentStructuredResult clientId={clientId} result={result}/>}
       </article>;
     })}
-    {results.length < total && !pageError?.more && <Button size="sm" variant="light" className="min-h-11 rounded-lg" isDisabled={Boolean(busy)} onPress={() => void load(results.length)}>{t('personalResultMore')}</Button>}
-    {failure !== undefined && <div className="text-sm" role="alert"><p className="text-danger">{failure || t('personalAgentLoadFailed')}</p>
-      <Button size="sm" variant="light" className="min-h-11 rounded-lg" isDisabled={Boolean(busy)} onPress={() => {
-        if (revoked) setRevoked(false);
-        else void load(pageError?.more ? results.length : 0);
-      }}>{t('retry')}</Button>
-    </div>}
+    {hasMore && !retryOffset && <Button ref={moreButton} size="sm" variant="light" className="min-h-11 rounded-lg"
+      isDisabled={!recent && Boolean(busy)} aria-disabled={Boolean(busy)} aria-describedby={moreError !== undefined ? listId+'-more' : undefined}
+      aria-busy={busy === 'more'} onPress={() => {if (!busy) void load(results.length,results.at(-1)?.id);}}>
+      {t(moreError !== undefined ? 'retry' : 'personalResultMore')}
+    </Button>}
+    {recent && moreError !== undefined && <p id={listId+'-more'} className="text-sm text-danger" role="alert">{moreError || t('personalAgentLoadFailed')}</p>}
+    {!recent && retry}
     {!revoked && <Modal isOpen={Boolean(preview)} onClose={() => setPreview(undefined)} size="4xl" scrollBehavior="inside" classNames={{ base: 'max-h-[90dvh] rounded-xl bg-content1 shadow-none' }}>
       <ModalContent className="personal-agent-theme">{preview && <><ModalHeader className="min-w-0 pe-12 [overflow-wrap:anywhere]">{preview.result.title}</ModalHeader>
         <ModalBody>

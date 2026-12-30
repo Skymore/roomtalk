@@ -2619,6 +2619,49 @@ test.describe('personal updates across devices', () => {
     await expect(page.getByRole('heading', {name: question})).toHaveCount(0);
   });
 
+  test('shows newest task results first and retries the same older page after an insertion', async ({page}) => {
+    const {headers, roomId, turnId, noticeId} = await prepare(page, false);
+    const clientId = headers['X-Client-Id'];
+    const {pool, store} = openReviewStore();
+    const insert = (start: number, end: number) => pool.query(`
+      INSERT INTO personal_agent_results
+        (id,client_id,room_id,turn_id,kind,title,summary,filename,mime_type,byte_size,object_key,created_at)
+      SELECT $1 || '-' || n, $2, $1, $3, 'plan', 'Route ' || n, '', 'plan.md', 'text/markdown', 16,
+        $1 || '/' || n, '2026-12-01 12:00Z'::timestamptz + n * interval '1 second'
+      FROM generate_series($4::int, $5::int) n`, [roomId,clientId,turnId,start,end]);
+    try {
+      await insert(1, 11);
+      await store.savePersonalAgentNotification({id:noticeId, clientId, eventKey:noticeId, roomId,
+        kind:'task_complete', title, body:'Routes ready', createdAt:new Date().toISOString()});
+      await page.setViewportSize({width:320, height:660});
+      await page.goto(`/?personal=1&notification=${encodeURIComponent(noticeId)}`);
+      const dialog = page.getByRole('dialog', {name:title, exact:true});
+      const cards = dialog.getByTestId('personal-result-card');
+      await expect(cards).toHaveCount(10);
+      await expect(cards.first().getByRole('heading')).toHaveText('Route 11');
+      await insert(12, 12);
+      const anchors: string[] = [];
+      await page.route('**/api/personal-agent/results?*', route => {
+        const anchor = new URL(route.request().url()).searchParams.get('beforeId');
+        if (anchor) {
+          anchors.push(anchor);
+          if (anchors.length === 1) return route.fulfill({status:503, json:{error:'Offline'}});
+        }
+        return route.continue();
+      });
+      await dialog.getByRole('button', {name:'More results', exact:true}).press('Enter');
+      const retry = dialog.getByRole('button', {name:'Retry', exact:true});
+      await expect(retry).toBeFocused();
+      await expect(cards).toHaveCount(10);
+      await retry.press('Enter');
+      await expect(cards).toHaveCount(11);
+      await expect(cards.last().getByRole('button', {name:'Open', exact:true})).toBeFocused();
+      await expect(cards.getByRole('heading')).toHaveText(Array.from({length:11}, (_, i) => 'Route ' + (11-i)));
+      expect(anchors).toEqual([roomId+'-2', roomId+'-2']);
+      expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    } finally { await pool.end(); }
+  });
+
   test('opens a live service worker message once without replacing a mobile draft', async ({page, context}) => {
     const {noticeId} = await prepare(page);
     await page.setViewportSize({width: 390, height: 844});

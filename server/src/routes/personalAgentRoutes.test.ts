@@ -4,6 +4,7 @@ import { AddressInfo } from 'node:net';
 import express from 'express';
 import { registerPersonalAgentRoutes, PersonalAgentRouteOptions } from './personalAgentRoutes';
 import { PersonalAgentIdeaService } from '../services/personalAgentIdeas';
+import { PersonalAgentResultService } from '../services/personalAgentResults';
 import { PersonalAgentGoogleService } from '../services/personalAgentGoogle';
 import { PersonalGoogleError } from '../services/personalAgentGoogleAuth';
 import { getRoomActor, authorizeRoomAction } from '../socket/roomAuthorization';
@@ -22,7 +23,7 @@ const profile: PersonalAgentProfile = {
 const closes: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(closes.splice(0).map(close => close())); });
 
-async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas' | 'tasks' | 'reviewDecided'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
+async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 'ideas' | 'tasks' | 'results' | 'reviewDecided'> = {}, overrides: Partial<PersonalAgentRouteOptions['store']> = {}) {
   const profiles = new Map([['owner', { ...profile }], ['other', { ...profile, clientId: 'other', mainRoomId: 'other-main' }]]);
   const goals = new Map<string, PersonalAgentGoal>();
   const interrupted: string[] = [];
@@ -91,6 +92,34 @@ async function startServer(services: Pick<PersonalAgentRouteOptions, 'google' | 
 }
 
 describe('personal agent API', () => {
+  it('serves newest results only for an authenticated room and rejects mixed pagination', async () => {
+    const calls: unknown[] = [];
+    const results = new PersonalAgentResultService({
+      async readPersonalAgentResultPage(clientId: string, page: { beforeId?: string }) {
+        calls.push([clientId, page]);
+        if (page.beforeId) return null;
+        return { results: [{ id: 'new', clientId, objectKey: 'private' }], hasMore: false };
+      },
+      async readPersonalAgentResults() { return { results: [], total: 0 }; },
+    } as any, {} as any, {} as any);
+    const { request, base } = await startServer({ results });
+    const path = '/api/personal-agent/results?clientId=owner';
+    const newest = path + '&roomId=room&order=newest';
+    assert.equal((await fetch(base + newest)).status, 401);
+    assert.equal((await request(newest, 'other')).status, 401);
+    assert.equal((await request(path + '&order=newest')).status, 400);
+    assert.equal((await request(path + '&roomId=room&beforeId=a')).status, 400);
+    for (const invalid of ['offset=0', 'turnId=turn', 'id=id', 'beforeId=a&afterId=b', 'beforeId=', 'afterId=a&afterId=b', 'limit=0', 'limit=101']) {
+      assert.equal((await request(newest + '&' + invalid)).status, 400, invalid);
+    }
+    assert.deepEqual(await (await request(path + '&turnId=turn&offset=50')).json(), { results: [], total: 0 });
+    const page = await request(newest + '&afterId=old');
+    assert.match(page.headers.get('cache-control') || '', /no-store/);
+    assert.deepEqual(await page.json(), { results: [{ id: 'new' }], hasMore: false });
+    assert.equal((await request(newest + '&beforeId=gone&limit=5')).status, 404);
+    assert.deepEqual(calls, [['owner', { roomId: 'room', limit: 10, afterId: 'old' }], ['owner', { roomId: 'room', limit: 5, beforeId: 'gone' }]]);
+  });
+
   it('passes the displayed connection to thread and events reads and rejects ambiguous sources', async () => {
     const grants: (string | undefined)[] = [];
     const read = async (owner: string, _resource: unknown, expected?: string) => {

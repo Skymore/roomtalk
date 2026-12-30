@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { RoomStore } from '../repositories/store';
+import { PersonalAgentResultPageOptions, RoomStore } from '../repositories/store';
 import { PersonalAgentResult } from '../types';
 import { MediaObjectStorage } from './mediaObjectStorage';
 import { analyzeSpending } from './personalAgentFinance';
@@ -22,6 +22,18 @@ const mimeTypes: Record<string, string> = {
 
 export class PersonalAgentResultService {
   constructor(private readonly store: RoomStore, private readonly storage: MediaObjectStorage, private readonly logger: Logger) {}
+
+  async newest(clientId: string, query: Record<string, unknown>) {
+    const limit = Number(query.limit ?? 10);
+    if (query.order !== 'newest' || query.offset !== undefined || query.turnId !== undefined || query.id !== undefined ||
+        (query.beforeId !== undefined && query.afterId !== undefined) || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new RangeError('Invalid result page');
+    }
+    const options: PersonalAgentResultPageOptions = { roomId: text(query.roomId, 'roomId', 100), limit };
+    for (const key of ['beforeId', 'afterId'] as const) if (query[key] !== undefined) options[key] = text(query[key], key, 100);
+    const page = await this.store.readPersonalAgentResultPage!(clientId, options);
+    return page && { results: page.results.map(personalResultMetadata), hasMore: page.hasMore };
+  }
 
   async list(clientId: string, query: Record<string, unknown>) {
     const limit = Number(query.limit ?? 50), offset = Number(query.offset ?? 0);

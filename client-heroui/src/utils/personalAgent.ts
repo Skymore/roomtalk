@@ -167,6 +167,10 @@ export interface PersonalAgentResult {
 }
 export const readPersonalAgentResults = (clientId: string, roomId: string, turnId?: string, offset = 0) =>
   request<{ results: PersonalAgentResult[]; total: number }>(clientId, `/results?${new URLSearchParams({ roomId, ...(turnId === undefined ? {} : { turnId }), offset: String(offset), limit: '50' })}`);
+export const readRecentPersonalAgentResults = (clientId: string, roomId: string, cursor?: {beforeId:string} | {afterId:string}) => {
+  const query = new URLSearchParams({ roomId, order: 'newest', limit: '10', ...cursor });
+  return request<{ results: PersonalAgentResult[]; hasMore: boolean }>(clientId, `/results?${query}`);
+};
 export const readPersonalAgentResultFile = (clientId: string, id: string) =>
   readPersonalAgentBlob(clientId, `/api/personal-agent/results/${encodeURIComponent(id)}/content?clientId=${encodeURIComponent(clientId)}`, 'Unable to open result');
 
