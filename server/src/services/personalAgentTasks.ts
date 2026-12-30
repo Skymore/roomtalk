@@ -172,6 +172,7 @@ export class PersonalAgentTaskService {
       if(action==='retry')throw new RangeError('Resume paused tracking to continue');
       await this.continuation.tracking.controlWatch(clientId,watch,{
         action: action === 'cancel' ? 'stop' : action,
+        expectedControlVersion: input.expectedControlVersion,
         expectedUpdatedAt: input.expectedUpdatedAt,
       });
       return {room:(await this.detail(clientId,roomId)).room};

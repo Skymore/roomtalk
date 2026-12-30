@@ -13,8 +13,10 @@ const field = (value: unknown, name: string, limit = 100) => {
   if (typeof value !== 'string' || !value.trim() || value.length > limit) throw new RangeError(`Invalid ${name}`);
   return value.trim();
 };
-export const personalWatchMetadata = ({ clientId: _owner, epoch: _epoch, lastText, ...watch }: PersonalAgentWatch) =>
-  ({ ...watch, ...(lastText !== undefined ? { lastExcerpt: lastText.slice(0, 1000) } : {}) });
+// A routine check leaves the epoch alone, including when the fifth failure pauses the watch.
+const controlVersion = (epoch: number, status: PersonalAgentWatch['status']) => `${epoch}:${status}`;
+export const personalWatchMetadata = ({ clientId: _owner, epoch, lastText, ...watch }: PersonalAgentWatch) =>
+  ({ ...watch, controlVersion: controlVersion(epoch, watch.status), ...(lastText !== undefined ? { lastExcerpt: lastText.slice(0, 1000) } : {}) });
 export const personalNotificationMetadata = ({ clientId: _owner, eventKey: _key, ...notice }: PersonalAgentNotification) => notice;
 export const personalPageOptions = (query: Record<string, unknown>) => {
   const limit=Number(query.limit ?? 50), offset=Number(query.offset ?? 0);
@@ -99,7 +101,9 @@ export class PersonalAgentTrackingService {
       ? { epoch: current.epoch, status: current.status }
       : field(body.expectedUpdatedAt, 'watch version');
     if (typeof expected === 'string' && !Number.isFinite(Date.parse(expected))) throw new RangeError('Invalid watch version');
-    const watch=await this.store.controlPersonalAgentWatch!(clientId,current.id,action as 'pause'|'resume'|'check'|'stop',expected);
+    const versionMatches = body.expectedControlVersion === undefined ||
+      body.expectedControlVersion === controlVersion(current.epoch, current.status);
+    const watch=versionMatches && await this.store.controlPersonalAgentWatch!(clientId,current.id,action as 'pause'|'resume'|'check'|'stop',expected);
     if(!watch)throw new PersonalAgentTrackingError('The watch changed. Refresh before trying again.',409);
     if(action==='resume'||action==='check')this.wake();
     return {watch:personalWatchMetadata(watch)};

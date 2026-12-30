@@ -357,6 +357,65 @@ describe('task controls and confirmation reads',()=>{
   const failure=(status:number)=>Object.assign(new Error('Request interrupted'),{status});
   const click=(name:string)=>act(async()=>{fireEvent.click(screen.getByRole('button',{name}));});
 
+  function monitor(status:'active'|'paused',controlVersion:string):PersonalAgentTaskDetail {
+    return {
+      room:{...detail().room,name:'Tickets',personalAgentTaskKind:'monitor',personalAgentTaskStatus:status==='active'?'scheduled':'paused'},
+      watch:{id:'watch',roomId:'task',title:'Tickets',url:'https://example.org',condition:'change',value:'',
+        intervalMinutes:15,checks:2,failures:0,createdAt:now,updatedAt:now,status,controlVersion},
+      turns:[],messages:[],actions:[],requests:[],hasMore:false,canRetry:false,
+    };
+  }
+
+  it('refreshes a conflicting watch once and leaves the next action to the user',async()=>{
+    const paused=monitor('paused','0:paused');
+    api.readPersonalAgentTask.mockResolvedValueOnce(monitor('active','0:active')).mockResolvedValueOnce(paused);
+    api.controlPersonalAgentTask.mockRejectedValueOnce(failure(409));
+    await act(async()=>{open();});
+    screen.getByRole('button',{name:'personalTaskCancel'}).focus();
+    await click('personalTaskCancel');
+    expect(api.controlPersonalAgentTask.mock.calls).toEqual([['owner','task','cancel','0:active']]);
+    expect(api.readPersonalAgentTask).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert').textContent).toBe('personalWatchChanged');
+    expect(screen.getByText('personalAgentPaused')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByText('Tickets'));
+    const active=monitor('active','1:active');
+    api.controlPersonalAgentTask.mockResolvedValueOnce({room:active.room});
+    api.readPersonalAgentTask.mockResolvedValueOnce(active);
+    await click('personalAgentResume');
+    expect(api.controlPersonalAgentTask).toHaveBeenLastCalledWith('owner','task','resume','0:paused');
+    expect(screen.queryByText('personalWatchChanged')).toBeNull();
+  });
+
+  it('keeps stale controls locked after a conflict read fails, then uses the refreshed version',async()=>{
+    api.readPersonalAgentTask.mockResolvedValueOnce(monitor('active','0:active')).mockRejectedValueOnce(failure(503))
+      .mockResolvedValueOnce(monitor('active','2:active'));
+    api.controlPersonalAgentTask.mockRejectedValueOnce(failure(409)).mockRejectedValueOnce(failure(403));
+    await act(async()=>{open();});
+    await click('personalTaskCancel');
+    expect(screen.getByText('personalTaskRefreshFailed')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'personalTaskCancel'})).toHaveProperty('disabled',true);
+    await click('refresh');
+    expect(api.controlPersonalAgentTask).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toBe('personalWatchChanged');
+    await click('personalAgentPause');
+    expect(api.controlPersonalAgentTask).toHaveBeenLastCalledWith('owner','task','pause','2:active');
+    expect(screen.getByRole('alert').textContent).toBe('personalPendingUnavailable');
+    expect(screen.queryByText('Tickets')).toBeNull();
+  });
+
+  it('clears the watch when the conflict refresh loses access',async()=>{
+    const onUnavailable=vi.fn();
+    api.readPersonalAgentTask.mockResolvedValueOnce(monitor('active','0:active')).mockRejectedValueOnce(failure(401));
+    api.controlPersonalAgentTask.mockRejectedValueOnce(failure(409));
+    render(<PersonalAgentTaskDetailView clientId="owner" roomId="task" isOpen onUnavailable={onUnavailable} onClose={vi.fn()} onSubmit={vi.fn()}/>);
+    await screen.findByText('Tickets');
+    await click('personalAgentPause');
+    expect(onUnavailable).toHaveBeenCalledWith(false,401);
+    expect(screen.getByRole('alert').textContent).toBe('personalPendingUnavailable');
+    expect(screen.queryByText('Tickets')).toBeNull();
+    expect(api.controlPersonalAgentTask).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['pause','personalAgentPause','paused','personalTaskPausing'],
     ['cancel','personalTaskCancel','cancelled','personalAgentStopped'],

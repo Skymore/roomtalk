@@ -245,8 +245,24 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
     await page.getByRole('button', { name: 'Goals', exact: true }).click();
     await page.getByTestId('personal-watch-card').click();
-    await page.getByRole('dialog').getByRole('button',{name:'Pause',exact:true}).click();
+    // The other device pauses after this page has already prepared its check.
+    const visible = await readWatch();
+    const endpoint = `${serverURL}/api/personal-agent/watches/${visible.id}`;
+    await page.route(endpoint, async route => {
+      expect(route.request().postDataJSON()).toMatchObject({ action: 'check', expectedControlVersion: visible.controlVersion });
+      const pause = await request.patch(endpoint, { headers, data: { action: 'pause', expectedControlVersion: visible.controlVersion } });
+      expect(pause.ok()).toBe(true);
+      await route.continue();
+    }, { times: 1 });
+    await tracking.getByRole('button', { name: 'Check now', exact: true }).click();
+    await expect(tracking.getByRole('alert')).toContainText('Tracking changed');
+    await expect(tracking.getByRole('button', { name: 'Check now and resume', exact: true })).toBeVisible();
     await expect(page.getByRole('dialog').getByRole('button',{name:'Resume',exact:true})).toBeVisible();
+    const cancel = await request.post(`${serverURL}/api/personal-agent/tasks/${visible.roomId}/control`, {
+      headers, data: { action: 'cancel', expectedControlVersion: visible.controlVersion },
+    });
+    expect(cancel.status()).toBe(409);
+    expect(await readWatch()).toMatchObject({ status: 'paused', checks: visible.checks });
     await page.reload(); await page.getByRole('button', { name: 'Goals', exact: true }).click();
     await expect(page.getByTestId('personal-watch-card')).toContainText('Paused');
     await page.getByRole('button',{name:'Activity',exact:true}).click();

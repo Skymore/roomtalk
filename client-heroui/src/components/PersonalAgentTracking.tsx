@@ -29,7 +29,7 @@ import {Check,ChevronRight,CircleStop,Globe,Pause,Plus} from 'lucide-react';
 import {useTranslation} from 'react-i18next';
 import {visibleFieldLabel} from '../utils/accessibility';
 import {useInertOnExit} from '../hooks/useInertOnExit';
-import {readPersonalAgentWatches,createPersonalAgentWatch,controlPersonalAgentWatch,type PersonalAgentWatch} from '../utils/personalAgent';
+import {readPersonalAgentWatch,readPersonalAgentWatches,createPersonalAgentWatch,controlPersonalAgentWatch,type PersonalAgentWatch} from '../utils/personalAgent';
 import {PersonalSourceLink} from './PersonalInlineTools';
 
 type WatchPage={watches:PersonalAgentWatch[];total:number};
@@ -80,7 +80,7 @@ export function PersonalWatchSummary({watch}:{watch:PersonalAgentWatch}){
   </div>;
 }
 
-export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:string)=>void;showSuccess:(message:string)=>void;onTask:(id:string)=>void}>=({clientId,showError,onTask})=>{
+export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:string)=>void;accessLost:(error:unknown)=>boolean;onTask:(id:string)=>void}>=({clientId,showError,accessLost,onTask})=>{
   const {t,i18n}=useTranslation();
   const [page,setPage]=React.useState<WatchPage>({watches:[],total:0});
   const {watches,total}=page;
@@ -89,7 +89,7 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
   const [selected,setSelected]=React.useState<string>();
   const [showAll,setShowAll]=React.useState(false);
   const [createError,setCreateError]=React.useState('');
-  const [controlError,setControlError]=React.useState<{id:string;message:string}>();
+  const [controlError,setControlError]=React.useState<{id:string;message:string;retryRead?:boolean}>();
   const fieldId=React.useId();
   const createHint=React.useRef<HTMLParagraphElement>(null);
   const watchStatus=React.useRef<HTMLParagraphElement>(null);
@@ -119,16 +119,19 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
         }
         return result;
       });
-    }catch(error){if(live.current&&(!background||request.more))showError(error instanceof Error ? error.message : String(error));}
+    }catch(error){
+      if(!live.current || accessLost(error))return;
+      if(!background || request.more)showError(error instanceof Error ? error.message : String(error));
+    }
     finally{pending.current=undefined;if(live.current)setLoading(false)}
-  },[clientId,showError]);
+  },[clientId,showError,accessLost]);
   React.useEffect(()=>{void refresh();const timer=window.setInterval(()=>{if(!document.hidden)void refresh(false,true)},15000);return()=>window.clearInterval(timer)},[refresh]);
   const watch=watches.find(item=>item.id===selected);
   const createDialog=useInertOnExit(creating);
   const watchDialog=useInertOnExit(Boolean(watch));
   const saving=busy?.action==='create';
   const watchAction=busy?.id===selected?busy?.action:undefined;
-  const watchError=controlError?.id===selected?controlError?.message:watch?.error;
+  const failure=controlError?.id===selected?controlError:undefined;
   const create=async()=>{
     if(busy || createDialog.current?.inert)return;
     const minutes=Number(interval);
@@ -143,16 +146,42 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
       setPage(previous=>recordWatch(previous,saved.watch,true));
       setCreating(false);
       setTitle('');setUrl('');setValue('');setCondition('change');setInterval('15');
-    }catch(error){if(live.current)setCreateError(error instanceof Error?error.message:String(error));}
+    }catch(error){if(live.current && !accessLost(error))setCreateError(error instanceof Error?error.message:String(error));}
     finally{if(live.current)setBusy(undefined);}
   };
-  const act=async(watch:PersonalAgentWatch,action:'pause'|'resume'|'check'|'stop')=>{
+  const readAfterConflict=async(id:string)=>{
+    try{
+      const {watches:[current]}=await readPersonalAgentWatch(clientId,id);
+      if(!live.current)return;
+      if(!current){
+        setSelected(previous=>previous===id?undefined:previous);
+        showError(t('personalPendingUnavailable'));
+        void refresh();
+        return;
+      }
+      setPage(previous=>recordWatch(previous,current));
+      setControlError({id,message:t('personalWatchChanged')});
+    }catch(error){
+      if(live.current && !accessLost(error))setControlError({id,message:t('personalTaskRefreshFailed'),retryRead:true});
+    }
+  };
+  const act=async(watch:PersonalAgentWatch,action:'pause'|'resume'|'check'|'stop'|'refresh')=>{
     if(busy || watchDialog.current?.inert)return;
     if(watchDialog.current?.contains(document.activeElement))watchStatus.current?.focus();
     setBusy({id:watch.id,action});
-    setControlError(undefined);
-    try{const saved=await controlPersonalAgentWatch(clientId,watch,action);if(live.current)setPage(previous=>recordWatch(previous,saved.watch));}
-    catch(error){if(live.current)setControlError({id:watch.id,message:error instanceof Error?error.message:String(error)});}
+    try{
+      if(action==='refresh'){
+        await readAfterConflict(watch.id);
+        return;
+      }
+      setControlError(undefined);
+      const saved=await controlPersonalAgentWatch(clientId,watch,action);
+      if(live.current)setPage(previous=>recordWatch(previous,saved.watch));
+    }catch(error){
+      if(!live.current || accessLost(error))return;
+      if((error as {status?:number})?.status===409)await readAfterConflict(watch.id);
+      else setControlError({id:watch.id,message:error instanceof Error?error.message:String(error)});
+    }
     finally{if(live.current)setBusy(undefined);}
   };
   return <section aria-label={t('personalAgentTracking')} className="[&_button]:min-h-11">
@@ -165,11 +194,12 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
     </div>
     <div className="divide-y divide-divider">
       {(showAll?watches:watches.slice(0,3)).map(item=><button key={item.id} type="button" data-testid="personal-watch-card"
-        aria-label={t('personalWatchOpen',{title:item.title})} className="flex w-full items-center gap-3 py-3 text-left" onClick={()=>setSelected(item.id)}>
+        aria-label={t('personalWatchOpen',{title:item.title})} aria-describedby={fieldId+'-status-'+item.id}
+        className="flex w-full items-center gap-3 py-3 text-left" onClick={()=>setSelected(item.id)}>
         <span className="shrink-0 text-default-600" aria-hidden="true">{item.status==='active'?<Globe size={18}/>:item.status==='paused'?<Pause size={18}/>:<CircleStop size={18}/>}</span>
         <span className="min-w-0 flex-1">
           <span className="block [overflow-wrap:anywhere]">{item.title}</span>
-          <span className="mt-0.5 block text-sm text-default-600">{item.status==='active'?t('personalWatchChecking',{minutes:item.intervalMinutes}):t(item.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</span>
+          <span id={fieldId+'-status-'+item.id} className="mt-0.5 block text-sm text-default-600">{item.status==='active'?t('personalWatchChecking',{minutes:item.intervalMinutes}):t(item.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</span>
         </span>
         <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-default-500"/>
       </button>)}
@@ -193,10 +223,11 @@ export const PersonalAgentTracking:React.FC<{clientId:string;showError:(message:
       {watch.status==='active' && <p className="text-xs text-default-600">{t('personalWatchSourceNext',{time:watch.nextCheckAt?new Date(watch.nextCheckAt).toLocaleString(i18n.language):'—'})}</p>}
       {watch.lastExcerpt && <p className="line-clamp-5 whitespace-pre-wrap border-t border-divider pt-3 text-sm">{watch.lastExcerpt}</p>}
       <p ref={watchStatus} tabIndex={-1} className="font-medium">{t(watch.status==='active'?'personalWatchActive':watch.status==='stopped'?'personalWatchStopped':'personalWatchPaused')}</p>
-      {watchError && <p role="alert" className="text-sm text-danger">{watchError}</p>}
-      {watch.status!=='stopped' && <div className="flex flex-wrap gap-2 border-t border-divider pt-3">
+      {(failure || watch.error) && <p role="alert" className="text-sm text-danger">{failure?.message || watch.error}</p>}
+      {failure?.retryRead ? <Button size="sm" variant="flat" isDisabled={Boolean(busy)} isLoading={watchAction==='refresh'} onPress={()=>void act(watch,'refresh')}>{t('refresh')}</Button>
+      : watch.status!=='stopped' && <div className="flex flex-wrap gap-2 border-t border-divider pt-3">
         <Button size="sm" variant="flat" isLoading={watchAction==='pause'||watchAction==='resume'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,watch.status==='active'?'pause':'resume')}>{t(watch.status==='active'?'personalAgentPause':'personalAgentResume')}</Button>
-        <Button size="sm" color="secondary" isLoading={watchAction==='check'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,'check')}>{t('personalWatchCheckNow')}</Button>
+        <Button size="sm" color="secondary" className="h-auto whitespace-normal" isLoading={watchAction==='check'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,'check')}>{t(watch.status==='paused'?'personalWatchCheckAndResume':'personalWatchCheckNow')}</Button>
         <Button size="sm" color="danger" variant="light" isLoading={watchAction==='stop'} isDisabled={Boolean(busy)} onPress={()=>void act(watch,'stop')}>{t('personalWatchStop')}</Button>
       </div>}
       <Button size="sm" variant="light" onPress={()=>{setSelected(undefined);onTask(watch.roomId);}}>{t('personalUpdateViewTask')}</Button>

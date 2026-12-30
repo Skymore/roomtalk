@@ -233,6 +233,7 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
   const reading = React.useRef(false);
   const controlling = React.useRef(false);
   const [readError, setReadError] = React.useState<{key:string;message?:string}>();
+  const [watchChanged,setWatchChanged]=React.useState(false);
   const [checking, setChecking] = React.useState(false);
   const [answerChecks,setAnswerChecks]=React.useState<string[]>();
   const [draftRequests, setDraftRequests] = React.useState<PersonalAgentInputRequest[]>([]);
@@ -429,15 +430,24 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
     const version = ++readVersion.current;
     controlling.current = true;
     reading.current = true;
+    setWatchChanged(false);
     setBusy(true);
     try {
-      const {room} = await controlPersonalAgentTask(clientId, roomId, action);
+      const expected = detail?.watch?.controlVersion;
+      const {room} = await (expected ? controlPersonalAgentTask(clientId, roomId, action, expected)
+        : controlPersonalAgentTask(clientId, roomId, action));
       if (version !== readVersion.current) return;
       setDetail(current => current && {...current, room, queueIssue:undefined});
       controlling.current = false;
       await load();
     } catch (failure) {
       if (version !== readVersion.current || clearUnavailable(failure)) return;
+      if (detail?.watch && (failure as {status?:number})?.status===409) {
+        setWatchChanged(true);
+        controlling.current = false;
+        await load();
+        return;
+      }
       setReadError({key:'personalTaskControlUnconfirmed',message:failure instanceof Error ? failure.message.trim() : undefined});
       reading.current = false;
     } finally {
@@ -547,6 +557,7 @@ function TaskDetail({ clientId, roomId, goalTimeZone, requestId, onClose, onSubm
       </p>
       {detail.watch ? <section className="space-y-1">
         <h3 className="text-sm font-semibold">{t('personalAgentTracking')}</h3>
+        {watchChanged && !readError && <p role="alert" className="text-sm text-danger">{t('personalWatchChanged')}</p>}
         <PersonalWatchSummary watch={detail.watch}/>
         {detail.watch.lastExcerpt && <p className="select-text whitespace-pre-wrap pt-2 text-sm">{detail.watch.lastExcerpt}</p>}
         {detail.watch.error && <p role="alert" className="text-sm text-danger">{detail.watch.error}</p>}

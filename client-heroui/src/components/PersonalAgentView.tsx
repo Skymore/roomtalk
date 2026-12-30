@@ -177,6 +177,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   },[]);
   const ideas = usePersonalAgentIdeas(clientId,showError,denyAccess,tab==='ideas');
   const {receive:receiveIdeas,clear:clearIdeas} = ideas;
+  const accessLost = React.useCallback((error: unknown) => {
+    if (!denied(error)) return false;
+    denyAccess();
+    clearIdeas();
+    return true;
+  }, [denyAccess, clearIdeas]);
   const refresh = React.useCallback(async () => {
     const version = ++refreshVersion.current;
     const created = new Set<string>();
@@ -213,15 +219,12 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       receiveIdeas(agent.ideas,agent.ideasTotal);
       if (!profileDirty.current) setProfileDraft(agent.profile);
     } catch (error) {
-      if (!isCurrent()) return;
-      if (denied(error)) {
-        denyAccess();
-        clearIdeas();
-      } else showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
+      if (!isCurrent() || accessLost(error)) return;
+      showError(error instanceof Error ? error.message : t('personalAgentLoadFailed'));
     } finally {
       if (isCurrent()) setIsLoading(false);
     }
-  }, [clientId, showError, t, receiveIdeas, clearIdeas, denyAccess, refreshConnection]);
+  }, [clientId, showError, t, receiveIdeas, accessLost, refreshConnection]);
 
   const previousTab = React.useRef(tab);
   React.useEffect(() => {
@@ -325,10 +328,8 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
       showSuccess(t('personalAgentProfileSaved'));
     } catch (error) {
       if (access !== accessVersion.current || localStorage.getItem('clientId') !== clientId) return;
-      if (denied(error)) {
-        denyAccess();
-        clearIdeas();
-      } else if (error instanceof Error && 'status' in error && error.status === 409) await refresh();
+      if (accessLost(error)) return;
+      if (error instanceof Error && 'status' in error && error.status === 409) await refresh();
       else showError(error instanceof Error ? error.message : t('personalAgentUpdateFailed'));
     } finally {
       if (access === accessVersion.current) setIsBusy(false);
@@ -392,13 +393,13 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
         {tab === 'mail' && <PersonalAgentMail initialMail={initialMail} onMailOpened={()=>setInitialMail(undefined)} clientId={clientId} showError={showError} />}
         {tab === 'calendar' && <PersonalAgentCalendar clientId={clientId} />}
         {tab === 'files' && <PersonalAgentFiles key={clientId} clientId={clientId} initialFileId={fileId} onBack={()=>setTab('apps')} showError={showError} />}
-        {tab === 'tracking' && <PersonalAgentTracking key={clientId} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} />}
+        {tab === 'tracking' && <PersonalAgentTracking key={clientId} clientId={clientId} showError={showError} accessLost={accessLost} onTask={setTaskId} />}
 
         {tab === 'chats' && <div className="flex min-h-48 items-center justify-center"><Spinner label={t('personalAgentLoading')}/></div>}
 
         {tab === 'ideas' && <PersonalAgentIdeas clientId={clientId} list={ideas} />}
 
-        {tab === 'goals' && <><PersonalAgentTracking key={`${clientId}:goals`} clientId={clientId} showError={showError} showSuccess={showSuccess} onTask={setTaskId} /><PersonalAgentGoals clientId={clientId} goals={snapshot.goals} rooms={rooms} isConnected={isConnected}
+        {tab === 'goals' && <><PersonalAgentTracking key={`${clientId}:goals`} clientId={clientId} showError={showError} accessLost={accessLost} onTask={setTaskId} /><PersonalAgentGoals clientId={clientId} goals={snapshot.goals} rooms={rooms} isConnected={isConnected}
           onRoomSelect={onRoomSelect} onGoalsChange={updateGoal}
           onRefresh={()=>{setInboxRevision(revision=>revision+1);void refresh();}}
           showSuccess={showSuccess} showError={showError} /></>}

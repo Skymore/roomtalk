@@ -225,6 +225,7 @@ export interface PersonalAgentWatch {
   id: string; roomId: string; title: string; url: string;
   condition: 'change' | 'contains' | 'price_below'; value: string; intervalMinutes: number;
   status: 'active' | 'paused' | 'stopped'; checks: number; failures: number;
+  controlVersion?: string;
   nextCheckAt?: string; lastCheckedAt?: string; lastUrl?: string; lastTitle?: string; lastExcerpt?: string;
   error?: string; createdAt: string; updatedAt: string;
 }
@@ -241,8 +242,9 @@ export const readPersonalAgentPending = (clientId: string, offset = 0, limit = 2
 export const readPersonalAgentAction = (clientId: string, id: string) =>
   request<{action: PersonalGoogleAction}>(clientId, `/actions/${encodeURIComponent(id)}`);
 export const readPersonalAgentWatches = (clientId: string, offset = 0) => request<{watches: PersonalAgentWatch[]; total: number}>(clientId, `/watches?limit=50&offset=${offset}`);
+export const readPersonalAgentWatch = (clientId: string, id: string) => request<{watches: PersonalAgentWatch[]; total: number}>(clientId, `/watches?id=${encodeURIComponent(id)}`);
 export const createPersonalAgentWatch = (clientId: string, body: Pick<PersonalAgentWatch,'title'|'url'|'condition'|'value'|'intervalMinutes'>) => request<{watch: PersonalAgentWatch}>(clientId, '/watches', 'POST', body);
-export const controlPersonalAgentWatch = (clientId: string, watch: PersonalAgentWatch, action: 'pause'|'resume'|'check'|'stop') => request<{watch: PersonalAgentWatch}>(clientId, `/watches/${encodeURIComponent(watch.id)}`, 'PATCH', {action});
+export const controlPersonalAgentWatch = (clientId: string, watch: PersonalAgentWatch, action: 'pause'|'resume'|'check'|'stop') => request<{watch: PersonalAgentWatch}>(clientId, `/watches/${encodeURIComponent(watch.id)}`, 'PATCH', {action,expectedControlVersion:watch.controlVersion});
 export const removePersonalAgentWatch = (clientId: string, id: string) => request<{removed: boolean}>(clientId, `/watches/${encodeURIComponent(id)}`, 'DELETE');
 export const readPersonalAgentNotifications = (clientId: string, unread = false, offset = 0) => request<{notifications: PersonalAgentNotification[]; total: number; unread: number}>(clientId, `/notifications?unread=${unread}&limit=${unread ? 1 : 50}&offset=${offset}`);
 export const markPersonalAgentNotificationRead = (clientId: string, id: string) => request<{notification: PersonalAgentNotification}>(clientId, `/notifications/${encodeURIComponent(id)}/read`, 'POST');
@@ -319,7 +321,7 @@ export const readPersonalAgentTaskAnswers = (clientId:string,roomId:string,befor
   if (beforeAnswerId) query.set('beforeAnswerId',beforeAnswerId);
   return request<PersonalAgentAnswerPage>(clientId,`/tasks/${encodeURIComponent(roomId)}?${query}`);
 };
-export const controlPersonalAgentTask=(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry')=>request<{room:Room}>(clientId,`/tasks/${encodeURIComponent(roomId)}/control`,'POST',{action});
+export const controlPersonalAgentTask=(clientId:string,roomId:string,action:'pause'|'resume'|'cancel'|'retry',expectedControlVersion?:string)=>request<{room:Room}>(clientId,`/tasks/${encodeURIComponent(roomId)}/control`,'POST',{action,expectedControlVersion});
 type PersonalAnswer = NonNullable<PersonalAgentInputRequest['answer']>;
 export function samePersonalAgentAnswer(a: PersonalAnswer, b: PersonalAnswer) {
   return a.text === b.text && Object.keys(a.fields).length === Object.keys(b.fields).length &&

@@ -154,10 +154,12 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
   it('pauses immediately after resume even when a check commits first, without losing its result', async () => {
     const watch = await create();
     await tracking.control(owner, watch.id, { action: 'pause' });
-    await tracking.control(owner, watch.id, { action: 'resume' });
+    const restored = await tracking.control(owner, watch.id, { action: 'resume' });
     const resumed = await fresh(watch.id);
     const concurrent = trackingAfterRead(() => finish(resumed, 'Confirmed stock'));
-    const { watch: paused } = await concurrent.control(owner, watch.id, { action: 'pause' });
+    const { watch: paused } = await concurrent.control(owner, watch.id, {
+      action: 'pause', expectedControlVersion: restored.watch.controlVersion,
+    });
     assert.equal(paused.status, 'paused');
     assert.equal(paused.nextCheckAt, undefined);
     assert.equal(paused.checks, resumed.checks + 1);
@@ -175,11 +177,33 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
     const checked = await fresh(watch.id);
     assert.equal(checked.status, 'active');
     assert.equal(checked.checks, 1);
+    const latest = (await tracking.list(owner, { id: watch.id })).watches[0];
+    assert.equal(latest.controlVersion, '0:active');
+    await assert.rejects(tracking.control(owner, watch.id, {
+      action: 'pause', expectedUpdatedAt: watch.updatedAt, expectedControlVersion: latest.controlVersion,
+    }), { statusCode: 409 });
     await assert.rejects(tracking.control(other, watch.id, { action: 'stop' }), { statusCode: 404 });
     assert.equal(await store.controlPersonalAgentWatch(other, watch.id, 'stop', checked), null);
     assert.equal((await tracking.control(owner, watch.id, {
       action: 'pause', expectedUpdatedAt: checked.updatedAt,
     })).watch.status, 'paused');
+  });
+
+  it('checks the observed watch version before a manual check can undo a pause', async () => {
+    const watch = await create(), sameTitle = await create();
+    const visible = (await tracking.list(owner, { id: watch.id })).watches[0];
+    const check = { action: 'check', expectedControlVersion: visible.controlVersion };
+    const saved = await tracking.control(owner, watch.id, { action: 'pause' });
+    const paused = await fresh(watch.id);
+    await assert.rejects(tracking.control(owner, watch.id, check), { statusCode: 409 });
+    await assert.rejects(tracking.control(other, watch.id, check), { statusCode: 404 });
+    assert.deepEqual(await fresh(watch.id), paused);
+    assert.deepEqual(await fresh(sameTitle.id), sameTitle);
+    const current = await tracking.control(owner, watch.id, { action: 'check', expectedControlVersion: saved.watch.controlVersion });
+    assert.equal(current.watch.status, 'active');
+    const stop = { action: 'stop', expectedControlVersion: current.watch.controlVersion };
+    const stopped = await tracking.control(owner, watch.id, stop);
+    assert.deepEqual(await tracking.control(owner, watch.id, stop), stopped);
   });
 
   it('rejects a task panel control when another device pauses and resumes after the task read', async () => {
@@ -193,10 +217,16 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
       wake: async () => assert.fail('A monitor never wakes model work'),
       tracking,
     });
-    await assert.rejects(tasks.control(owner, watch.roomId, { action: 'cancel' }), { statusCode: 409 });
+    const opened = await new PersonalAgentTaskService(store as any).detail(owner, watch.roomId);
+    assert.ok('watch' in opened && opened.watch);
+    const cancel = { action: 'cancel', expectedControlVersion: opened.watch.controlVersion };
+    await assert.rejects(tasks.control(owner, watch.roomId, cancel), { statusCode: 409 });
     const resumed = await fresh(watch.id);
     assert.equal(resumed.status, 'active');
     assert.equal(resumed.epoch, watch.epoch + 2);
+    // Now the change predates even the server's read, so only the version on the device can catch it.
+    await assert.rejects(tasks.control(owner, watch.roomId, cancel), { statusCode: 409 });
+    assert.deepEqual(await fresh(watch.id), resumed);
     await assert.rejects(tasks.control(owner, watch.roomId, {
       action: 'pause', expectedUpdatedAt: watch.updatedAt,
     }), { statusCode: 409 });
@@ -206,11 +236,14 @@ describe('personal tracking and durable updates PostgreSQL', { skip: !databaseUr
     let watch = await create();
     for (let i = 0; i < 4; i++) watch = (await finish(watch, undefined, 'Unavailable'))!.watch;
     const concurrent = trackingAfterRead(() => finish(watch, undefined, 'Unavailable'));
-    await assert.rejects(concurrent.control(owner, watch.id, { action: 'check' }), { statusCode: 409 });
+    const check = { action: 'check', expectedControlVersion: '0:active' };
+    await assert.rejects(concurrent.control(owner, watch.id, check), { statusCode: 409 });
     const paused = await fresh(watch.id);
     assert.equal(paused.epoch, watch.epoch);
     assert.equal(paused.status, 'paused');
     assert.equal(paused.failures, 5);
+    await assert.rejects(tracking.control(owner, watch.id, check), { statusCode: 409 });
+    assert.deepEqual(await fresh(watch.id), paused);
     const stopping = trackingAfterRead(() => tracking.control(owner, watch.id, { action: 'stop' }));
     await assert.rejects(stopping.control(owner, watch.id, { action: 'resume' }), { statusCode: 409 });
     assert.equal((await fresh(watch.id)).status, 'stopped');

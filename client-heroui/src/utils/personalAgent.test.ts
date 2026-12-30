@@ -1,9 +1,34 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerPersonalAgentTaskInput, delegatePersonalAgentTask, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskAnswers, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
+import { answerPersonalAgentTaskInput, controlPersonalAgentTask, controlPersonalAgentWatch, delegatePersonalAgentTask, getPersonalAgent, importPersonalAgentFile, personalGoogleRequest, readPersonalAgentAction, readPersonalAgentNotificationTarget, readPersonalAgentPending, readPersonalAgentTask, readPersonalAgentTaskAnswers, readPersonalAgentTaskHistory, readPersonalAgentMemory, readPersonalAgentResults, readRecentPersonalAgentResults, readPersonalAgentResultFile, readPersonalAgentFile, readPersonalAgentTaskFiles, readPersonalAgentWatch, readPersonalBrowserImage, readPersonalBrowserPreview, runPersonalAgentGoal, updatePersonalAgentGoal, updatePersonalAgentThread } from './personalAgent';
 
 describe('personalAgent API', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
+
+  it('sends the displayed watch control version without treating background checks as edits',async()=>{
+    const fetchMock=vi.fn().mockImplementation(async()=>Response.json({}));
+    vi.stubGlobal('fetch',fetchMock);
+    const legacy={id:'w/1',roomId:'task',title:'Tickets',url:'https://example.org',condition:'change',value:'',
+      intervalMinutes:15,status:'active',checks:2,failures:0,createdAt:'2026-10-01T00:00:00Z',updatedAt:'2026-10-01T01:00:00Z'} as const;
+    await controlPersonalAgentWatch('owner',{...legacy,controlVersion:'0:active'},'check');
+    await controlPersonalAgentTask('owner','task','cancel','2:paused');
+    await controlPersonalAgentWatch('owner',legacy,'pause');
+    await controlPersonalAgentTask('owner','ordinary','retry');
+    expect(fetchMock.mock.calls.map(([,init])=>JSON.parse(init.body))).toEqual([
+      {clientId:'owner',action:'check',expectedControlVersion:'0:active'},
+      {clientId:'owner',action:'cancel',expectedControlVersion:'2:paused'},
+      {clientId:'owner',action:'pause'},
+      {clientId:'owner',action:'retry'},
+    ]);
+  });
+
+  it('reads one watch by id even if another watch has the same title',async()=>{
+    const page={watches:[{id:'w/1&2'}],total:1};
+    const fetchMock=vi.fn().mockResolvedValue(Response.json(page));
+    vi.stubGlobal('fetch',fetchMock);
+    await expect(readPersonalAgentWatch('owner','w/1&2')).resolves.toEqual(page);
+    expect(fetchMock.mock.calls[0][0]).toContain('/watches?id=w%2F1%262');
+  });
 
   it('requests exact memory IDs and rejects stale or missing entries', async () => {
     const memory = { id: 'a/b&c', title: 'Selected' };

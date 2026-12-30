@@ -9,6 +9,7 @@ import type { PersonalAgentSnapshot } from '../utils/personalAgent';
 
 const api = vi.hoisted(() => ({
   getRoomById: vi.fn(), readPersonalAgentMemory: vi.fn(),
+  readPersonalAgentWatch: vi.fn(),
   readPersonalAgentPending: vi.fn(),
   personalGoogleRequest:vi.fn(),readPersonalAgentNotifications: vi.fn(), markPersonalAgentNotificationRead: vi.fn(), readPersonalAgentWatches: vi.fn(), createPersonalAgentWatch: vi.fn(), controlPersonalAgentWatch: vi.fn(), removePersonalAgentWatch: vi.fn(),
   readPersonalAgentIdeas: vi.fn(), refreshPersonalAgentIdeas: vi.fn(), acceptPersonalAgentIdea: vi.fn(), dismissPersonalAgentIdea: vi.fn(),
@@ -273,6 +274,104 @@ describe('PersonalAgentView', () => {
       fireEvent.click(trackingButton('personalWatchStart'));
     };
 
+    it('describes same-name watches with their own visible status as it changes',async()=>{
+      const old={...watch,id:'older',roomId:'old-room',status:'stopped'};
+      api.readPersonalAgentWatches.mockResolvedValueOnce(read([watch,old]));
+      await openTracking();
+      const [current,history]=screen.getAllByRole('button',{name:'personalWatchOpen'});
+      const status=(row:HTMLElement,text:string)=>{
+        const label=within(row).getByText(text);
+        expect(document.getElementById(row.getAttribute('aria-describedby')!)).toBe(label);
+      };
+      status(current,'personalWatchChecking');
+      status(history,'personalWatchStopped');
+      fireEvent.click(current);
+      api.controlPersonalAgentWatch.mockResolvedValueOnce({watch:{...watch,status:'paused'}});
+      await act(async()=>{fireEvent.click(trackingButton('personalAgentPause'));});
+      status(current,'personalWatchPaused');
+      status(history,'personalWatchStopped');
+    });
+
+    it.each(['poll','pause','create'])('clears private data on a denied watch %s despite a late home response',async operation=>{
+      const previous={...snapshot,ideas:[suggestion('private')],ideasTotal:1};
+      api.getPersonalAgent.mockResolvedValue(previous);
+      api.readPersonalAgentWatches.mockResolvedValueOnce(read([watch]));
+      await openTracking();
+      if(operation!=='create')fireEvent.click(rows()[0]);
+      let finish!:(reply:unknown)=>void,deliver:((reply:unknown)=>void)|undefined;
+      api.getPersonalAgent.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+      fireEvent.focus(window);
+      const denied=Object.assign(new Error('Denied'),{status:operation==='pause'?403:401});
+      if(operation==='poll'){
+        api.readPersonalAgentWatches.mockRejectedValueOnce(denied);
+        await refresh();
+      }else{
+        api.readPersonalAgentWatches.mockReturnValueOnce(new Promise(resolve=>{deliver=resolve;}));
+        await refresh();
+        const write=operation==='pause'?api.controlPersonalAgentWatch:api.createPersonalAgentWatch;
+        write.mockRejectedValueOnce(denied);
+        if(operation==='pause')fireEvent.click(trackingButton('personalAgentPause'));
+        else submit();
+      }
+      await screen.findByText('personalAgentSignInHint');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByText(watch.title)).toBeNull();
+      await act(async()=>finish(previous));
+      expect(screen.queryByText('Muse')).toBeNull();
+      api.getPersonalAgent.mockResolvedValue(snapshot);
+      await act(async()=>{fireEvent.click(trackingButton('retry'));});
+      await act(async()=>deliver?.(read([watch])));
+      expect(screen.queryByTestId('personal-watch-card')).toBeNull();
+      fireEvent.click(trackingButton('personalAgentIdeas'));
+      expect(screen.queryByText('Suggestion private')).toBeNull();
+      expect(api.controlPersonalAgentWatch).toHaveBeenCalledTimes(operation==='pause'?1:0);
+      expect(api.createPersonalAgentWatch).toHaveBeenCalledTimes(operation==='create'?1:0);
+    });
+
+    it('refreshes only the conflicted watch and keeps its new version after an older list arrives',async()=>{
+      const old={...watch,controlVersion:'0:active'};
+      const paused={...old,status:'paused',controlVersion:'1:paused',updatedAt:'2026-12-30T00:00:00Z'};
+      const history={...watch,id:'history',status:'stopped'};
+      let deliver!:(reply:unknown)=>void;
+      api.readPersonalAgentWatches.mockResolvedValueOnce(read([old,history]))
+        .mockReturnValueOnce(new Promise(resolve=>{deliver=resolve;}));
+      await openTracking();
+      fireEvent.click(rows()[0]);
+      await refresh();
+      api.controlPersonalAgentWatch.mockRejectedValueOnce(Object.assign(new Error('Changed'),{status:409}));
+      api.readPersonalAgentWatch.mockResolvedValueOnce(read([paused]));
+      const check=trackingButton('personalWatchCheckNow');
+      check.focus();
+      await act(async()=>{fireEvent.click(check);});
+      expect(api.readPersonalAgentWatch).toHaveBeenCalledExactlyOnceWith('client-1',watch.id);
+      await act(async()=>deliver(read([old,history])));
+      expect(document.activeElement?.textContent).toBe('personalWatchPaused');
+      expect(screen.getByRole('alert').textContent).toBe('personalWatchChanged');
+      expect(api.controlPersonalAgentWatch).toHaveBeenCalledExactlyOnceWith('client-1',old,'check');
+      expect(rows()[1].textContent).toContain('personalWatchStopped');
+      api.controlPersonalAgentWatch.mockResolvedValueOnce({watch:{...old,controlVersion:'2:active',updatedAt:'2026-12-30T00:01:00Z'}});
+      await act(async()=>{fireEvent.click(trackingButton('personalWatchCheckAndResume'));});
+      expect(api.controlPersonalAgentWatch).toHaveBeenLastCalledWith('client-1',paused,'check');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(trackingButton('personalWatchCheckNow')).toBeTruthy();
+    });
+
+    it('retries a failed conflict read without repeating the stop and clears private data on denial',async()=>{
+      api.readPersonalAgentWatches.mockResolvedValueOnce(read([watch]));
+      api.controlPersonalAgentWatch.mockRejectedValueOnce(Object.assign(new Error('Changed'),{status:409}));
+      api.readPersonalAgentWatch.mockRejectedValueOnce(Object.assign(new Error('Offline'),{status:503}))
+        .mockRejectedValueOnce(Object.assign(new Error('Sign in'),{status:401}));
+      await openTracking();
+      fireEvent.click(rows()[0]);
+      await act(async()=>{fireEvent.click(trackingButton('personalWatchStop'));});
+      expect(screen.queryByRole('button',{name:'personalWatchStop'})).toBeNull();
+      await act(async()=>{fireEvent.click(trackingButton('refresh'));});
+      expect(api.readPersonalAgentWatch).toHaveBeenCalledTimes(2);
+      expect(api.controlPersonalAgentWatch).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert').textContent).toBe('personalAgentSignInHint');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
     it.each(['list first','save first','duplicate'])('counts an admitted watch once with %s',async order=>{
       let finish!:(reply:unknown)=>void,deliver!:(reply:unknown)=>void;
       const current={...watch,updatedAt:'2027-01-01T00:00:00Z',status:'stopped'};
@@ -383,7 +482,7 @@ describe('PersonalAgentView', () => {
   });
 
   it('preserves a failed tracking draft and controls the saved watch with its current revision', async () => {
-    api.createPersonalAgentWatch.mockRejectedValueOnce(new Error('Try again'));
+    api.createPersonalAgentWatch.mockRejectedValueOnce(Object.assign(new Error('Try again'),{status:503}));
     await openTracking();
     fireEvent.click(screen.getByRole('button', { name: 'personalWatchTrack' }));
     fireEvent.change(screen.getByLabelText('personalWatchSourceTitle'), { target: { value: watch.title } });
@@ -400,7 +499,7 @@ describe('PersonalAgentView', () => {
     fireEvent.click(screen.getByRole('button',{name:'personalAgentPause'}));
     await screen.findByRole('button',{name:'personalAgentResume'});
     expect(api.controlPersonalAgentWatch).toHaveBeenLastCalledWith('client-1', watch, 'pause');
-    expect((screen.getByRole('button', { name: 'personalWatchCheckNow' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'personalWatchCheckAndResume' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('locks only the submitted tracking draft, preserves it across Escape and retries the original fields',async()=>{
@@ -470,7 +569,7 @@ describe('PersonalAgentView', () => {
     api.readPersonalAgentWatches.mockResolvedValue({watches:[watch],total:1});
     let finish!:()=>void;
     api.controlPersonalAgentWatch.mockReturnValueOnce(new Promise((resolve,reject)=>{
-      finish=()=>result==='failed'?reject(new Error('Try later')):resolve({watch:{...watch,status:'stopped'}});
+      finish=()=>result==='failed'?reject(Object.assign(new Error('Try later'),{status:503})):resolve({watch:{...watch,status:'stopped'}});
     }));
     await openTracking();
     fireEvent.click(screen.getByTestId('personal-watch-card'));
