@@ -1,3 +1,4 @@
+import { visibleFieldLabel } from '../utils/accessibility';
 import type {PersonalWorkspaceOpener} from '../utils/personalToolSteps';
 import { PersonalAgentComputer } from './PersonalAgentComputer';
 import { PersonalAgentDelegate } from './PersonalAgentDelegate';
@@ -71,11 +72,13 @@ function ProfileDetails({profile,children}: {profile: PersonalAgentProfile; chil
       {!children && <AgentAvatar color={profile.avatar} className="size-11 shrink-0"/>}
       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <p className="text-base font-semibold">{profile.name}</p>
-        <p className="text-xs text-default-500">{t(`personalTone_${profile.tone || 'warm'}`)}</p>
+        <div className="flex flex-wrap items-center gap-x-3 text-xs text-default-500">
+          <span>{t(`personalTone_${profile.tone || 'warm'}`)}</span>
+          <span>{t('personalShowUpdates')} {t(profile.showUpdates !== false ? 'personalPreferenceOn' : 'personalPreferenceOff')}</span>
+        </div>
       </div>
       {children}
     </div>
-    <p className="text-xs text-default-500">{t('personalShowUpdates')}: {t(profile.showUpdates !== false ? 'personalPreferenceOn' : 'personalPreferenceOff')}</p>
     {([['personalAgentInstructions',profile.instructions],['personalAgentAboutYou',profile.memory]] as const).map(([label, value]) =>
       value && <div key={label}>
         <p className="text-xs text-default-500">{t(label)}</p>
@@ -251,6 +254,7 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
   const goalRuns = React.useMemo(() => goalRunsByRoom(rooms, snapshot?.goals ?? []), [rooms, snapshot?.goals]);
   const mainRoom = rooms.find(room => room.id === snapshot?.profile.mainRoomId);
   React.useEffect(()=>{if(mainRoom && !selectedRoomId && !selectingMain.current){selectingMain.current=true;(onMainRoomSelect || onRoomSelect)(mainRoom);}},[mainRoom,selectedRoomId,onMainRoomSelect,onRoomSelect]);
+  const profileLabelId = React.useId();
   const statusId = React.useId();
   const activeTask = rooms.find(room => room.personalAgentTaskStatus === 'waiting_input' ||
     (room.personalAgentTaskStatus === 'waiting_review' && !room.personalAgentActionExecuting))
@@ -434,10 +438,10 @@ const AgentAccount: React.FC<PersonalAgentViewProps> = ({
                     {profileDraft.avatar===avatar && <Check size={16} strokeWidth={3} className="absolute bottom-0 right-0 rounded-full bg-secondary p-0.5 text-secondary-foreground" aria-hidden="true"/>}
                   </button>)}
                 </div>
-                <Input autoFocus={editingProfile === 'keyboard'} variant="bordered" labelPlacement="outside" label={t('personalAgentName')} value={profileDraft.name} maxLength={100} isRequired onValueChange={name=>editProfile({name})}/>
-                <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} label={t('personalAgentInstructions')}
+                <Input autoFocus={editingProfile === 'keyboard'} variant="bordered" labelPlacement="outside" {...visibleFieldLabel(profileLabelId+'-Name', t('personalAgentName'))} value={profileDraft.name} maxLength={100} isRequired onValueChange={name=>editProfile({name})}/>
+                <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} {...visibleFieldLabel(profileLabelId+'-Instructions', t('personalAgentInstructions'))}
                   value={profileDraft.instructions} maxLength={8000} onValueChange={instructions=>editProfile({instructions})}/>
-                <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} label={t('personalAgentAboutYou')}
+                <Textarea variant="bordered" labelPlacement="outside" minRows={2} maxRows={8} {...visibleFieldLabel(profileLabelId+'-AboutYou', t('personalAgentAboutYou'))}
                   value={profileDraft.memory} maxLength={16000} onValueChange={memory=>editProfile({memory})}/>
                 <div className="flex flex-wrap gap-2" role="group" aria-label={t('personalAgentTone')}>{(['warm','concise','thoughtful'] as const).map(tone=><Button key={tone} size="sm" variant={profileDraft.tone === tone || (!profileDraft.tone && tone === 'warm') ? 'flat' : 'light'} aria-pressed={profileDraft.tone === tone || (!profileDraft.tone && tone === 'warm')} onPress={()=>editProfile({tone})}>{t(`personalTone_${tone}`)}</Button>)}</div>
                 <div className="space-y-3">

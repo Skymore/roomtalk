@@ -33,7 +33,7 @@ import {
 } from '../utils/personalAgent';
 import { getRoomById } from '../utils/socket';
 import { subscribePersonalAgentUpdates } from '../utils/personalAgentUpdates';
-import { HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE } from '../utils/accessibility';
+import { visibleFieldLabel } from '../utils/accessibility';
 import type { Room } from '../utils/types';
 
 interface MemoryProps {
@@ -121,12 +121,13 @@ function Correction({entry, busy, changed, focusTitle, duplicate, clearDuplicate
   const [title, setTitle] = React.useState(entry.title === firstLine(entry.content) ? '' : entry.title);
   const titleInput = React.useRef<HTMLInputElement>(null);
   const contentInput = React.useRef<HTMLTextAreaElement>(null);
+  const titleLabelId = React.useId();
   const contentId = React.useId();
   const manual = !!title.trim();
   const saveButton = useSaveErrorFocus(duplicate && !busy, manual ? titleInput : contentInput);
   return <>
     <Input ref={titleInput} variant="bordered" labelPlacement="outside" autoFocus={focusTitle}
-      label={t('personalMemoryTitle')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} description={!duplicate && t('personalMemoryTitleHint')}
+      {...visibleFieldLabel(titleLabelId,t('personalMemoryTitle'))} description={!duplicate && t('personalMemoryTitleHint')}
       isInvalid={duplicate && manual} errorMessage={duplicate && manual && <span role="alert">{t('personalMemoryDuplicateTitle')}</span>}
       value={title} onValueChange={value=>{setTitle(value);clearDuplicate();}} placeholder={firstLine(text)} isReadOnly={busy || changed} maxLength={200}/>
     <div className="space-y-1">
@@ -157,6 +158,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
   const [text, setText] = React.useState('');
   const [notice, setNotice] = React.useState<'newDuplicate'|'editDuplicate'|'saved'|{message:string}>();
   const newInput = React.useRef<HTMLTextAreaElement>(null);
+  const newLabelId = React.useId();
   const noticeId = React.useId();
   const [editingId, setEditingId] = React.useState<string>();
   const [keyboardTarget, setKeyboardTarget] = React.useState<string>();
@@ -390,7 +392,7 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
       const provenance = entry.provenance?.length ? entry.provenance : [
         {label:entry.source,roomId:entry.sourceRoomId,recordedAt:entry.createdAt},
       ];
-      return <article key={entry.id} className="space-y-2 border-b border-divider pb-4" data-testid="personal-memory-entry">
+      return <article key={entry.id} className="space-y-1 border-b border-divider pb-2" data-testid="personal-memory-entry">
         {changed && <>
           <p role="alert" className="text-sm text-danger">{t(conflict.latest ? 'personalEditConflict' : 'personalPendingUnavailable')}</p>
           {conflict.latest && <div className="space-y-1 rounded-xl bg-content2 p-3">
@@ -403,39 +405,41 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
           duplicate={notice === 'editDuplicate'} clearDuplicate={()=>setNotice(undefined)}
           onSave={draft => void mutate(entry,draft)} onCancel={cancel}/>
           : !changed && <MemoryText entry={entry}/>}
-        {!changed && <ul className="space-y-1 text-xs text-default-500">
-          {provenance.map(({roomId,label,recordedAt},index) => {
-            const room = roomId && !unavailable.includes(roomId) ? sources.get(roomId) : null;
-            const descriptionId = `${sourceId}-${entryIndex}-${index}`;
-            return <li key={index} className="flex flex-wrap items-center gap-x-2">
-              {roomId && room !== null
-                ? <Button variant="light" className="h-auto min-w-11 max-w-full gap-1 whitespace-normal px-1 text-left"
-                    aria-describedby={descriptionId} isDisabled={locked || loading} isLoading={opening === roomId}
-                    onPress={() => void openSource(roomId)}>
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{room?.name || t('personalMemoryOpenSource')}</span>
-                    <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-default-500"/>
-                  </Button>
-                : <span>{roomId ? t('personalMemorySourceUnavailable')
-                  : ['Added by you','Edited by you','User added in Apps'].includes(label) ? t('personalMemoryFromYou') : label}</span>}
-              <span id={descriptionId} className="flex flex-wrap gap-x-2">
-                {room?.personalAgentArchivedAt && <span>{t('personalAgentArchivedChats')}</span>}
-                <time dateTime={recordedAt}>{dates.format(new Date(recordedAt))}</time>
-              </span>
-            </li>;
-          })}
-        </ul>}
-        {!correcting && <div className="flex flex-wrap gap-2">
-          {changed ? <Button size="sm" variant="light" isDisabled={busy} onPress={cancel}>{t('cancel')}</Button> : <>
-            <Button ref={keyboardTarget===entry.id ? editButton : undefined} size="sm" variant="light" isDisabled={locked || loading}
-              onPress={event => {
-                setError(undefined);
-                setKeyboardTarget(event.pointerType === 'keyboard' ? entry.id : undefined);
-                setNotice(undefined);
-                setEditingId(entry.id);
-              }}>{t('edit')}</Button>
-            <Button size="sm" variant="light" color="danger" isDisabled={locked || loading} onPress={() => void mutate(entry)}>{t('personalMemoryForget')}</Button>
-          </>}
-        </div>}
+        <div className="flex flex-wrap items-center gap-x-2">
+          {!changed && <ul className="min-w-0 flex-auto space-y-1 text-xs text-default-500">
+            {provenance.map(({roomId,label,recordedAt},index) => {
+              const room = roomId && !unavailable.includes(roomId) ? sources.get(roomId) : null;
+              const descriptionId = `${sourceId}-${entryIndex}-${index}`;
+              return <li key={index} className="flex flex-wrap items-center gap-x-2">
+                {roomId && room !== null
+                  ? <Button variant="light" className="h-auto min-w-11 max-w-full gap-1 whitespace-normal px-1 text-left"
+                      aria-describedby={descriptionId} isDisabled={locked || loading} isLoading={opening === roomId}
+                      onPress={() => void openSource(roomId)}>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{room?.name || t('personalMemoryOpenSource')}</span>
+                      <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-default-500"/>
+                    </Button>
+                  : <span>{roomId ? t('personalMemorySourceUnavailable')
+                    : ['Added by you','Edited by you','User added in Apps'].includes(label) ? t('personalMemoryFromYou') : label}</span>}
+                <span id={descriptionId} className="flex flex-wrap gap-x-2">
+                  {room?.personalAgentArchivedAt && <span>{t('personalAgentArchivedChats')}</span>}
+                  <time dateTime={recordedAt}>{dates.format(new Date(recordedAt))}</time>
+                </span>
+              </li>;
+            })}
+          </ul>}
+          {!correcting && <div className="ml-auto flex flex-wrap">
+            {changed ? <Button size="sm" className="min-w-11 px-2" variant="light" isDisabled={busy} onPress={cancel}>{t('cancel')}</Button> : <>
+              <Button ref={keyboardTarget===entry.id ? editButton : undefined} size="sm" className="min-w-11 px-2" variant="light" isDisabled={locked || loading}
+                onPress={event => {
+                  setError(undefined);
+                  setKeyboardTarget(event.pointerType === 'keyboard' ? entry.id : undefined);
+                  setNotice(undefined);
+                  setEditingId(entry.id);
+                }}>{t('edit')}</Button>
+              <Button size="sm" className="min-w-11 px-2" variant="light" color="danger" isDisabled={locked || loading} onPress={() => void mutate(entry)}>{t('personalMemoryForget')}</Button>
+            </>}
+          </div>}
+        </div>
         {error?.id === entry.id && <p role="alert" className="text-sm text-danger">{error.message}</p>}
       </article>;
     })}
@@ -448,9 +452,9 @@ function MemoryLibrary({clientId, rooms, memoryId, onShowAll, onRoomSelect, show
       <div className="flex items-end gap-2">
         <Textarea ref={newInput} className="min-w-0 flex-1" variant="bordered" radius="sm" minRows={1} maxRows={6}
           classNames={{label:'whitespace-normal pe-0',inputWrapper:'min-h-11 shadow-none'}}
-          labelPlacement="outside" label={t('personalMemoryRememberAboutMe')} aria-label={HEROUI_VISIBLE_LABEL_ARIA_OVERRIDE} value={text}
+          labelPlacement="outside" {...visibleFieldLabel(newLabelId,t('personalMemoryRememberAboutMe'))} value={text}
           isInvalid={notice === 'newDuplicate'} aria-describedby={addError ? noticeId : undefined}
-          onValueChange={value=>{setText(value);if(notice!=='editDuplicate')setNotice(undefined);}} isDisabled={busy} placeholder={t('personalMemoryExample')} maxLength={8000}/>
+          onValueChange={value=>{setText(value);if(notice!=='editDuplicate')setNotice(undefined);}} isDisabled={busy} maxLength={8000}/>
         <Button ref={rememberButton} color="secondary" className="h-[45px] min-w-16 rounded-lg px-3"
           isDisabled={locked || loading || !text.trim()} onPress={() => void remember()}>{t('personalMemoryRemember')}</Button>
       </div>

@@ -64,6 +64,7 @@ describe('PersonalAgentMemory', () => {
     render(<PersonalAgentMemory {...props()}/>);
     await screen.findByText('personalMemoryEmpty');
     const input=screen.getByLabelText('personalMemoryRememberAboutMe');
+    expect(input.getAttribute('placeholder')).toBeNull();
     const save=screen.getByRole('button',{name:'personalMemoryRemember'});
     expect(screen.queryByLabelText('personalMemorySearch')).toBeNull();
     fill('personalMemoryRememberAboutMe',' \n ');
