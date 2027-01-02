@@ -285,12 +285,12 @@ test('tracks a real page, deduplicates updates, pauses and preserves read/prefer
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: '/tmp/roomtalk-personal-tracking-mobile.png', fullPage: true });
     await openMemorySettings(page);
-    await page.getByRole('checkbox', { name: 'Show background updates', exact: true }).uncheck();
+    await page.getByRole('checkbox', { name: 'Background updates', exact: true }).uncheck();
 
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Agent preferences and memory saved', { exact: true })).toBeVisible();
     await page.reload(); await openMemorySettings(page);
-    await expect(page.getByRole('checkbox', { name: 'Show background updates', exact: true })).not.toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Background updates', exact: true })).not.toBeChecked();
     await page.getByRole('button', { name: 'Goals', exact: true }).click();
     await page.getByTestId('personal-watch-card').click();
     await page.getByRole('dialog').getByRole('button',{name:'Permanently stop tracking',exact:true}).click();
@@ -411,7 +411,7 @@ test('creates a private Codex agent, persists memory, runs a task and goal, and 
   await expect(page.getByLabel('Agent name',{exact:true})).toHaveValue('Willow');
   await expect(page.getByRole('radio',{name:'Lilac avatar',exact:true})).toHaveAttribute('aria-checked','true');
 
-  await page.getByLabel('Remember something about me',{exact:true}).fill('Please answer in Chinese.');
+  await page.getByLabel('New memory',{exact:true}).fill('Please answer in Chinese.');
   await page.getByRole('button',{name:'Remember',exact:true}).click();
   await expect(page.getByTestId('personal-memory-entry')).toContainText('Please answer in Chinese.');
   await page.reload();await openMemorySettings(page);
@@ -688,7 +688,7 @@ test('keeps the loaded memory window in sync when another device deletes, edits,
     await expect(rows.getByText(/^Journey [0-9]+$/)).toHaveText(expected);
   };
   await compare(50);
-  const draft = library.getByLabel('Remember something about me',{exact:true});
+  const draft = library.getByLabel('New memory',{exact:true});
   // A duplicate outside the loaded page must still be correctable in place.
   await page.setViewportSize({width:320,height:568});
   await expect(rows.getByText('Journey 1',{exact:true})).toHaveCount(0);
@@ -835,7 +835,7 @@ test('corrects an auto-titled memory, searches it, and clears saved profile cont
   const library = page.getByTestId('personal-memory-library');
   const entry = library.getByTestId('personal-memory-entry');
   const note='我住在上海\n  出行优先坐火车\n\n尽量早上出发';
-  const draft=library.getByRole('textbox',{name:'Remember something about me',exact:true});
+  const draft=library.getByRole('textbox',{name:'New memory',exact:true});
   await draft.fill(note);
   await expect(draft).toHaveValue(note);
   await page.route('**/api/personal-agent/memories', route => route.fulfill({status:503,json:{error:'Note unavailable'}}),{times:1});
